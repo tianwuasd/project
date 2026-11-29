@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import math
+import operator
 from time import perf_counter,sleep
 
 from monai.data.utils import dense_patch_slices, compute_importance_map
@@ -42,6 +43,7 @@ class SlabWriter:
         self.completed,self.bytes,self.seconds,self.release_seconds = 0,0,0.,0.
 
     def write(self, begin, end):
+        begin,end = operator.index(begin),operator.index(end)
         if begin != self.completed:
             raise ValueError('已完成概率区域必须连续且只写一次')
         began = perf_counter()
