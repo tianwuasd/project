@@ -22,15 +22,18 @@ def main():
     parser.add_argument('--prepare-only', action='store_true')
     parser.add_argument('--capacity-probe', action='store_true')
     parser.add_argument('--checkpoint-only', action='store_true')
+    parser.add_argument('--runtime-matrix', action='store_true')
     args = parser.parse_args()
-    deadline = time.time()+1200 if args.deadline is None else args.deadline
-    if not time.time() < deadline <= time.time()+1200:
-        raise ValueError('固定截止必须位于未来20分钟以内')
+    seconds_limit = 1800 if args.runtime_matrix else 1200
+    deadline = time.time()+seconds_limit if args.deadline is None else args.deadline
+    if not time.time() < deadline <= time.time()+seconds_limit:
+        raise ValueError('固定截止超过所选短测预算')
     project = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(project/'src'))
     from chd_segmentation.artifacts.store import read_json, write_json, file_digest
     from chd_segmentation.models.medsam3.config import load_config
     from chd_segmentation.models.medsam3.training_data import entries, read_slice, datapoint, stream
+    from chd_segmentation.models.medsam3.checkpoints import checkpoint_path
     root = Path(args.output).resolve()
     if root.exists():
         raise FileExistsError('局部测试目录已存在，禁止覆盖')
@@ -44,7 +47,8 @@ def main():
     os.environ.update(HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1', PYTHONDONTWRITEBYTECODE='1',
                       PYTHONIOENCODING='utf-8')
     began = time.monotonic()
-    report = dict(state='running', scope=dict(cases=2, slices_per_case=1, classes=[5], updates=2),
+    report = dict(state='running', scope=dict(cases=2, slices_per_case=2 if args.runtime_matrix else 1,
+        classes=[5], updates=4 if args.runtime_matrix else 2),
         stages=[], peak_group_rss_bytes=0, sampled_gpu_used_bytes=0,
         peak_artifact_bytes=0, peak_artifact_files=0, cases_read=0, completed_updates=0)
 
@@ -62,7 +66,7 @@ def main():
                         size += entry.stat(follow_symlinks=False).st_size
         report['peak_artifact_bytes'] = max(size, report['peak_artifact_bytes'])
         report['peak_artifact_files'] = max(count, report['peak_artifact_files'])
-        if time.time() >= deadline or size > 4*2**30 or count > 500:
+        if time.time() >= deadline or size > 4*2**30 or count > (800 if args.runtime_matrix else 500):
             raise RuntimeError('达到局部测试时间、磁盘或文件数量上限')
 
     def stage(name, arguments):
@@ -120,7 +124,8 @@ def main():
                 assert file_digest(path) == row['sha256'][kind]
                 row[kind] = path.relative_to(data_root).as_posix()
             image = nib.load(data_root/row['image'])
-            slices[row['case_id']] = [image.shape[2]//2]
+            middle = image.shape[2]//2
+            slices[row['case_id']] = [middle,middle+1] if args.runtime_matrix else [middle]
             records.append(dict(case_id=row['case_id'], shape=list(image.shape), slice=slices[row['case_id']][0],
                 spacing_xyz=row['spacing_xyz'], spacing_evidence=row['spacing_evidence'], sha256=row['sha256']))
         manifest.update(cases=selected, data_root=str(data_root), binding_required=False)
@@ -160,7 +165,7 @@ def main():
             for item in items:
                 start = time.monotonic()
                 item, rgb, labels = read_slice(item, config)
-                path = root/(item['row']['case_id']+'.npz')
+                path = root/(item['row']['case_id']+'-'+str(item['slice'])+'.npz')
                 np.savez(path, rgb=rgb, labels=labels, valid=np.ones(labels.shape, dtype=bool))
                 prepared.append(dict(case_id=item['row']['case_id'], slice=item['slice'],
                     file=path.name, source_stamp=item['row']['source_stamp']))
@@ -182,7 +187,7 @@ def main():
         supplied = entries(config, dict(training, prepared=str(root/'prepared.json')))
         with stream(supplied['train']+supplied['val'], config, 1, 2, deadline) as queue:
             consumed = [item['row']['case_id'] for item, _, _ in queue]
-        assert consumed == names
+        assert consumed == [name for name in names for _ in range(2 if args.runtime_matrix else 1)]
         report['bounded_reader'] = dict(workers=1, prefetch=2, cases=consumed)
         train_path = root/'training.yaml'
         train_path.write_text(yaml.safe_dump(training), encoding='utf-8')
@@ -190,6 +195,10 @@ def main():
         report['stages'].append(dict(name='input_and_preprocessing', seconds=time.monotonic()-mark, exit_code=0))
         write_json(root/'report.json', report)
         stage('check_training', ['check-training','--config',str(train_path)])
+        if args.runtime_matrix:
+            from verify_medsam3_runtime_matrix import run_matrix
+            run_matrix(root,project,base,training,args.val_case,deadline,report,budget)
+            return
         from chd_segmentation.models.medsam3.runtime import request
         from chd_segmentation.acceleration.registry import capacity_key
         native_request = request(dict(config, training=training), root/'work/train')
@@ -206,7 +215,7 @@ def main():
             old_contract = training_contract(old_config,check(old_config))
         stage('train_first', ['train','--config',str(train_path),'--stop-after','1',*limit])
         import torch
-        first = torch.load(root/'work/train/latest.pt', map_location='cpu', weights_only=True)
+        first = torch.load(checkpoint_path(root/'work/train/latest.pt'), map_location='cpu', weights_only=True)
         assert first['step'] == 1 and first['optimizer']['state']
         initial = torch.load(weights/'best_lora_weights.pt', map_location='cpu', weights_only=True)
         delta1 = sum((first['lora'][k]-v).abs().sum().item() for k,v in initial.items())
@@ -222,7 +231,7 @@ def main():
                           checkpoint_identity=first['identity'])
             return
         stage('train_resume', ['train','--config',str(train_path),'--resume','--stop-after','1',*limit])
-        second = torch.load(root/'work/train/latest.pt', map_location='cpu', weights_only=True)
+        second = torch.load(checkpoint_path(root/'work/train/latest.pt'), map_location='cpu', weights_only=True)
         assert second['step'] == 2 and second['optimizer']['state']
         delta2 = sum((second['lora'][k]-v).abs().sum().item() for k,v in first['lora'].items())
         assert delta2 > 0 and all(float(v['step']) == 2 for v in second['optimizer']['state'].values())

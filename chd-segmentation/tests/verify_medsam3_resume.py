@@ -21,13 +21,14 @@ def main():
     sys.path.insert(0,str(project/'src'))
     from chd_segmentation.models.medsam3.finetune import settings,check
     from chd_segmentation.models.medsam3.resume import scientific_contract,resume_identity
+    from chd_segmentation.models.medsam3.checkpoints import checkpoint_path
     from chd_segmentation.artifacts.store import read_json,write_json
     root = Path(args.root).resolve(strict=True)
     os.environ.update(PYTHONDONTWRITEBYTECODE='1',PYTHONIOENCODING='utf-8',
         TEMP=str(root/'temporary'),TMP=str(root/'temporary'),MPLCONFIGDIR=str(root/'matplotlib'))
     config = settings(root/'training.yaml')
     checked = check(config)
-    saved = torch.load(root/'work/train/latest.pt',map_location='cpu',weights_only=True)
+    saved = torch.load(checkpoint_path(root/'work/train/latest.pt'),map_location='cpu',weights_only=True)
     contract = scientific_contract(config,checked)
     if args.verify_boundaries:
         began = perf_counter()
@@ -44,7 +45,7 @@ def main():
         expanded = dict(checked,sources=entries(raw,raw['training']))
         assert all(len(items) == 2 and items[0]['row'] is items[1]['row'] for items in expanded['sources'].values())
         normalized = scientific_contract(raw,expanded)
-        assert all(len(items) == 2 for items in normalized['sources'].values())
+        assert all(len(items) == 1 and len(items[0]['slices']) == 2 for items in normalized['sources'].values())
         assert all('source_stamp' in items[0]['row'] for items in expanded['sources'].values())
         for key in ('precision','batch','learning_rate','source'):
             result = subprocess.run([sys.executable,'-B',__file__,'--root',str(root),'--reject',key],capture_output=True,text=True,encoding='utf-8')
@@ -57,7 +58,7 @@ def main():
             subprocess.run([sys.executable,'-B',str(project/'run.py'),'models','medsam3','train',
                 '--config',str(root/'training-resume.yaml'),'--resume','--stop-after','1','--deadline',str(time()+180)],
                 check=True,stdout=output,stderr=subprocess.STDOUT,timeout=180)
-        final = torch.load(root/'work/train/latest.pt',map_location='cpu',weights_only=True)
+        final = torch.load(checkpoint_path(root/'work/train/latest.pt'),map_location='cpu',weights_only=True)
         assert final['step'] == 2 and not final['validation_pending'] and final['identity'] == original['identity']
         assert tensors_equal(final['lora'],original['lora']) and tensors_equal(final['optimizer'],original['optimizer'])
         assert final['contract_identity'] == digest(final['contract'])
@@ -113,7 +114,7 @@ def main():
         subprocess.run([sys.executable,'-B',str(project/'run.py'),'models','medsam3','train',
             '--config',str(path),'--resume','--stop-after','1','--deadline',str(deadline)],
             check=True,stdout=output,stderr=subprocess.STDOUT,timeout=max(.1,deadline-time()))
-    latest = torch.load(root/'work/train/latest.pt',map_location='cpu',weights_only=True)
+    latest = torch.load(checkpoint_path(root/'work/train/latest.pt'),map_location='cpu',weights_only=True)
     assert latest['step'] == 2 and latest['identity'] == original_identity
     assert latest['contract'] == contract and latest['complete_update']
     assert all(float(v['step']) == 2 for v in latest['optimizer']['state'].values())
