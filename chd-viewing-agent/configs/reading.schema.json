@@ -1,0 +1,21 @@
+{
+  "$comment": "2026-11-29 | GPT-6 / 先心agent项目助手1 | 真实影像问答输出合同",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "findings": {"type": "array", "items": {"type": "string"}},
+    "impression": {"type": "array", "items": {"type": "string"}},
+    "differential": {"type": "array", "items": {"type": "string"}},
+    "limitations": {"type": "array", "items": {"type": "string"}},
+    "state": {"type": "string", "enum": ["supported", "unknown", "unevaluable"]},
+    "requests": {
+      "type": "array", "maxItems": 3,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "properties": {"axis": {"type": "integer", "enum": [0, 1, 2]}, "index": {"type": "integer", "minimum": 0}},
+        "required": ["axis", "index"]
+      }
+    }
+  },
+  "required": ["findings", "impression", "differential", "limitations", "state", "requests"]
+}

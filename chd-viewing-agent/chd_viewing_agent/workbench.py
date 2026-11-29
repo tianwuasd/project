@@ -79,11 +79,7 @@ class SlicerConnection:
                               headers={"Content-Type": "text/plain"}, method="POST")
         with opener.open(req, timeout=15) as response:
             result = json.loads(response.read(1024 * 1024 + 1))
-        if result.get("success") is False:
-            raise RuntimeError(result.get("message", "Slicer执行失败"))
-        if "__execResult" not in result:
-            raise ValueError("Slicer响应缺少__execResult")
-        return result["__execResult"]
+        return result
 
     def status(self):
         return self.execute("import os\n__execResult = {'pid': os.getpid(), 'version': slicer.app.applicationVersion, 'volumes': [{'id': n.GetID(), 'name': n.GetName()} for n in slicer.util.getNodesByClass('vtkMRMLScalarVolumeNode')]} ")

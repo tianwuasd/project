@@ -38,7 +38,7 @@ def main():
     root.withdraw()
     app = Workbench(root, profile)
     root.update_idletasks()
-    assert len(app.notebook.tabs()) == 4
+    assert len(app.notebook.tabs()) == 5
     assert app.profile.assistant == "codex"
     for name in ("openai_compat", "anthropic", "gemini", "cli_agent", "codex"):
         app.preset.set(name)
@@ -56,7 +56,7 @@ def main():
     checks.assertRaises(InterruptedError, job.run, [sys.executable, "-B", "-c", "import time; time.sleep(10)"], "", profile.workspace, 5)
     timer.join()
     result = {"date": "2026-11-29", "model": "GPT-6", "identity": "先心agent项目助手1", "topic": "桌面短测",
-              "python": sys.executable, "formats": ["JSON", "YAML", "TOML"], "desktop_tabs": 4,
+              "python": sys.executable, "formats": ["JSON", "YAML", "TOML"], "desktop_tabs": 5,
               "unicode_subprocess": "passed", "cancel_owned_process": "passed",
               "clinical_cases": 0, "training_updates": 0, "model_calls": 0, "files_created": 0,
               "gpu_peak": "未测量；本次未加载本机模型", "ram_peak": "未测量", "stages_sec": {"config_and_widgets": time.monotonic() - started}}

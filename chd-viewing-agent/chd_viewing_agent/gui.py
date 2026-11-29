@@ -44,7 +44,7 @@ def image_strings(value):
 
 
 class Workbench(ttk.Frame):
-    def __init__(self, root, profile=None):
+    def __init__(self, root, profile=None, reading_config=None):
         super().__init__(root, padding=12)
         self.root = root
         self.profile = profile or WorkbenchProfile()
@@ -81,6 +81,12 @@ class Workbench(ttk.Frame):
         self.build_results()
         self.build_cases()
         self.build_config()
+        from .reading_panel import ReadingPanel
+
+        self.reading_panel = ReadingPanel(self.notebook, self, reading_config)
+        if reading_config:
+            self.notebook.select(self.reading_panel)
+            root.title("先心Agent · 六例真实影像问答")
         footer = ttk.Frame(self)
         footer.pack(fill="x", pady=(8, 0))
         self.status = tk.StringVar(value="就绪 · 会话只保存在内存，点击导出后写入文件")
@@ -558,9 +564,15 @@ class Workbench(ttk.Frame):
 def main():
     parser = argparse.ArgumentParser(description="先心Agent桌面界面")
     parser.add_argument("--profile", type=Path)
+    parser.add_argument("--reading-config", type=Path)
+    parser.add_argument("--start-reading", action="store_true")
     args = parser.parse_args()
     root = tk.Tk()
-    Workbench(root, read_profile(args.profile) if args.profile else None)
+    workbench = Workbench(root, read_profile(args.profile) if args.profile else None, args.reading_config)
+    if args.start_reading:
+        if args.reading_config is None:
+            raise ValueError("自动开始需要显式的本批私有输入")
+        root.after(1000, workbench.reading_panel.start)
     root.mainloop()
 
 

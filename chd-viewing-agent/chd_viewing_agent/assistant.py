@@ -13,8 +13,10 @@ from .backends import RemoteBackend
 
 
 class ProcessJob:
-    def __init__(self):
+    def __init__(self, monitor=None):
         self.cancelled = threading.Event()
+        self.monitor = monitor
+        self.process = None
 
     def cancel(self):
         self.cancelled.set()
@@ -27,11 +29,16 @@ class ProcessJob:
                                    env=dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1"),
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
                                    start_new_session=os.name != "nt")
+        self.process = process
         deadline = time.monotonic() + timeout
+        resource_failure = None
         with ThreadPoolExecutor(max_workers=1) as reader:
             pending = reader.submit(process.communicate, text)
             while process.poll() is None and time.monotonic() < deadline and not self.cancelled.wait(0.1):
-                pass
+                if self.monitor is not None:
+                    resource_failure = self.monitor()
+                    if resource_failure:
+                        break
             stopped = process.poll() is None
             if stopped:
                 if os.name == "nt":
@@ -41,6 +48,8 @@ class ProcessJob:
                     os.killpg(process.pid, signal.SIGKILL)
             stdout, stderr = pending.result()
         if stopped:
+            if resource_failure:
+                raise MemoryError(resource_failure)
             if self.cancelled.is_set():
                 raise InterruptedError("已取消本次任务")
             raise TimeoutError("本次任务超过时间预算，进程已终止")
@@ -65,11 +74,22 @@ def codex_login_status(profile, job):
     return status
 
 
-def codex_answer(profile, messages, job):
+def codex_answer(profile, messages, job, image_paths=(), output_schema=None):
     command = [codex_command(profile), "exec", "--json", "--ephemeral", "--sandbox", "read-only",
                "--skip-git-repo-check", "--color", "never", "-c", 'forced_login_method="chatgpt"', "-C", str(profile.workspace)]
     if profile.codex_model:
         command += ["--model", profile.codex_model]
+    if image_paths:
+        command += ["--ignore-user-config", "-c", 'web_search="disabled"']
+        for feature in ("shell_tool", "unified_exec", "apps", "plugins", "view_image", "computer_use", "browser_use", "in_app_browser", "image_generation", "multi_agent", "memories", "code_mode_host", "goals", "sleep_tool"):
+            command += ["--disable", feature]
+        for path in image_paths:
+            source = Path(path).resolve(strict=True)
+            if source.suffix.lower() != ".png":
+                raise ValueError("影像问答仅接收已授权的脱敏PNG")
+            command += ["--image", str(source)]
+    if output_schema is not None:
+        command += ["--output-schema", str(output_schema)]
     command.append("-")
     prompt = json.dumps({"instruction": profile.system_prompt, "conversation": messages}, ensure_ascii=False)
     raw = job.run(command, prompt, profile.workspace, profile.budget.max_seconds)
@@ -80,10 +100,18 @@ def codex_answer(profile, messages, job):
     answers = [e["item"]["text"] for e in events if e.get("type") == "item.completed"
                and e.get("item", {}).get("type") == "agent_message"]
     completed = [e for e in events if e.get("type") == "turn.completed"]
+    item_types = [e["item"]["type"] for e in events if e.get("type") == "item.completed"]
+    text_event_types = {"agent_message", "reasoning", "todo_list", "error"}
+    unexpected = [e["item"] for e in events if e.get("type") == "item.completed" and e["item"]["type"] not in text_event_types]
+    if image_paths and unexpected:
+        descriptions = [{k: item[k] for k in ("type", "server", "tool", "status") if k in item} for item in unexpected]
+        raise PermissionError("影像分析出现非文字工具事件：" + json.dumps(descriptions, ensure_ascii=False))
     if not answers or not completed:
         raise ValueError("Codex没有返回完整回答")
-    return {"text": "\n\n".join(answers), "backend": "codex", "model": profile.codex_model or "模型未提供（Codex默认配置）",
-            "usage": completed[-1].get("usage", {}), "session_persisted": False}
+    return {"text": answers[-1], "backend": "codex", "model": profile.codex_model or "模型未提供（Codex默认配置）",
+            "usage": completed[-1].get("usage", {}), "session_persisted": False,
+            "completed_item_types": item_types, "image_count": len(image_paths),
+            "notifications": [e["item"]["message"] for e in events if e.get("type") == "item.completed" and e["item"]["type"] == "error"]}
 
 
 class TextBackend(RemoteBackend):

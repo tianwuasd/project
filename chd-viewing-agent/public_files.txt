@@ -40,3 +40,6 @@ chd_viewing_agent/workbench.py
 chd_viewing_agent/assistant.py
 chd_viewing_agent/case_host.py
 chd_viewing_agent/gui.py
+chd_viewing_agent/reading_panel.py
+chd_viewing_agent/reading_demo.py
+configs/reading.schema.json
