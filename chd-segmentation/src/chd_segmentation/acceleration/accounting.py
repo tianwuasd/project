@@ -31,3 +31,12 @@ def available(state, *, protect_pool=False):
     idle_pool = max(0,state.get('workspace_capacity',0)-state.get('workspace_reserved',0)) if protect_pool else 0
     free = state['capacity']-state.get('task_rss',0)-state.get('unrealized_bytes',0)-idle_pool
     return max(0,min(state['headroom'],free))
+
+
+# 2026-11-29，模型未提供，先心代码助手1-2：包含公共管理器可申请扩展的真实余量。
+def expandable(state, *, protect_pool=True, protect_waiters=False):
+    extra = max(0,min(state['project_limit_bytes']-state['limited_project_bytes'],
+                      state['system_headroom_bytes']-state['pending_bytes']))
+    waiting = (sum(row['bytes'] for row in state.get('waiting',{}).values() if row['kind']=='ordinary')
+               if protect_waiters else 0)
+    return max(0,available(state,protect_pool=protect_pool)+extra-waiting)

@@ -13,8 +13,10 @@ class LayerInference:
     def __init__(self, workspace, device):
         self.workspace, self.device = workspace, device
 
-    def sections(self, shape, channels):
-        return tiles(shape, max(1, self.workspace.compute_block_bytes // (max(1, channels) * 32)))
+    def sections(self, shape, channels, *, on_gpu=True):
+        # 2026-11-29，模型未提供，先心代码助手1-2：CPU统计与降采样使用CPU额度，卷积使用实际设备显存。
+        limit = self.workspace.compute_block_bytes_for(self.device) if on_gpu else self.workspace.block_bytes
+        return tiles(shape, max(1, limit // (max(1, channels) * 32)))
 
     def tensor(self, value, section):
         return torch.from_numpy(np.array(value[(slice(None), *section)], copy=True))[None].to(self.device)
@@ -58,7 +60,7 @@ class LayerInference:
         means, second = np.zeros(groups), np.zeros(groups)
         count = 0
         # GroupNorm跨整个病例归约，分块只改变求和次序。
-        for section in self.sections(value.shape[1:], value.shape[0]):
+        for section in self.sections(value.shape[1:], value.shape[0], on_gpu=False):
             with self.workspace.boundary():
                 x = np.array(value[(slice(None), *section)], dtype=np.float64).reshape(groups, -1)
                 local_count = x.shape[1]
@@ -158,7 +160,7 @@ def localizer_forward(model, image, valid, device, workspace):
     shape = tuple((n+31)//32*8 for n in image.shape[1:])
     downsampled = workspace.create('layer', (2, *shape), np.float32)
     inference = LayerInference(workspace, device)
-    for section in inference.sections(shape, 128):
+    for section in inference.sections(shape, 128, on_gpu=False):
         with workspace.boundary(), torch.inference_mode():
             axes = [np.arange(t.start*4, t.stop*4) for t in section]
             indices = np.ix_(*(a.clip(0, n-1) for a, n in zip(axes, image.shape[1:])))

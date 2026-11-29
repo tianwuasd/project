@@ -148,6 +148,19 @@ class QAdapter:
                 raise ValueError('Q恢复前需要重建同一候选索引')
             self.sampler.load_state_dict(state['sampler'])
 
+    def resource_state(self):
+        return dict(low_vram=getattr(self,'low_vram',False),
+                    low_vram_block_bytes=getattr(self,'low_vram_block_bytes',
+                        self.config['execution'].get('low_vram_block_bytes',128*2**20)))
+
+    def restore_resource(self,state):
+        # 2026-11-29，模型未提供，先心代码助手1-2：旧检查点兼容；新检查点逐rank保留低显存模式。
+        value = self.resource_state() if state is None else state
+        if type(value['low_vram']) is not bool or type(value['low_vram_block_bytes']) is not int or value['low_vram_block_bytes']<1:
+            raise ValueError('检查点低显存模式或工作块大小无效')
+        self.low_vram = value['low_vram']
+        self.low_vram_block_bytes = value['low_vram_block_bytes']
+
     def schedule(self,optimizer,update):
         warmup = 1000 if self.stage=='base' else 500
         total = {'base':40000,'localizer':5000,'local':20000}[self.stage] if self.config['technical'] else self.config['updates']
@@ -313,11 +326,13 @@ class QAdapter:
                 free,total = torch.cuda.mem_get_info(self.device)
                 reserve = max(settings.get('vram_reserve_bytes',4*2**30),
                               total*settings.get('vram_reserve_fraction',.1))
-                event(Path(self.config['run_dir'])/self.stage,'q_vram_estimate',case_id=entry['case_id'],
-                    requested_bytes=plan['device_workspace_bytes'],free_bytes=free,total_bytes=total,
-                    reserved_bytes=torch.cuda.memory_reserved(self.device),
-                    allocated_bytes=torch.cuda.memory_allocated(self.device),reserve_bytes=int(reserve),
-                    exceeds_estimate=plan['device_workspace_bytes']>free-reserve,advisory_only=True)
+                # 2026-11-29，模型未提供，先心代码助手1-2：显存充足的普通样本不重复写告警日志。
+                if plan['device_workspace_bytes']>free-reserve:
+                    event(Path(self.config['run_dir'])/self.stage,'q_vram_estimate',case_id=entry['case_id'],
+                        requested_bytes=plan['device_workspace_bytes'],free_bytes=free,total_bytes=total,
+                        reserved_bytes=torch.cuda.memory_reserved(self.device),
+                        allocated_bytes=torch.cuda.memory_allocated(self.device),reserve_bytes=int(reserve),
+                        exceeds_estimate=True,advisory_only=True)
             def produce():
                 from .preparation import preparation
                 guard = getattr(self,'training_guard',None)

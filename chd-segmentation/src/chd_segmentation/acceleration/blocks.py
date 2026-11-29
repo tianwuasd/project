@@ -8,6 +8,7 @@ from time import perf_counter, sleep
 
 from .case_cpu import CaseCPU
 from .host import host_capacity
+from .accounting import expandable
 
 
 class BlockExecution:
@@ -48,13 +49,22 @@ class BlockExecution:
             raise MemoryError("当前病例处理已取消或按配置停止，完整病例保持可复用")
         budget = facts["budget"]
         reusable = max(0, budget["own_pending_bytes"] - budget["own_claim_pending_bytes"])
-        return facts, max(0, budget["headroom_bytes"] + reusable)
+        amount = max(0, budget["headroom_bytes"] + reusable)
+        # 2026-11-29，模型未提供，先心代码助手1-2：Q的期望块须能触发公共额度扩展。
+        if getattr(self.workspace,'expand_memory',False):
+            handle = self.guard.client.handle
+            with handle.condition:
+                amount = expandable(handle.state)
+        return facts, amount
 
     @contextmanager
     def _wave(self, jobs, label):
         amount = sum(job[1] for job in jobs)
-        with self.guard.admit(amount, label=f"{self.workspace.case_id}:{label}",
-                              wait=False) as ready:
+        growing = getattr(self.workspace,'expand_memory',False)
+        reservation = (self.guard.client.reserve(amount,purpose=f"{self.workspace.case_id}:{label}") if growing
+                       else self.guard.admit(amount,label=f"{self.workspace.case_id}:{label}",wait=False))
+        with reservation as ready:
+            self.wave_ticket = ready if growing else None
             if ready is None:
                 self.workspace.release_pages()
                 yield False
@@ -142,6 +152,10 @@ class BlockExecution:
 
     def _capacity(self, *, block_bytes=None):
         facts, available = self._available()
+        flush = getattr(self,'flush_output',None)
+        if flush is not None and available<min(self.bytes,block_bytes or self.bytes):
+            flush()
+            facts, available = self._available()
         if facts["paused"]:
             self.workspace.release_pages()
             with self.guard.admit(0, label="block_pressure_wait", release=self.workspace.release_pages) as ready:
@@ -149,11 +163,12 @@ class BlockExecution:
                     raise MemoryError("病例等待已取消或按配置停止")
             facts, available = self._available()
         minimum = min(4096, self.settings["block_bytes"])
+        factor = 1 if getattr(self.workspace,'expand_memory',False) else 2
         memory_threads = self.ceiling
         if block_bytes is not None:
             # 先确定有效大块，再用剩余内存增加并发，避免线程增长挤小邻域计算块。
-            cap = max(minimum, min(block_bytes, available // 2))
-            memory_threads = max(1, available // (2 * cap))
+            cap = max(minimum, min(block_bytes, available//factor))
+            memory_threads = max(1, available // (factor*cap))
         while True:
             companions = self.companion_threads
             requested = min(self.wanted,memory_threads,max(1,self.ceiling-companions))
@@ -169,7 +184,7 @@ class BlockExecution:
             self.parallel_states.append(state)
             self.parallel_states = self.parallel_states[-64:]
         if block_bytes is None:
-            cap = self.bytes if not self.settings["auto_blocks"] else min(self.bytes, max(minimum, available // (threads * 2)))
+            cap = self.bytes if not self.settings["auto_blocks"] else min(self.bytes, max(minimum, available // (factor*threads)))
         return threads, max(minimum, cap)
 
     def linear(self, shape, per_voxel, operation, label, extra=None, consume=None):

@@ -29,11 +29,11 @@ def layout(batch, world, manual=None):
     return shares
 
 
-def inventory(owned_pids=(), visible_devices="inherited", *, resources=None, cancel=None, log_dir=None):
+def inventory(owned_pids=(), visible_devices="inherited", *, resources=None, cancel=None, log_dir=None, log_success=True):
     raw,apps = query_nvidia_smi_batch([
         ["--query-gpu=index,uuid,memory.total,memory.free,utilization.gpu","--format=csv,noheader,nounits"],
         ["--query-compute-apps=gpu_uuid,pid","--format=csv,noheader,nounits"]],
-        resources=resources,cancel=cancel,log_dir=log_dir)
+        resources=resources,cancel=cancel,log_dir=log_dir,log_success=log_success)
     rows = [{"index": int(i), "uuid": u.strip(), "total": int(t) * 1024 ** 2,
              "free": int(f) * 1024 ** 2, "utilization": int(v)}
             for i, u, t, f, v in csv.reader(io.StringIO(raw))]

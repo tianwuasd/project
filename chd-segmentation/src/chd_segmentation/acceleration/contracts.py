@@ -94,6 +94,18 @@ class Allocation:
 class Reservation:
     amount_bytes: int
     purpose: str
+    release_callback: Any = field(default=None,repr=False,compare=False)
+    split_callback: Any = field(default=None,repr=False,compare=False)
+
+    def release_bytes(self, amount_bytes):
+        if self.release_callback is None:
+            raise RuntimeError('当前额度不支持阶段性释放')
+        self.release_callback(amount_bytes)
+
+    def split_bytes(self, amount_bytes, purpose):
+        if self.split_callback is None:
+            raise RuntimeError('当前额度不支持工作区转交')
+        return self.split_callback(amount_bytes,purpose)
 
 
 @dataclass

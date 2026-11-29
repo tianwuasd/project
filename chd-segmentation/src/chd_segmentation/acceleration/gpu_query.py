@@ -24,7 +24,7 @@ def query_nvidia_smi(arguments, *, resources=None, cancel=None, log_dir=None):
     return query_nvidia_smi_batch([arguments],resources=resources,cancel=cancel,log_dir=log_dir)[0]
 
 
-def query_nvidia_smi_batch(queries, *, resources=None, cancel=None, log_dir=None):
+def query_nvidia_smi_batch(queries, *, resources=None, cancel=None, log_dir=None, log_success=True):
     timeout, retries, delay = query_settings(resources)
     for attempt in range(1, retries + 2):
         if cancel is not None and cancel.is_set():
@@ -52,7 +52,8 @@ def query_nvidia_smi_batch(queries, *, resources=None, cancel=None, log_dir=None
         else:
             if cancel is not None and cancel.is_set():
                 raise CancelledError('GPU查询已经取消')
-            event(log_dir, 'gpu_query', console=False, attempt=attempt, reason='success',
-                  query_seconds=time.monotonic() - started, timeout=timeout,
-                  next_delay=0, query=queries)
+            if log_success:
+                event(log_dir, 'gpu_query', console=False, attempt=attempt, reason='success',
+                      query_seconds=time.monotonic() - started, timeout=timeout,
+                      next_delay=0, query=queries)
             return values

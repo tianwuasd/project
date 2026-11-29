@@ -69,21 +69,30 @@ def accumulate(bundle, optimizer, dataset, names, rng, update, rank, allocation,
     while True:
         if replay:
             restore_random(state,bundle,rng,device)
+        samples = None
+        if bundle.stage=='localizer' and len(allocation['shares'])>1:
+            from .balancing import balanced_samples
+            samples = balanced_samples(bundle,dataset,names,rng,update,replay,rank,allocation['shares'],gate)
         gate.start(rank,f'q-update:{update}:replay:{replay}',allocation['shares'])
         dataset.mode, dataset.position = 'training', 0
         optimizer.zero_grad(set_to_none=True)
         loss_sum, failure = 0., None
         for micro in range(allocation['shares'][rank]):
             began = perf_counter()
-            entry = bundle.sample(dataset,names,rng)
+            sample_rng = rng
+            if samples is None:
+                entry = bundle.sample(dataset,names,rng)
+            else:
+                selected = samples[micro]
+                entry = dataset.get(selected['case_id'])
+                sample_rng = np.random.default_rng()
+                sample_rng.bit_generator.state = deepcopy(selected['data_rng'])
             if failure is None:
-                value, failure = backward_sample(bundle,entry,rng,update,memory,device,common['resources'])
+                value, failure = backward_sample(bundle,entry,sample_rng,update,memory,device,common['resources'])
                 loss_sum += value
             if failure is not None:
                 optimizer.zero_grad(set_to_none=True)
-            event(root,'model_sample_consumed',rank=rank,batch=update,position=micro,replay=replay,
-                  case_id=entry['case_id'],seconds=perf_counter()-began,computed=failure is None,
-                  cuda_completion_checked_at='sample_boundary' if bundle.stage=='localizer' else 'batch_boundary')
+            gate.ready.record('sample',rank,perf_counter()-began)
             del entry
         if failure is not None:
             gc.collect()

@@ -66,19 +66,31 @@ class ValidationWorkspace(PredictionWorkspace):
                 del self.maps[key]
                 return
 
-    @property
-    def compute_block_bytes(self):
-        device = torch.device(self.config.get('device', 'cpu'))
+    def compute_block_bytes_for(self, device=None):
+        device = torch.device(device if device is not None else self.config.get('device', 'cpu'))
         if device.type != 'cuda':
             return self.block_bytes
         free, total = torch.cuda.mem_get_info(device)
         settings = self.config.get('execution', {})
         spare = max(settings.get('vram_reserve_bytes', 1024**3),
                     total * settings.get('vram_reserve_fraction', .1))
+        # 2026-11-29，模型未提供，先心代码助手1-2：阶段切换先释放自身闲置缓存，再按实际空闲显存选择块。
+        if free<spare+self.block_bytes*1.5 and torch.cuda.memory_reserved(device)>torch.cuda.memory_allocated(device):
+            with torch.cuda.device(device):
+                torch.cuda.synchronize(device)
+                torch.cuda.empty_cache()
+            free,total = torch.cuda.mem_get_info(device)
         amount = int(max(0, free - spare) / 1.5)
         if amount < 1024**2:
+            event(self.config['run_dir'],'q_gpu_block_unavailable',case_id=self.identity.get('case',self.identity.get('case_id')),
+                  device=str(device),free_bytes=free,total_bytes=total,reserve_bytes=int(spare),
+                  allocated_bytes=torch.cuda.memory_allocated(device),reserved_bytes=torch.cuda.memory_reserved(device))
             raise MemoryError('定位器验证缺少最小GPU块显存')
         return min(self.block_bytes, amount)
+
+    @property
+    def compute_block_bytes(self):
+        return self.compute_block_bytes_for(None)
 
     def progress(self, phase, completed, total, **fields):
         now = perf_counter()

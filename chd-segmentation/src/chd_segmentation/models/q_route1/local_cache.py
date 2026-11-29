@@ -30,8 +30,10 @@ class BuildLock(FileLock):
 def disk_plan(shape, patch=32):
     padded = tuple(max(int(patch), math.ceil(int(n)/32)*32) for n in shape)
     voxels = math.prod(padded)
+    # 2026-11-29，模型未提供，先心代码助手1-2：分别核算累积数组和定位数组，临时块单独申请。
+    layers = math.prod(shape)+math.prod(math.ceil(int(n)/32)*8 for n in shape)*640
     return dict(padded=padded, retained_bytes=voxels*44+math.prod(n//16 for n in padded)*256+128*2**10,
-                peak_bytes=voxels*80+64*2**20)
+                peak_bytes=max(voxels*48,voxels*44+layers)+256*2**20)
 
 
 def _readers(path):

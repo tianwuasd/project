@@ -15,16 +15,18 @@ from ...observability.events import event
 
 
 def preparation_options(values):
+    # 2026-11-29，模型未提供，先心代码助手1-2：默认块上限跟随公共内存预算。
     defaults = dict(enabled=True,max_threads=None,block_bytes=2*2**30,
-                    max_block_bytes=16*2**30,growth_seconds=2.)
+                    max_block_bytes=None,growth_seconds=2.)
     if not isinstance(values,dict) or set(values)-defaults.keys():
         raise ValueError('Q的CPU准备配置字段无效')
     value = {**defaults,**values}
     if type(value['enabled']) is not bool or (value['max_threads'] is not None and
             (type(value['max_threads']) is not int or value['max_threads']<1)):
         raise ValueError('Q准备线程上限必须为空或正整数')
-    if any(type(value[k]) is not int or value[k]<1 for k in ('block_bytes','max_block_bytes')) or (
-            value['max_block_bytes']<value['block_bytes'] or
+    if type(value['block_bytes']) is not int or value['block_bytes']<1 or (
+            value['max_block_bytes'] is not None and (type(value['max_block_bytes']) is not int or
+            value['max_block_bytes']<value['block_bytes'])) or (
             type(value['growth_seconds']) not in (int,float) or not math.isfinite(value['growth_seconds']) or value['growth_seconds']<=0):
         raise ValueError('Q准备块预算及增长间隔无效')
     return value
@@ -90,15 +92,19 @@ class ModelCPU:
 
 
 class Preparation:
+    expand_memory = True
+
     def __init__(self,config,guard,entry,stage=None):
         settings = preparation_options(config.get('cpu_preparation',{}))
+        if settings['max_block_bytes'] is None:
+            settings['max_block_bytes'] = guard.client.handle.state['project_limit_bytes']
         self.guard,self.case_id = guard,entry['case_id']
         self.entry = entry
         self.log_dir = Path(config['run_dir'])/stage if stage else Path(config['run_dir'])
         self.stage = stage or 'cpu_preparation'
         self.last_log,self.started = 0.,perf_counter()
         self.config = dict(guard.config,work_root=config.get('work_root') or config['run_dir'],
-            preprocessing=dict(max_case_threads=settings['max_threads'],block_bytes=settings['block_bytes'],
+            preprocessing=dict(max_case_threads=settings['max_threads'] or 32,block_bytes=settings['block_bytes'],
                 max_block_bytes=settings['max_block_bytes'],growth_seconds=settings['growth_seconds'],auto_blocks=True))
         self.executor = BlockExecution(self)
         self.executor.cpu = ModelCPU(self)

@@ -8,7 +8,6 @@ from monai.data.utils import dense_patch_slices, compute_importance_map
 import numpy as np
 import torch
 
-from ..artifacts.cache import release_mapping_range
 from .blocks import window_inputs
 from .frozen_windows import weighted_windows
 
@@ -40,7 +39,7 @@ def ring_overlap(left, right, depth):
 class SlabWriter:
     def __init__(self, workspace, target, sums, counts, runtime):
         self.workspace,self.target,self.sums,self.counts,self.runtime = workspace,target,sums,counts,runtime
-        self.completed,self.bytes,self.seconds,self.release_seconds = 0,0,0.,0.
+        self.completed,self.bytes,self.seconds = 0,0,0.
 
     def write(self, begin, end):
         begin,end = operator.index(begin),operator.index(end)
@@ -67,15 +66,12 @@ class SlabWriter:
                     raise ValueError('概率累积包含非有限数值')
                 return torch.from_numpy(current).softmax(0).numpy()
 
-            def consume(part,result):
+            def consume(part,result,ticket=None):
                 first,last = part
-                destination[:,first:last] = result
-                released = perf_counter()
-                for channel in range(channels):
-                    start = ((channel*full_depth+native.start)*plane+first)*4
-                    release_mapping_range(self.target,start,start+(last-first)*4,write=True)
-                self.release_seconds += perf_counter()-released
-                self.workspace.flush_seconds += perf_counter()-released
+                # 2026-11-29，模型未提供，先心代码助手1-2：写入页面按公共预算保留，压力时统一刷盘。
+                ticket = self.runtime.executor.wave_ticket if self.runtime is not None else ticket
+                reservation = ticket.split_bytes(result.nbytes,'q_probability_written_pages') if ticket is not None else None
+                self.workspace.write_probability(self.target,native,first,last,result,reservation)
                 self.bytes += result.nbytes
 
             if self.runtime is not None:
@@ -84,7 +80,11 @@ class SlabWriter:
                 step = max(1,self.workspace.block_bytes//(channels*16+32))
                 for first in range(0,counts.size,step):
                     part = first,min(first+step,counts.size)
-                    consume(part,compute(part))
+                    guard = self.workspace.guard
+                    reservation = (guard.client.reserve((part[1]-part[0])*(channels*16+32),purpose='q_frozen_softmax')
+                                   if guard is not None else nullcontext())
+                    with reservation as ticket:
+                        consume(part,compute(part),ticket)
             self.sums[:,ring] = 0
             self.counts[ring] = 0
         self.completed = end
@@ -108,6 +108,8 @@ def slab_probabilities(image, model, patch, classes, options, device, workspace,
     weight = compute_importance_map(tuple(patch),mode=options['blend'],device=device,dtype=torch.float32)
     cpu_weight = weight.cpu().numpy()
     writer = SlabWriter(workspace,target,sums,counts,runtime)
+    if runtime is not None:
+        runtime.executor.flush_output = lambda:workspace.release(force=True,required_bytes=runtime.executor.bytes)
     pending,pending_region = None,None
     previous_depth,completed = 0,0
     network_seconds,merge_seconds,input_seconds,write_wait_seconds = 0.,0.,0.,0.
@@ -197,6 +199,6 @@ def slab_probabilities(image, model, patch, classes, options, device, workspace,
     if writer.bytes != math.prod(padded)*classes*4:
         raise ValueError('最终概率数组未完整写出或发生重复写出')
     workspace.progress('slabs_completed',len(windows),len(windows),slab_bytes=layout['bytes'],
-        written_bytes=writer.bytes,write_seconds=writer.seconds,release_seconds=writer.release_seconds)
+        written_bytes=writer.bytes,write_seconds=writer.seconds,release_seconds=workspace.flush_seconds)
     crop = tuple(slice(b,b+n) for b,n in zip(before,shape))
     return target[(slice(None),*crop)]

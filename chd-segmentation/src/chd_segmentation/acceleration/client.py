@@ -119,13 +119,61 @@ class ResourceClient:
                     break
                 with h.condition:
                     self._wait(began)
+        ticket = Reservation(amount_bytes,purpose)
+        def release_bytes(amount):
+            # 2026-11-29，模型未提供，先心代码助手1-2：阶段结束仅缩减当前申请，保留仍驻留的部分。
+            nonlocal amount_bytes
+            if type(amount) is not int or not 0<=amount<=amount_bytes:
+                raise ValueError('阶段释放字节数必须处于当前已申请额度内')
+            if not amount:
+                return
+            with h.condition:
+                claim = dict(h.state['claims'][token])
+                before = claim['amount']-claim['realized']
+                claim['amount'] -= amount
+                claim['realized'] = min(claim['realized'],claim['amount'])
+                claims = dict(h.state['claims'])
+                claims[token] = claim
+                h.state['claims'] = claims
+                h.state['unrealized_bytes'] += claim['amount']-claim['realized']-before
+                h.state['reserved'] -= amount
+                amount_bytes -= amount
+                ticket.amount_bytes = amount_bytes
+                h.condition.notify_all()
+        ticket.release_callback = release_bytes
+        @contextmanager
+        def split_bytes(amount,purpose):
+            # 临时计算区转为输出页面时保留已兑现的RSS，避免同一批内存再次申请和重复记账。
+            nonlocal amount_bytes
+            if type(amount) is not int or not 0<amount<=amount_bytes:
+                raise ValueError('转交字节数必须处于当前已申请额度内')
+            child = uuid4().hex
+            with h.condition:
+                claims = dict(h.state['claims'])
+                parent = dict(claims[token])
+                realized = min(amount,parent['realized'])
+                parent['amount'] -= amount
+                parent['realized'] -= realized
+                claims[token] = parent
+                claims[child] = dict(amount=amount,realized=realized,kind='ordinary')
+                h.state['claims'] = claims
+                amount_bytes -= amount
+                ticket.amount_bytes = amount_bytes
+            try:
+                yield Reservation(amount,purpose)
+            finally:
+                with h.condition:
+                    h.state['reserved'] -= amount
+                    remove_claim(h.state,child)
+                    h.condition.notify_all()
+        ticket.split_callback = split_bytes
         try:
-            yield Reservation(amount_bytes, purpose) if acquired else None
+            yield ticket if acquired else None
         finally:
             if acquired:
                 with h.condition:
                     h.state['reserved'] -= amount_bytes
-                    if amount_bytes:
+                    if token in h.state.get('claims',{}):
                         remove_claim(h.state,token)
                     h.condition.notify_all()
 

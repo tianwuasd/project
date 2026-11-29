@@ -61,7 +61,8 @@ class CaseDataset:
         self.cached_bytes = 0
 
 
-def sample_patch(entry, patch, rng, foreground_fraction):
+def patch_region(entry, patch, rng, foreground_fraction):
+    # 2026-11-29，模型未提供，先心代码助手1-2：允许分派前沿原随机流确定区域。
     shape, patch = np.array(entry["image"].shape[1:]), np.asarray(patch)
     extent = np.minimum(shape, patch)
     start = rng.integers(0, shape - extent + 1)
@@ -73,6 +74,11 @@ def sample_patch(entry, patch, rng, foreground_fraction):
         start = np.clip(point - extent // 2, 0, shape - extent)
     region = tuple(slice(int(begin), int(end)) for begin, end in zip(start, start + extent))
     padding = tuple((0, int(size)) for size in patch - extent)
+    return region,padding
+
+
+def sample_patch(entry, patch, rng, foreground_fraction):
+    region,padding = patch_region(entry,patch,rng,foreground_fraction)
     image = np.pad(entry["image"][(slice(None), *region)], ((0, 0), *padding))
     label = np.pad(entry["label"][region], padding, constant_values=-1)
     return np.array(image, copy=True), np.array(label, dtype=np.int64, copy=True)

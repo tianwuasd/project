@@ -361,6 +361,7 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
         if len(state['rank_states'])!=allocation['world'] or state['batch_layout']!=allocation['shares']:
             raise ValueError('Q恢复需要相同进程数量与批量份额')
         local_state = state['rank_states'][rank]
+        bundle.restore_resource(local_state.get('resource_mode'))
         torch.set_rng_state(local_state['torch_rng'])
         random.setstate(local_state['python_rng'])
         np.random.set_state(local_state['numpy_rng'])
@@ -370,9 +371,8 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
         if not source_changed:
             bundle.restore_extra(local_state['extra'])
         from ..training.checkpoint import tensors_equal
-        restored = (tensors_equal(model.state_dict(),state['model']) and
-            tensors_equal(optimizer.state_dict(),state['optimizer']) and
-            torch.equal(torch.get_rng_state(),local_state['torch_rng']) and
+        # 2026-11-29，模型未提供，先心代码助手1-2：正式恢复保留严格加载及RNG核对，完整张量核对用于技术验证。
+        restored = (torch.equal(torch.get_rng_state(),local_state['torch_rng']) and
             random.getstate()==local_state['python_rng'] and
             np.random.get_state()[0]==local_state['numpy_rng'][0] and
             np.array_equal(np.random.get_state()[1],local_state['numpy_rng'][1]) and
@@ -380,6 +380,8 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
             (device.type!='cuda' or torch.equal(torch.cuda.get_rng_state(device),local_state['cuda_rng'])) and
             (source_changed or tensors_equal(bundle.extra_state(),local_state['extra'])) and
             rng.bit_generator.state==local_state['data_rng'])
+        if config['technical']:
+            restored = restored and tensors_equal(model.state_dict(),state['model']) and tensors_equal(optimizer.state_dict(),state['optimizer'])
         if not restored:
             raise ValueError('Q模型、优化器或逐进程随机状态未完整恢复')
         if source_changed:
@@ -422,8 +424,7 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
             loss_sum = sum(all_states(loss_sum))
             if device.type=='cuda':
                 torch.cuda.synchronize(device)
-            event(root,'model_gradient_communication',rank=rank,batch=update,
-                seconds=perf_counter()-communication_started,all_ranks_data_consumed=True)
+            gate.ready.record('gradient_communication',rank,perf_counter()-communication_started)
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
             optimizer.step()
             if rank == 0:
@@ -448,6 +449,7 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
                 else:
                     peak_vram = max(peak_vram,observed['peak_vram_bytes'])
             update += 1
+            gate.ready.flush(rank,force=update%50==0)
             if rank==0:
                 feedback.update(done=update,new=update-resumed_update,
                     epoch=(update-1)//config['updates_per_epoch']+1,
@@ -488,7 +490,7 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
             due = all_states(due)[0]
             local_state = dict(torch_rng=torch.get_rng_state(),python_rng=random.getstate(),numpy_rng=np.random.get_state(),
                 data_rng=rng.bit_generator.state,cuda_rng=torch.cuda.get_rng_state(device) if device.type=='cuda' else None,
-                extra=bundle.extra_state())
+                extra=bundle.extra_state(),resource_mode=bundle.resource_state())
             gate.ready.wait(rank,f'q-checkpoint-state:{update}',device)
             rank_states = all_states(local_state)
             state = dict(identity=identity,model=model.state_dict(),optimizer=optimizer.state_dict(),rank_states=rank_states,
@@ -536,13 +538,15 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
                 measurement['peak_vram_bytes'] = max(measurement['peak_vram_bytes'],peak_vram)
         gate.ready.wait(rank,f'q-summary:{update}',device)
         measurements = all_states(measurement)
+        gate.ready.flush(rank,force=True)
         from ..acceleration.measurements import complete_peak
         summary = dict(model=config['model'],stage=stage,scope=prepared['scope'],update=update,history=history,
                        checkpoint=str(root/'latest.pt'),
                        seconds=perf_counter()-started,rss_bytes=psutil.Process().memory_info().rss,
                        peak_vram_bytes=complete_peak(measurements),
                        reason=reason,world_size=allocation['world'],batch_layout=allocation['shares'],
-                       ranks=measurements,restored_exact=all(all_states(restored)) if resume else None,
+                       ranks=measurements,restored_exact=all(all_states(restored)) if resume and config['technical'] else None,
+                       restored_state_loaded=all(all_states(restored)) if resume else None,
                        replicas_equal=replicas_equal)
         if rank==0:
             if not (root/'latest.pt').is_file():

@@ -61,6 +61,7 @@ class ResourceSession:
         root.mkdir(parents=True, exist_ok=True)
         began = monotonic()
         last_log = -float('inf')
+        last_reason = None
         history = []
         while True:
             if self.cancel.is_set():
@@ -87,7 +88,7 @@ class ResourceSession:
                 owned = [self.owner['pid']]
                 if hasattr(self, 'members'):
                     owned.extend(m['pid'] for m in self.members.values() if alive(m))
-                observed = inventory(owned_pids=owned,resources=r,cancel=self.cancel,log_dir=self.request.run_dir)
+                observed = inventory(owned_pids=owned,resources=r,cancel=self.cancel,log_dir=self.request.run_dir,log_success=False)
                 history.append((monotonic(), observed))
                 while len(history)>1 and history[-1][0]-history[1][0] >= r.get('share_window_seconds',30):
                     history.pop(0)
@@ -160,7 +161,8 @@ class ResourceSession:
                           margin_bytes=plan['supply'].get('margin_bytes'))
                     return
             limit = r.get('max_wait')
-            if monotonic()-last_log >= 15.:
+            signature = (decision['reason'],tuple((g['uuid'],g['busy']) for g in observed or ()))
+            if signature!=last_reason or monotonic()-last_log >= 60.:
                 event(self.request.run_dir, 'waiting_resources', stage=self.request.stage,
                       seconds=monotonic()-began, wait_forever=limit is None,
                       reason=decision['reason'], requested_bytes=demand.memory_bytes,
@@ -172,9 +174,13 @@ class ResourceSession:
                       allow_partial_cpu=demand.allow_partial_cpu,
                       project_accounted_bytes=project, system_headroom_bytes=headroom)
                 last_log = monotonic()
+                last_reason = signature
             if limit is not None and monotonic()-began >= limit:
                 raise TimeoutError('已达到显式资源准入等待时限')
             delay = r.get('poll_seconds',2.)
+            # 2026-11-29，模型未提供，先心代码助手1-2：长等待减少GPU查询，取消事件仍立即唤醒。
+            if monotonic()-began>=60:
+                delay = max(delay,min(15.,delay*2**min(4,1+int((monotonic()-began-60)//30))))
             if limit is not None:
                 delay = min(delay,max(0,limit-(monotonic()-began)))
             self.cancel.wait(delay)

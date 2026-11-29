@@ -19,6 +19,36 @@ class CpuReady:
         self.generation = context.Value('q',0)
         self.arrived = context.Array('q',[-1]*world)
         self.phases = context.Array('q',[0]*world)
+        # 2026-11-29，模型未提供，先心代码助手1-2：同步和步内计时共享汇总，由rank0写出。
+        self.metrics = {name:(context.Array('q',[0]*world),context.Array('d',[0.]*world))
+                        for name in ('cpu_ready','device_completion','cpu_wait','sample','gradient_communication')}
+        self.localizer_loads = context.Array('q',[0]*world)
+        self.last_summary = context.Value('d',perf_counter())
+
+    def record(self, name, rank, seconds):
+        with self.condition:
+            counts,totals = self.metrics[name]
+            counts[rank] += 1
+            totals[rank] += seconds
+
+    def flush(self, rank, *, force=False):
+        if rank!=0:
+            return
+        with self.condition:
+            now = perf_counter()
+            if not force and now-self.last_summary.value<30:
+                return
+            values = {name:dict(counts=list(counts),seconds=list(totals))
+                      for name,(counts,totals) in self.metrics.items()}
+            loads = list(self.localizer_loads)
+            if not any(sum(value['counts']) for value in values.values()):
+                return
+            seconds = now-self.last_summary.value
+            self.last_summary.value = now
+            for counts,totals in self.metrics.values():
+                counts[:] = [0]*self.world
+                totals[:] = [0.]*self.world
+        event(self.root,'model_step_summary',window_seconds=seconds,ranks=values,localizer_work_voxels=loads)
 
     @property
     def client(self):
@@ -62,15 +92,26 @@ class CpuReady:
                     raise ValueError('各rank的CPU就绪阶段或批次不同')
                 self.generation.value += 1
                 self.condition.notify_all()
+            last_wait_log = -float('inf')
             while self.generation.value==generation:
                 self.require_active(started)
                 self.condition.wait(timeout=self.wait_seconds(started))
-                if self.generation.value==generation:
-                    event(self.root,'model_cpu_wait',rank=rank,phase=phase,
-                          waiting_seconds=perf_counter()-completed,device_collective_submitted=False)
-        event(self.root,'model_cpu_ready',rank=rank,phase=phase,
-              device_completion_seconds=completed-started,cpu_wait_seconds=perf_counter()-completed,
-              device_collective_submitted=False)
+                self.require_active(started)
+                now = perf_counter()
+                if self.generation.value==generation and now-completed>=1 and now-last_wait_log>=60:
+                    last_wait_log = now
+                    self.condition.release()
+                    try:
+                        event(self.root,'model_cpu_wait',rank=rank,phase=phase,
+                              waiting_seconds=now-completed,device_collective_submitted=False)
+                    finally:
+                        self.condition.acquire()
+            now = perf_counter()
+            for name,seconds in (('cpu_ready',now-started),('device_completion',completed-started),('cpu_wait',now-completed)):
+                counts,totals = self.metrics[name]
+                counts[rank] += 1
+                totals[rank] += seconds
+        self.flush(rank)
 
 
 class OrderedSupply:
