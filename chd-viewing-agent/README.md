@@ -1,0 +1,127 @@
+# CHD Viewing Agent
+
+日期：2026-11-29（Asia/Shanghai）。模型：GPT-6；身份：先心agent项目助手1。
+研究编号：**Q-3-agent-01**（主动检查）、**Q-3-agent-02**（概念学习），沿用2026-11-29五阶段医师式闭环。
+
+本工程提供先心CT研究工具、可追溯证据账本、多后端工具调用及独立评价。确定性模式按照解剖清单获取几何证据，疾病状态保留`unknown`或`unevaluable`。模型模式的解剖解释需研究人员复核。
+
+## 安装与检查
+
+Python 3.11及以上。安装命令由使用者在独立环境中执行；本工程不自动安装依赖、下载模型或调用API。
+
+```powershell
+python -m pip install -e .
+python -B run.py check
+python -B smoke.py
+python -B run.py schemas
+python -B run.py knowledge
+```
+
+Excel图谱、YAML和MCP分别需要`.[atlas]`、`.[yaml]`、`.[mcp]`。MCP封装使用官方Python SDK的1.x接口，版本限制为`>=1.28,<2`。真实后端需要自行运行且支持图像和工具调用的模型服务，或已授权的厂商账号。密钥只从指定环境变量读取。
+
+## 私有输入
+
+按照`configs/config.example.json`和`configs/cases.example.json`建立自己的私有配置。固定患者划分放独立`groups`文件，推理清单只包含影像、掩膜、空间与来源字段。患者分组应覆盖跨数据集可识别的同一患者；尚未核实重叠时两套数据集分别评价。
+
+|数据集|整数标签1至最后一类|
+|---|---|
+|ImageCHD|LV, RV, LA, RA, Myo, AO, PA|
+|CHD1282|LV, RV, LA, RA, AO, PA, Myo, SVC, IVC, PV|
+
+`mask_source`明确区分`ground_truth`、`prediction`、`manual`。GT掩膜辅助结果单独报告。原始的病例清单、患者分组、诊断Excel与病名文件名均保留在本机；后端仅接收无路径、无病例ID的结构化状态与观察图像。诊断真值采用独立规范化JSON，提交后由`evaluate`读取；派生AVSD和单相CT功能性标签分别登记。
+
+空间合同：
+
+- `voxel`：毫米位置、体积和接触面积为空。默认采用这一状态。
+- `local_mm`：明确提供局部间距与来源，报告本地毫米坐标。Excel间距可作为已核实的局部尺度，不能推导患者方向。
+- `verified_nifti_ras`：使用已核实来源的NIfTI affine及RAS+毫米坐标，检查单位、qform/sform及CT/掩膜一致性；拒绝identity affine。配置声明本身不能替代来源核实。
+
+`hu_verified`仅在核实原始HU及转换关系后开启。axial/coronal/sagittal为保留的CLI名称，切片沿原生体素轴获取；患者方向由返回affine解释。尚未核实的原生轴视图不作为标准患者解剖平面。
+
+## 运行与宿主工具
+
+所有病例命令显式指定私有配置与清单中的匿名键，没有默认测试病例。
+
+```powershell
+python -B run.py --config private/config.local.json --dataset imagechd --case-id sample-a run
+python -B run.py --config private/config.local.json --dataset imagechd --case-id sample-a overview
+python -B demo/viewing_cli.py --config private/config.local.json --dataset imagechd --case-id sample-a contact --a AO --b PA
+python -B run.py --config private/config.local.json --dataset imagechd --case-id sample-a slice --plane axial --index 100 --ww 800 --wl 200
+python -B run.py --config private/config.local.json --dataset imagechd --case-id sample-a zoom --a AO --b PA --center 120 130 90
+```
+
+`demo/viewing_cli.py`、`demo/run_demo.py`、`demo/run_viewing_eval.py`共用同一入口。`--config`取代原型中的机器默认路径；阶段1的`knowledge`、阶段2冻结训练记忆、阶段3–4的`run`、阶段5的`evaluate --learn`分别显式调用。
+
+`tool NAME --arguments JSON --include-images`返回真实PNG的Base64及元数据。普通CLI默认只输出元数据。`host`提供常驻JSON行协议，保持同病例体积及工具缓存：每行输入`AgentAction`，每行输出真实工具结果及图像。宿主应首先读取库存与工具协议，然后提交工具调用；`submit_diagnosis`完成18类四态判断。
+
+```json
+{"tool_name":"inspect_interface_contact","arguments":{"struct_a":"AO","struct_b":"PA"},"call_id":"inspection-1"}
+```
+
+标准MCP入口：
+
+```powershell
+python -B -m chd_viewing_agent.mcp_server --config private/config.local.json --dataset imagechd --case-id sample-a
+```
+
+MCP首次工具必须为`get_volume_overview`。同一服务绑定一个明确病例，图像使用标准`ImageContent`返回。没有SDK时立即报依赖错误。JSON行服务可用于已安装环境的宿主集成。
+
+## 后端
+
+统一接口为`reset`、`next_action`、`observe_tool_result`。
+
+|配置值|条件|
+|---|---|
+|`deterministic`|CPU固定清单；接触结果只表达掩膜邻接|
+|`openai_compat`|配置完整`/v1`根地址及模型；支持Ollama/vLLM/LM Studio等图像与工具兼容服务|
+|`anthropic`|根地址、模型、密钥环境变量；Messages `tool_use/tool_result`|
+|`gemini`|版本根地址、模型、密钥环境变量；保留完整模型响应与函数调用上下文|
+|`cli_agent`|实现`chd-agent-json-v1`的本机JSON桥接命令；stdin包含真实图像，stdout输出单个AgentAction|
+
+`cli_agent`需要明确的JSON桥接程序，普通Codex/Antigravity命令不能假定直接符合该协议。宿主可直接使用CLI/MCP工具。外部后端和CLI桥接默认禁止数据传输；运行前必须具有对应数据授权并显式配置`allow_external_data`。HTTP仅限loopback。后端拒绝重定向，不在错误日志中打印凭据或响应正文。代理按进程配置，不修改系统设置；中国境内服务直连，境外服务通过使用者已配置的代理。
+
+一次响应要求一个工具调用。协议错误立即终止，HTTP 429/503允许有限重试。实际请求次数、服务端报告的token及按显式单价计算的费用分别登记；未提供用量或价格时费用为null。
+
+## 证据、预算与恢复
+
+每项证据包含EV编号、工具版本、参数、坐标来源、切片/窗宽窗位、视图摘要、四态及剩余预算。疾病肯定/否定必须引用原图，满足所需结构、HU、毫米尺度与完整范围；PDA另需局部管腔观察及峡部/分叉/两个开口标志。标志和观察来自阅片者或模型，仍需人工复核。结构缺如、相贴及接触面积均不能单独证明疾病。RAA侧别需要可信患者方向。
+
+全心清点计入工具预算，重复调用也计入请求预算并标记缓存命中，失败工具同样消耗请求次数，模型请求含限流重试另行计数。单病例共享CT/掩膜及有界LRU结果缓存。RAM同时遵守任务上限、项目100GiB上限和整机80%使用上限：每次检查按真实总内存/可用内存预留至少20%整机容量，再扣除拟申请工作集。检查为软件采样保护，无法保证两个检查点之间的瞬时峰值。CPU工具无GPU需求；loopback模型可配置gpu_uuid/gpu_min_free_mb等待可用显存，cancel_file或Ctrl+C可取消，日志标记waiting_gpu，检查不预留GPU。外部模型服务的显存分配由其部署端管理。
+
+内存受限时可在病例清单显式提供`roi_vox`，例如三个半开区间。NIfTI代理只读取对应局部区域，工具返回`voxel_origin_in_source`及`coverage=partial_roi`；局部体素坐标加偏移可还原源图体素坐标。局部输入的完整病例疾病状态保留unknown/unevaluable。
+
+显式添加`--checkpoint private/session.local.json`保存原子恢复文件，`--resume`核对病例指纹、代码摘要、预算、后端及记忆上下文。恢复保留工具计数、证据编号、累计时间和非图像工具缓存。进程恢复需要重新读取当前病例体积，结果图像按需重建。网络请求未确认时拒绝自动恢复，避免自动重复计费。恢复文件含私有证据和模型上下文，禁止公开。
+
+## 学习与评价
+
+```powershell
+python -B run.py --config private/config.local.json --dataset imagechd --case-id sample-a evaluate --report private/submission.local.json --truth private/truth.local.json
+```
+
+训练病例追加`--memory private/memory.local.json`并显式使用`evaluate --learn`，提交后才读取真值，更新训练原型与错题核查提醒。validation/test禁止写入；当前患者的训练原型及记忆不会进入自身推理。同数据集、同掩膜来源检索，加载时核查全部来源患者属于当前训练划分。疾病临床阈值不根据掩膜接触自动调整。
+
+`static`使用冻结训练样本拟合实际LogisticRegression并输出特征得分，缺少正负训练样本时得分为空；临床状态仍遵守原图证据要求。`compare`要求病例、掩膜来源及预算一致。`evaluation.metrics`按数据集/掩膜来源/后端分别给出可评价Precision/Recall/F1、包含弃权的阳性召回率、unknown/unevaluable覆盖率、有效概率样本上的AUPRC/Brier、耗时与调用次数。没有概率时不推造AUPRC。
+
+`faithfulness --condition blank|occlude|shuffle`实际干预观察图像；遮挡需预先冻结的视图摘要到像素框映射，shuffle对局部连续层图像顺序实施反转。数值工具保持相同，可用于检查是否依赖非视觉捷径。该命令会额外运行真实病例及后端，执行前需对应短测和传输许可。
+
+## 发布与验证边界
+
+`public_files.txt`是逐文件发布白名单。数据、逐例报告、错题记忆、缓存、私有配置、原始规划、真实图像、模型权重与凭据均不属于公开内容。
+
+无病例检查用`python -B smoke.py`。`smoke_cases.py`仅供已获独立许可的1–2例确定性短测，最多16次工具请求/例、300秒/例、6GiB软件采样保护，报告、日志和恢复文件使用指定私有目录，测试结束按批准清单清理。
+
+50%提速和8秒为未完成同口径实测的目标。完整临床诊断性能、真实VLM/厂商API/宿主联调、GPU平台和全量队列的验收状态分别记录。未核实数据集重叠前不称独立外部验证。
+
+## 获取与更新
+
+在独立代码目录取得当前项目，避免混入其他项目的本地修改：
+
+```powershell
+git -c http.proxy=http://127.0.0.1:7897 clone --filter=blob:none --sparse https://github.com/tianwuasd/project.git research-code
+git -C research-code sparse-checkout set chd-viewing-agent
+git -C research-code -c http.proxy=http://127.0.0.1:7897 pull --ff-only origin main
+```
+
+私有配置及运行结果放代码目录之外。更新后在原解释器中执行`run.py check`和`smoke.py`，检查依赖再启动授权任务。
+
+接口参考：[Ollama工具调用](https://docs.ollama.com/capabilities/tool-calling)、[Claude工具定义](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)、[Gemini函数调用](https://ai.google.dev/gemini-api/docs/function-calling)、[MCP Python SDK 1.x](https://github.com/modelcontextprotocol/python-sdk/tree/v1.x)。

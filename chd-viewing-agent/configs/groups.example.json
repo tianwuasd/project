@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "record": {"date":"2026-11-29","model":"GPT-6","identity":"先心agent项目助手1","topic":"冻结患者划分示例"},
+  "patients": {"anonymous-subject-a": "test"}
+}

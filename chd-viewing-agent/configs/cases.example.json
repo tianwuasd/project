@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "record": {"date":"2026-11-29","model":"GPT-6","identity":"先心agent项目助手1","topic":"无真值病例清单示例"},
+  "cases": [
+    {
+      "dataset": "imagechd", "case_key": "sample-a", "patient_key": "anonymous-subject-a", "split": "test",
+      "image": "images/sample-a.nii.gz", "mask": "masks/sample-a.nii.gz",
+      "mask_source": "prediction", "geometry": "voxel", "geometry_provenance": "unverified", "hu_verified": false
+    }
+  ]
+}

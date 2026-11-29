@@ -1,0 +1,159 @@
+# 2026-11-29 | GPT-6 / 先心agent项目助手1 | 本机统一入口
+import argparse
+import importlib.metadata
+import importlib.util
+import json
+from pathlib import Path
+import sys
+
+from .contracts import AgentAction, BackendConfig, Budget, read_config
+
+
+def emit(value):
+    print(json.dumps(value, ensure_ascii=False, allow_nan=False))
+
+
+def select_case(config, dataset, key):
+    from .datasets import load_cases
+
+    matches = [c for c in load_cases(config.cases, config.groups) if c.dataset == dataset and c.case_key == key]
+    if len(matches) != 1:
+        raise ValueError("病例必须在私有清单和冻结划分中唯一匹配")
+    return matches[0]
+
+
+def check_dependencies():
+    packages = {name: importlib.util.find_spec(module) is not None for name, module in {
+        "numpy": "numpy", "scipy": "scipy", "nibabel": "nibabel", "Pillow": "PIL", "pydantic": "pydantic",
+        "psutil": "psutil", "scikit-image": "skimage", "scikit-learn": "sklearn",
+        "openpyxl (atlas optional)": "openpyxl", "PyYAML (optional)": "yaml", "mcp (optional)": "mcp"}.items()}
+    return {"python": sys.version.split()[0], "dependencies": packages,
+            "writes": 0, "clinical_cases": 0, "model_calls": 0}
+
+
+def parser():
+    result = argparse.ArgumentParser(description="Q-3-agent-01/02 evidence-tracked CT research tools")
+    result.add_argument("--config", type=Path)
+    result.add_argument("--dataset", choices=["imagechd", "chd1282"])
+    result.add_argument("--case-id", dest="case_key")
+    result.add_argument("--checkpoint", type=Path)
+    result.add_argument("--resume", action="store_true")
+    result.add_argument("--memory", type=Path)
+    sub = result.add_subparsers(dest="command", required=True)
+    sub.add_parser("check", help="依赖可用性检查，不读取病例")
+    sub.add_parser("schemas", help="输出统一工具协议，不读取病例")
+    sub.add_parser("knowledge", help="18类核查条件")
+    sub.add_parser("run", help="预算内运行配置指定后端；不读取真值")
+    sub.add_parser("static", help="仅使用冻结训练记忆的静态特征分类得分")
+    sub.add_parser("host", help="常驻JSON行工具服务；同病例共享缓存")
+    tool = sub.add_parser("tool", help="按统一协议执行一个真实工具")
+    tool.add_argument("name")
+    tool.add_argument("--arguments", default="{}")
+    tool.add_argument("--include-images", action="store_true")
+    for alias in ("overview", "slice", "contact", "zoom"):
+        command = sub.add_parser(alias)
+        if alias == "slice":
+            command.add_argument("--plane", choices=["axial", "coronal", "sagittal"], required=True)
+            command.add_argument("--index", type=int, required=True)
+            command.add_argument("--ww", type=float, default=800)
+            command.add_argument("--wl", type=float, default=200)
+            command.add_argument("--no-overlay", action="store_true")
+        if alias in {"contact", "zoom"}:
+            command.add_argument("--a", required=True)
+            command.add_argument("--b", required=True)
+        if alias == "zoom":
+            command.add_argument("--center", type=float, nargs=3, required=True)
+    evaluate = sub.add_parser("evaluate", help="仅对已提交的私有报告读取真值并评价")
+    evaluate.add_argument("--report", type=Path, required=True)
+    evaluate.add_argument("--truth", type=Path, required=True)
+    evaluate.add_argument("--learn", action="store_true", help="显式写入训练记忆；仅允许train")
+    faith = sub.add_parser("faithfulness", help="对真实观察图像实施一次指定干预；需要单独病例/后端许可")
+    faith.add_argument("--condition", choices=["blank", "occlude", "shuffle"], required=True)
+    faith.add_argument("--boxes", type=Path)
+    compare = sub.add_parser("compare", help="检查多个私有报告的同病例同预算合同")
+    compare.add_argument("reports", type=Path, nargs="+")
+    return result
+
+
+def main():
+    args = parser().parse_args()
+    if args.command == "check":
+        emit(check_dependencies())
+        return
+    if args.command == "knowledge":
+        from .knowledge import textbook
+
+        emit(textbook())
+        return
+    if args.command == "schemas":
+        from .toolbox import tool_schemas
+
+        emit(tool_schemas())
+        return
+    if args.command == "compare":
+        from .evaluation import compare_same_budget
+
+        emit(compare_same_budget({str(p): json.loads(p.read_text(encoding="utf-8")) for p in args.reports}))
+        return
+    if args.config is None or not args.dataset or not args.case_key:
+        raise ValueError("病例操作需要--config、--dataset和--case-id")
+    config = read_config(args.config)
+    case = select_case(config, args.dataset, args.case_key)
+    from .learning import TrainingMemory
+
+    memory = TrainingMemory.load(args.memory) if args.memory and args.memory.exists() else TrainingMemory()
+    memory.validate_groups(config.groups)
+    if args.command == "evaluate":
+        from .datasets import case_fingerprint
+        from .evaluation import metrics, read_truth_after_submission
+
+        report = json.loads(args.report.read_text(encoding="utf-8"))
+        if report["case_fingerprint"] != case_fingerprint(case) or report["split"] != case.split:
+            raise ValueError("报告与当前冻结病例不一致")
+        truth = read_truth_after_submission(args.truth, case, report)
+        emit({"metrics": metrics([(report, truth)]), "non_ct_excluded": truth.non_ct_labels, "derived_labels": truth.derived_labels})
+        if args.learn:
+            if args.memory is None:
+                raise ValueError("训练写入需要明确--memory私有路径")
+            memory.learn(case, report, truth.codes)
+            memory.save(args.memory)
+        return
+    from .runtime import ViewingSession
+    from .toolbox import without_images
+
+    session = ViewingSession(case, config.backend, config.budget, args.checkpoint, args.resume,
+                             memory if args.memory else None, "backend" if args.command in {"run", "faithfulness"} else "host",
+                             args.condition if args.command == "faithfulness" else None,
+                             json.loads(args.boxes.read_text(encoding="utf-8")) if args.command == "faithfulness" and args.boxes else None)
+    if args.command == "static":
+        from .learning import static_feature_baseline
+
+        emit(static_feature_baseline(memory, case, session.vol.profile()))
+        return
+    if args.command in {"run", "faithfulness"}:
+        emit(session.run())
+        return
+    if args.command == "host":
+        emit({"protocol": "chd-host-json-v1", "inventory": session.ledger.entries[0], "tools": __import__("chd_viewing_agent.toolbox", fromlist=["tool_schemas"]).tool_schemas()})
+        for line in sys.stdin:
+            action = AgentAction.model_validate_json(line)
+            emit(session.execute(action))
+            session.save()
+            if session.final is not None:
+                break
+        return
+    names = {"overview": "get_volume_overview", "slice": "render_slice_view", "contact": "inspect_interface_contact", "zoom": "render_local_zoom_strip"}
+    if args.command == "tool":
+        name, arguments = args.name, json.loads(args.arguments)
+    else:
+        name = names[args.command]
+        arguments = {}
+        if args.command == "slice":
+            arguments = {"plane": args.plane, "slice_index": args.index, "window_width": args.ww, "window_level": args.wl, "overlay": not args.no_overlay}
+        elif args.command in {"contact", "zoom"}:
+            arguments = {"struct_a": args.a, "struct_b": args.b}
+            if args.command == "zoom":
+                arguments["center_vox"] = args.center
+    result = session.overview_response() if name == "get_volume_overview" else session.execute(AgentAction(tool_name=name, arguments=arguments, call_id="host_cli"))
+    session.save()
+    emit(result if getattr(args, "include_images", False) else without_images(result))

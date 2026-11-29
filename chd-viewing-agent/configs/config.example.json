@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "record": {"date":"2026-11-29","model":"GPT-6","identity":"先心agent项目助手1","topic":"通用配置示例"},
+  "cases": "cases.local.json",
+  "groups": "groups.local.json",
+  "backend": {
+    "backend_type": "deterministic",
+    "base_url": "http://127.0.0.1:11434/v1",
+    "model": "",
+    "api_key_env": "CHD_BACKEND_API_KEY",
+    "allow_external_data": false,
+    "max_retries": 1,
+    "timeout_sec": 60
+  },
+  "budget": {"max_tool_calls": 16, "max_model_calls": 16, "max_seconds": 300, "ram_gb": 100, "available_fraction": 0.8, "cache_mb": 64}
+}

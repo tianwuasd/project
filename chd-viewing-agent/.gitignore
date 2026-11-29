@@ -1,0 +1,25 @@
+# 2026-11-29 | GPT-6 / 先心agent项目助手1 | 私有运行内容
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+build/
+dist/
+private/
+back/
+cache/
+runs/
+*.local.*
+.env*
+*.nii*
+*.nrrd
+*.dcm
+*.xlsx
+*.png
+*.jpg
+*.pt
+*.pth
+*.ckpt
+*.b2nd
+*.npy
+*.npz

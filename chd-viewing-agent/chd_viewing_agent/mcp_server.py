@@ -1,0 +1,67 @@
+# 2026-11-29 | GPT-6 / 先心agent项目助手1 | 标准MCP stdio宿主工具
+import argparse
+import asyncio
+import json
+from pathlib import Path
+
+from mcp.server.lowlevel import NotificationOptions, Server
+from mcp.server.models import InitializationOptions
+from mcp.server.stdio import stdio_server
+from mcp.types import ImageContent, TextContent, Tool
+
+from .cli import select_case
+from .contracts import AgentAction, read_config
+from .runtime import ViewingSession
+from .toolbox import images_in, tool_schemas, without_images
+
+
+def build_server(config_path, dataset, case_key, checkpoint=None, resume=False):
+    config = read_config(config_path)
+    case = select_case(config, dataset, case_key)
+    session = None
+    server = Server("chd-viewing-agent")
+
+    @server.list_tools()
+    async def list_tools():
+        return [Tool(name=item["function"]["name"], description=item["function"]["description"],
+                     inputSchema=item["function"]["parameters"]) for item in tool_schemas()]
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict):
+        nonlocal session
+        if session is None:
+            if name != "get_volume_overview":
+                raise ValueError("首次调用必须为get_volume_overview")
+            if arguments:
+                raise ValueError("全心清点不接收参数")
+            session = ViewingSession(case, config.backend, config.budget, checkpoint, resume, control_mode="host")
+            result = session.overview_response()
+        else:
+            result = session.execute(AgentAction(tool_name=name, arguments=arguments, call_id=f"mcp_{session.used_calls}"))
+        session.save()
+        content = [TextContent(type="text", text=json.dumps(without_images(result), ensure_ascii=False))]
+        content.extend(ImageContent(type="image", data=b64, mimeType="image/png") for b64 in images_in(result))
+        return content
+
+    return server
+
+
+async def serve(server):
+    async with stdio_server() as (reader, writer):
+        await server.run(reader, writer, InitializationOptions(server_name="chd-viewing-agent", server_version="0.1.0",
+            capabilities=server.get_capabilities(notification_options=NotificationOptions(), experimental_capabilities={})))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="CHD viewing tools over standard MCP stdio")
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--dataset", choices=["imagechd", "chd1282"], required=True)
+    parser.add_argument("--case-id", required=True)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+    asyncio.run(serve(build_server(args.config, args.dataset, args.case_id, args.checkpoint, args.resume)))
+
+
+if __name__ == "__main__":
+    main()

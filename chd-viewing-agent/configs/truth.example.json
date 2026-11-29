@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "record": {"date":"2026-11-29","model":"GPT-6","identity":"先心agent项目助手1","topic":"独立真值格式示例"},
+  "truth": {"imagechd:sample-a": {"codes": [], "non_ct_labels": [], "derived_labels": []}}
+}
