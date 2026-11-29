@@ -39,6 +39,12 @@ def parser():
     result.add_argument("--checkpoint", type=Path)
     result.add_argument("--resume", action="store_true")
     result.add_argument("--memory", type=Path)
+    result.add_argument("--spacing-excel", type=Path)
+    result.add_argument("--metadata-key")
+    result.add_argument("--axis-mapping-source")
+    result.add_argument("--max-rounds", type=int)
+    result.add_argument("--min-rounds", type=int)
+    result.add_argument("--no-gain-patience", type=int)
     sub = result.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="依赖可用性检查，不读取病例")
     sub.add_parser("schemas", help="输出统一工具协议，不读取病例")
@@ -56,8 +62,8 @@ def parser():
         if alias == "slice":
             command.add_argument("--plane", choices=["axial", "coronal", "sagittal"], required=True)
             command.add_argument("--index", type=int, required=True)
-            command.add_argument("--ww", type=float, default=800)
-            command.add_argument("--wl", type=float, default=200)
+            command.add_argument("--ww", type=float)
+            command.add_argument("--wl", type=float)
             command.add_argument("--no-overlay", action="store_true")
         if alias in {"contact", "zoom"}:
             command.add_argument("--a", required=True)
@@ -100,6 +106,16 @@ def main():
         raise ValueError("病例操作需要--config、--dataset和--case-id")
     config = read_config(args.config)
     case = select_case(config, args.dataset, args.case_key)
+    if args.spacing_excel is not None:
+        from .contracts import MetadataInput
+
+        values = {**case.metadata.model_dump(), "spacing_excel": args.spacing_excel.resolve(strict=True),
+                  "metadata_key": args.metadata_key or case.metadata.metadata_key, "axis_mapping_provenance": args.axis_mapping_source or case.metadata.axis_mapping_provenance,
+                  "excel_layout": "imagechd" if case.dataset == "imagechd" else "dicom2nii"}
+        case = case.model_copy(update={"metadata": MetadataInput.model_validate(values)})
+    overrides = {name: getattr(args, name) for name in ("min_rounds", "max_rounds", "no_gain_patience") if getattr(args, name) is not None}
+    if overrides:
+        config = config.model_copy(update={"budget": Budget.model_validate({**config.budget.model_dump(), **overrides})})
     if args.command == "header":
         import nibabel as nib
         import numpy as np
@@ -114,7 +130,10 @@ def main():
                 raise ValueError("可信NIfTI需要毫米单位和有效qform/sform")
             if np.allclose(image.affine, np.eye(4)) or not np.isfinite(image.affine).all() or abs(np.linalg.det(image.affine[:3, :3])) < 1e-9:
                 raise ValueError("可信患者空间的affine无效")
+        from .metadata import resolve_spacing
+
         emit({"source_shape": list(image.shape), "source_affine_ras": image.affine.tolist() if case.geometry == "verified_nifti_ras" else None,
+              "calibration": resolve_spacing(image, case.metadata, case.local_spacing_mm, case.geometry == "verified_nifti_ras"),
               "geometry": case.geometry, "mask_source": case.mask_source,
               "slicer_additional_bytes_estimate": int(np.prod(image.shape)) * 48, "estimate_basis": "48 bytes/voxel：CT、标签、显示和加载临时工作集保守估计；实际峰值可能变化",
               "voxel_array_reads": 0})

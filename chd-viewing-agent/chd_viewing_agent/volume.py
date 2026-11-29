@@ -11,8 +11,9 @@ from scipy import ndimage
 
 from .contracts import Budget, CaseInput, DATASET_LABELS
 from .datasets import case_fingerprint
+from .metadata import calibrate_intensity, orientation_hints, resolve_spacing
 
-TOOL_VERSION = "chd-view-tools-0.1.0"
+TOOL_VERSION = "chd-view-tools-0.2.0"
 
 
 class Resources:
@@ -54,6 +55,8 @@ class CaseVolume:
         if not np.allclose(ct_image.affine, mask_image.affine, atol=1e-4):
             raise ValueError("CT和掩膜的affine不一致；请在独立预处理阶段核实重采样")
         self.matrix = None
+        self.calibration = resolve_spacing(ct_image, case.metadata, case.local_spacing_mm, case.geometry == "verified_nifti_ras")
+        self.geometry = case.geometry
         if case.geometry == "verified_nifti_ras":
             if ct_image.header.get_xyzt_units()[0] != "mm":
                 raise ValueError("可信NIfTI必须声明毫米单位")
@@ -66,6 +69,9 @@ class CaseVolume:
             self.matrix = ct_image.affine.copy()
         elif case.geometry == "local_mm":
             self.matrix = np.diag([*case.local_spacing_mm, 1.0])
+        elif self.calibration["spacing_mm"] is not None:
+            self.matrix = np.diag([*self.calibration["spacing_mm"], 1.0])
+            self.geometry = "local_mm"
         if self.matrix is not None:
             self.matrix[:3, 3] += self.matrix[:3, :3] @ self.origin
         self.names = {name: i for i, name in enumerate(DATASET_LABELS[case.dataset]) if i}
@@ -78,6 +84,7 @@ class CaseVolume:
         self.ct = np.asarray(ct_image.dataobj[region], dtype=np.float32)
         if not np.isfinite(self.ct).all():
             raise ValueError("CT含非有限数值")
+        self.intensity = calibrate_intensity(self.ct, case.hu_verified, case.metadata.hu_provenance, self.label)
         self.boxes = ndimage.find_objects(self.label, max_label=len(self.names))
         if not any(box is not None for box in self.boxes):
             raise ValueError("掩膜前景为空")
@@ -96,14 +103,15 @@ class CaseVolume:
         return None if self.matrix is None else nib.affines.apply_affine(self.matrix, point).tolist()
 
     def metadata(self):
-        return {"tool_version": TOOL_VERSION, "coordinate_system": self.case.geometry,
-                "geometry_provenance": self.case.geometry_provenance,
+        return {"tool_version": TOOL_VERSION, "coordinate_system": self.geometry,
+                "geometry_provenance": "verified_source" if self.case.geometry != "voxel" else "resolved_local_metadata" if self.matrix is not None else "unverified",
                 "world_convention": "RAS+ mm" if self.case.geometry == "verified_nifti_ras" else None,
                 "spacing_mm": None if self.spacing is None else self.spacing.tolist(),
                 "affine": None if self.matrix is None else self.matrix.tolist(),
                 "voxel_origin_in_source": self.origin.tolist(), "source_shape": list(self.source_shape),
                 "coverage": "partial_roi" if self.case.roi_vox else "whole_input_volume",
-                "hu_verified": self.case.hu_verified, "mask_source": self.case.mask_source}
+                "hu_verified": self.intensity["hu_verified"], "mask_source": self.case.mask_source,
+                "data_calibration_summary": {**self.calibration, **self.intensity}}
 
     def profile(self):
         if self.profile_cache is not None:
@@ -118,7 +126,7 @@ class CaseVolume:
             mask = self.label[box] == label_id
             count = int(mask.sum())
             center = np.asarray(ndimage.center_of_mass(mask)) + [s.start for s in box]
-            intensity = self.ct[box][mask] if self.case.hu_verified else None
+            intensity = self.ct[box][mask] if self.intensity["hu_verified"] else None
             structures[name] = {"present": True, "state": "supported", "voxel_count": count,
                 "volume_ml": None if voxel_ml is None else count * voxel_ml,
                 "centroid_vox": center.tolist(), "centroid_mm": self.coordinates(center),
@@ -132,7 +140,7 @@ class CaseVolume:
             ratios[f"{a}_to_{b}_volume_ratio"] = numerator / denominator if denominator and numerator else None
         self.profile_cache = {"tool": "extract_anatomy_profile", "state": "supported", "scope": "mask_inventory",
             "shape": list(self.ct.shape), "structures": structures, "volume_ratios": ratios,
-            "diagnosis_state": "unknown", **self.metadata()}
+            "diagnosis_state": "unknown", "orientation_hints": orientation_hints(structures), **self.metadata()}
         return self.profile_cache
 
     def cached(self, name, arguments, compute):

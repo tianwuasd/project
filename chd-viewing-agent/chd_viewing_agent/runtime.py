@@ -8,9 +8,11 @@ import time
 from .backends import RemoteBackend, create_backend
 from .contracts import AgentAction
 from .knowledge import baseline_judgments, textbook
+from .diagnosis import diagnosis_summary
 from .ledger import Ledger, read_checkpoint, write_checkpoint
 from .toolbox import dispatch, images_in, tool_schemas, without_images
 from .volume import CaseVolume
+from .stopping import InformationGainTracker
 
 SYSTEM_PROMPT = (
     "你是先心CT研究阅片助手。先完成结构和覆盖范围清点，逐项按18类核查条件检查原图。"
@@ -19,6 +21,8 @@ SYSTEM_PROMPT = (
     "supported/refuted必须引用已收到的原图EV编号、描述真实可识别解剖并声明核查范围。"
     "refuted仅限完整可评价范围的反证，未检查不能成为阴性。最终调用submit_diagnosis，逐项提交18类四态。"
     "不推测身份、病名文件名或未提供的真值。病例记忆仅来自冻结训练集。"
+    "工具原图与候选几何分别处理。完成最少轮次后可以stop_inspection(reason=no_more_useful_info)。"
+    "最终只允许submit_diagnosis；信心分数是未经校准的自报值。"
 )
 
 
@@ -51,6 +55,9 @@ class ViewingSession:
         self.status = "inventory"
         self.pending_request = False
         self.initial_result = None
+        self.tracker = InformationGainTracker(budget)
+        self.termination_reason = None
+        self.failure = None
         if resume:
             if self.checkpoint is None:
                 raise ValueError("恢复运行需要指定checkpoint")
@@ -64,6 +71,8 @@ class ViewingSession:
             self.ledger.entries = saved["ledger"]
             self.used_calls, self.final, self.status = saved["used_calls"], saved["final"], saved["status"]
             self.prior_seconds = saved["elapsed_sec"]
+            self.tracker = InformationGainTracker(budget, saved["stopping_state"])
+            self.termination_reason = saved["termination_reason"]
             for name, value in saved["backend_state"].items():
                 setattr(self.backend, name, value)
             if isinstance(self.backend, RemoteBackend):
@@ -85,7 +94,9 @@ class ViewingSession:
         state = {"dataset": case.dataset, "profile": profile, "knowledge": textbook(),
                  "present_structures": [k for k, v in profile["structures"].items() if v["present"]],
                  "inventory_evidence_id": overview["evidence"]["evidence_id"], "training_context": memory_context,
-                 "max_tool_calls": budget.max_tool_calls, "remaining_tool_calls": budget.max_tool_calls - self.used_calls}
+                 "max_tool_calls": budget.max_tool_calls, "remaining_tool_calls": budget.max_tool_calls - self.used_calls,
+                 "min_rounds": budget.min_rounds, "max_rounds": budget.max_rounds,
+                 "model_calls_include_retries_and_finalization": True}
         self.backend.reset(SYSTEM_PROMPT, json.dumps(state, ensure_ascii=False), list(images_in(overview["result"])), tool_schemas())
         self.status = "inspection"
         self.save()
@@ -108,10 +119,25 @@ class ViewingSession:
             raise RuntimeError("诊断已提交，当前会话不再接收工具调用")
         if action.tool_name == "submit_diagnosis":
             self.final = self.ledger.validate_submission(action.arguments, self.vol)
+            self.termination_reason = self.termination_reason or "agent_submitted"
             self.status = "completed"
             self.save()
             self.event("completed")
             return {"accepted": True, "submission": self.final}
+        if self.status == "finalizing":
+            raise ValueError("最终阶段仅接受submit_diagnosis")
+        if action.tool_name == "stop_inspection":
+            if set(action.arguments) != {"reason"}:
+                raise ValueError("stop_inspection仅接受reason")
+            self.termination_reason = self.tracker.accept_stop(action.arguments["reason"])
+            self.status = "finalizing"
+            self.save()
+            return {"inspection_stopped": True, "termination_reason": self.termination_reason, "next_tool": "submit_diagnosis"}
+        reached = self.tracker.reason(self.used_calls)
+        if reached:
+            self.termination_reason, self.status = reached, "finalizing"
+            self.save()
+            return {"inspection_stopped": True, "termination_reason": reached, "next_tool": "submit_diagnosis"}
         if self.used_calls >= self.budget.max_tool_calls:
             raise RuntimeError("工具调用预算耗尽")
         if self.used_calls == 0 and action.tool_name != "get_volume_overview":
@@ -128,36 +154,54 @@ class ViewingSession:
             result = intervene(result, self.intervention, self.occlusion_boxes)
         self.status = prior_status
         entry = self.ledger.append(action, result, hit, key, time.monotonic() - started)
+        hashes = [view["view_hash"] for view in result.get("views", [result]) if "view_hash" in view]
+        entry["info_gain"] = self.tracker.observe(json.dumps(hashes) if hashes else key, hit)
+        self.save()
         self.event("tool_completed", tool=action.tool_name, evidence_id=entry["evidence_id"], cache_hit=hit)
         return {"evidence": entry, "result": result, "remaining_tool_calls": self.budget.max_tool_calls - self.used_calls}
 
     def save(self):
         if self.checkpoint is None:
             return
-        names = ("history", "tools", "system", "request_count", "input_tokens", "output_tokens", "usage_complete", "last_call") if isinstance(self.backend, RemoteBackend) else ("initial", "queue", "counter")
+        names = ("history", "tools", "system", "request_count", "request_limit", "input_tokens", "output_tokens", "usage_complete", "last_call") if isinstance(self.backend, RemoteBackend) else ("initial", "queue", "counter")
         state = {name: getattr(self.backend, name) for name in names if hasattr(self.backend, name)}
         write_checkpoint(self.checkpoint, {"schema_version": 1, "identity": self.identity,
             "ledger": self.ledger.entries, "used_calls": self.used_calls, "elapsed_sec": self.elapsed(),
-            "final": self.final, "status": self.status, "pending_request": self.pending_request, "backend_state": state})
+            "final": self.final, "status": self.status, "pending_request": self.pending_request, "backend_state": state,
+            "stopping_state": self.tracker.state, "termination_reason": self.termination_reason, "failure": self.failure})
 
     def run(self):
-        while self.final is None:
-            self.vol.resources.check()
-            if self.used_calls >= self.budget.max_tool_calls:
-                self.status = "budget_exhausted"
-                self.final = {"judgments": baseline_judgments(self.vol.case.dataset, {n for n, s in self.vol.profile()["structures"].items() if s["present"]})}
+        try:
+            while self.final is None:
+                self.vol.resources.check()
+                external = isinstance(self.backend, RemoteBackend)
+                reason = self.termination_reason or self.tracker.reason(self.used_calls, self.backend.request_count if external else 0, external)
+                if external and self.elapsed() >= self.budget.max_seconds - min(self.backend_config.timeout_sec, self.budget.max_seconds / 3):
+                    reason = reason or "final_time_reserved"
+                if reason:
+                    self.termination_reason, self.status = reason, "finalizing"
+                    self.backend.prepare_finalization({"termination_reason": reason, "evidence_ledger": self.ledger.entries,
+                        "remaining_tool_calls": 0, "calibration": self.vol.metadata()})
+                elif external:
+                    self.backend.request_limit = self.budget.max_model_calls - 1
+                self.pending_request = True
                 self.save()
-                self.event("budget_exhausted")
-                break
-            self.pending_request = True
-            self.save()
-            action = self.backend.next_action()
-            result = self.execute(action)
-            if action.tool_name != "submit_diagnosis":
-                views = list(images_in(result["result"]))
-                self.backend.observe_tool_result(action, json.dumps(without_images(result), ensure_ascii=False), views[0] if views else None)
-            self.pending_request = False
-            self.save()
+                action = self.backend.next_action()
+                if reason and action.tool_name != "submit_diagnosis":
+                    raise ValueError("最终请求必须提交诊断，不能再调用观察工具")
+                if action.tool_name == "submit_diagnosis" and not reason and self.tracker.state["rounds"] < self.budget.min_rounds:
+                    raise ValueError("最少检查轮次尚未完成，不能提前提交")
+                result = self.execute(action)
+                if action.tool_name != "submit_diagnosis":
+                    views = list(images_in(result.get("result", {})))
+                    self.backend.observe_tool_result(action, json.dumps(without_images(result), ensure_ascii=False), views)
+                self.pending_request = False
+                self.save()
+        finally:
+            if sys.exception() is not None:
+                self.failure = {"type": type(sys.exception()).__name__, "message": str(sys.exception())}
+                self.status = "failed"
+                self.save()
         return self.report()
 
     def report(self):
@@ -170,5 +214,8 @@ class ViewingSession:
                 "evidence_ledger": self.ledger.entries, "inventory": self.vol.profile(),
                 "memory_peak_rss_sampled_bytes": self.vol.resources.peak_rss,
                 "gpu_peak_bytes": None, "code_fingerprint": self.identity["code_fingerprint"],
-                "intervention": self.intervention,
+                "intervention": self.intervention, "termination_reason": self.termination_reason,
+                "stopping": self.tracker.state, "failure": self.failure,
+                "minimum_rounds_completed": self.tracker.state["rounds"] >= self.budget.min_rounds,
+                "final_report": None if self.final is None else diagnosis_summary(self.final["judgments"], self.termination_reason, self.vol.metadata()["data_calibration_summary"], self.ledger.entries),
                 "usage": self.backend.usage() if isinstance(self.backend, RemoteBackend) else {"model_requests": 0}}

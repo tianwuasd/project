@@ -12,6 +12,7 @@ dependencies = ["numpy>=1.26", "scipy>=1.11", "nibabel>=5.2", "Pillow>=10", "pyd
 
 [project.optional-dependencies]
 atlas = ["openpyxl>=3.1"]
+metadata = ["openpyxl>=3.1"]
 yaml = ["PyYAML>=6"]
 mcp = ["mcp>=1.28,<2"]
 gui = ["PyYAML>=6", "tomlkit>=0.13"]

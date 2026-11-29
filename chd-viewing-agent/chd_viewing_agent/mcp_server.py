@@ -23,8 +23,11 @@ def build_server(config_path, dataset, case_key, checkpoint=None, resume=False):
 
     @server.list_tools()
     async def list_tools():
+        schemas = tool_schemas()
+        if session is not None and session.status == "finalizing":
+            schemas = [item for item in schemas if item["function"]["name"] == "submit_diagnosis"]
         return [Tool(name=item["function"]["name"], description=item["function"]["description"],
-                     inputSchema=item["function"]["parameters"]) for item in tool_schemas()]
+                     inputSchema=item["function"]["parameters"]) for item in schemas]
 
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):

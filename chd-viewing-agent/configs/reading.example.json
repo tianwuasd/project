@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-29", "model": "GPT-6", "identity": "先心agent项目助手1", "topic": "主动影像问答通用配置",
+  "cases": [{
+    "image": "images/sample-a.nii.gz",
+    "metadata": {
+      "spacing_excel": "metadata/image-metadata.xlsx", "excel_layout": "imagechd", "metadata_key": "replace-with-local-row-key",
+      "array_axis_to_spacing_axis": [0, 1, 2], "axis_mapping_provenance": "replace-with-verified-array-axis-source",
+      "hu_provenance": ""
+    },
+    "geometry": "voxel", "geometry_provenance": "unverified", "hu_verified": false
+  }],
+  "temporary": ".", "report": "../results/reading.local.md", "allow_openai_images": false,
+  "slicer_url": "http://127.0.0.1:2016", "question": "主动选择所需视图，依据实际原图提交18类四态、候选、证据及限制。",
+  "max_seconds": 600, "max_views_per_case": 6,
+  "budget": {"ram_gb": 6, "max_seconds": 120, "max_model_calls": 6, "max_tool_calls": 12,
+             "min_rounds": 2, "max_rounds": 8, "no_gain_patience": 2}
+}

@@ -38,7 +38,7 @@ class Ledger:
             required, _ = SPECS[judgment.code]
             if any(not profile["structures"].get(s, {}).get("present") or profile["structures"].get(s, {}).get("touches_scan_boundary") for s in required):
                 raise ValueError("所需结构缺失或扫描截断，疾病必须标记unknown/unevaluable")
-            if vol.matrix is None or not vol.case.hu_verified:
+            if vol.matrix is None or not vol.intensity["hu_verified"]:
                 raise ValueError("疾病肯定/否定结论需要可信毫米尺度及原始HU")
             if vol.case.roi_vox is not None:
                 raise ValueError("局部输入不能提交完整病例的疾病肯定/否定结论")

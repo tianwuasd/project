@@ -12,12 +12,15 @@ from chd_viewing_agent.cli import check_dependencies
 from chd_viewing_agent.contracts import BackendConfig, Budget, CaseInput, DATASET_LABELS
 from chd_viewing_agent.knowledge import textbook
 from chd_viewing_agent.toolbox import argument_model, tool_schemas
+from chd_viewing_agent.diagnosis import diagnosis_summary
+from chd_viewing_agent.knowledge import baseline_judgments
+from chd_viewing_agent.stopping import InformationGainTracker
 
 
 class ContractChecks(unittest.TestCase):
     def test_real_tool_contracts(self):
         schemas = tool_schemas()
-        self.assertEqual(len(schemas), 9)
+        self.assertEqual(len(schemas), 10)
         self.assertEqual(len(textbook()), 18)
         for tool in schemas:
             self.assertEqual(json.loads(json.dumps(tool)), tool)
@@ -40,8 +43,27 @@ class ContractChecks(unittest.TestCase):
         url, _, payload = backend.request_spec()
         self.assertTrue(url.endswith("/chat/completions"))
         self.assertFalse(payload["parallel_tool_calls"])
-        self.assertEqual(len(payload["tools"]), 9)
+        self.assertEqual(len(payload["tools"]), 10)
         self.assertEqual(backend.request_count, 0)
+        backend.prepare_finalization({"termination_reason": "max_rounds_reached"})
+        _, _, final_payload = backend.request_spec()
+        self.assertEqual([tool["function"]["name"] for tool in final_payload["tools"]], ["submit_diagnosis"])
+        self.assertEqual(backend.request_count, 0)
+
+    def test_stopping_and_indeterminate_report(self):
+        budget = Budget(max_tool_calls=6)
+        tracker = InformationGainTracker(budget)
+        self.assertEqual(tracker.observe("inventory"), 1)
+        self.assertEqual(tracker.observe("inventory", cache_hit=True), 0)
+        self.assertIsNone(tracker.reason(2))
+        self.assertEqual(tracker.observe("inventory", cache_hit=True), 0)
+        self.assertEqual(tracker.reason(3), "no_new_evidence")
+        restored = InformationGainTracker(budget, json.loads(json.dumps(tracker.state)))
+        self.assertEqual(restored.state, tracker.state)
+        self.assertEqual(restored.reason(3, 15, True), "final_request_reserved")
+        summary = diagnosis_summary(baseline_judgments("imagechd", set(DATASET_LABELS["imagechd"])), "max_rounds_reached", {})
+        self.assertEqual(summary["overall_status"], "indeterminate")
+        self.assertFalse(summary["diagnoses"])
 
     def test_source_and_dependencies(self):
         root = Path(__file__).resolve().parent

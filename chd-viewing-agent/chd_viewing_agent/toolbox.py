@@ -35,6 +35,8 @@ def tool_schemas():
     result.append({"type": "function", "function": {"name": "submit_diagnosis",
                   "description": "提交18类四态结论，supported/refuted需要原图证据和完整结构可评价性",
                   "parameters": Submission.model_json_schema()}})
+    result.append({"type": "function", "function": {"name": "stop_inspection", "description": "完成最少轮次后主动结束探索；随后仅根据已有证据提交最终判断",
+        "parameters": {"type": "object", "additionalProperties": False, "properties": {"reason": {"type": "string", "enum": ["no_more_useful_info"]}}, "required": ["reason"]}}})
     return result
 
 

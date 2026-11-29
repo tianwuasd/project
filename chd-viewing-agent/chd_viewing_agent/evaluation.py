@@ -36,6 +36,15 @@ def metrics(reports_with_truth):
         groups[(report["dataset"], report["mask_source"], report["backend"], report["model"])].append((report, truth))
     output = []
     for (dataset, mask_source, backend, model), rows in groups.items():
+        terminations = defaultdict(int)
+        certainty = defaultdict(lambda: {"count": 0, "correct": 0})
+        for report, truth in rows:
+            terminations[report.get("termination_reason", "unrecorded")] += 1
+            for judgment in report["submission"]["judgments"]:
+                if judgment["state"] in {"supported", "refuted"}:
+                    key = judgment.get("certainty_level", "unspecified")
+                    certainty[key]["count"] += 1
+                    certainty[key]["correct"] += int((judgment["state"] == "supported") == (judgment["code"] in truth.codes))
         by_disease = {}
         totals = {k: 0 for k in ("tp", "fp", "fn", "tn", "unknown", "unevaluable", "positive_abstentions")}
         for code in SPECS:
@@ -74,6 +83,8 @@ def metrics(reports_with_truth):
             "macro_f1_defined_disease_count": len(f1s), "state_counts": totals,
             "elapsed_sec": sum(r["elapsed_sec"] for r, _ in rows),
             "tool_calls": sum(r["tool_calls_used"] for r, _ in rows),
+            "termination_reasons": dict(terminations), "certainty_groups": {level: {**counts, "accuracy": counts["correct"] / counts["count"]} for level, counts in certainty.items()},
+            "certainty_scores_calibrated": False,
             "independent_external_test_verified": False})
     return output
 

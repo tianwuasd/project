@@ -43,3 +43,10 @@ chd_viewing_agent/gui.py
 chd_viewing_agent/reading_panel.py
 chd_viewing_agent/reading_demo.py
 configs/reading.schema.json
+smoke_cancel.py
+smoke_active.py
+chd_viewing_agent/metadata.py
+chd_viewing_agent/stopping.py
+chd_viewing_agent/diagnosis.py
+configs/reading.example.json
+configs/reading.action.schema.json

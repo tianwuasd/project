@@ -23,14 +23,21 @@ def load_cases(manifest_path: Path, groups_path: Path) -> list[CaseInput]:
     for case in cases:
         if groups["patients"][case.patient_key] != case.split:
             raise ValueError("病例划分与冻结患者划分不一致")
+        metadata = case.metadata
+        if metadata.spacing_excel is not None:
+            metadata = metadata.model_copy(update={"spacing_excel": (manifest_path.parent / metadata.spacing_excel).resolve(strict=True)})
         result.append(case.model_copy(update={
             "image": (manifest_path.parent / case.image).resolve(strict=True),
             "mask": (manifest_path.parent / case.mask).resolve(strict=True),
+            "metadata": metadata,
         }))
     return result
 
 
 def case_fingerprint(case: CaseInput) -> str:
-    files = [(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in (case.image, case.mask)]
+    paths = [case.image, case.mask]
+    if case.metadata.spacing_excel is not None:
+        paths.append(case.metadata.spacing_excel)
+    files = [(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in paths]
     payload = {"case": case.model_dump(mode="json"), "files": files}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

@@ -22,6 +22,28 @@ class RecordMetadata(Contract):
     topic: str
 
 
+class MetadataInput(Contract):
+    spacing_excel: Path | None = None
+    excel_layout: Literal["imagechd", "dicom2nii"] = "imagechd"
+    metadata_key: str | None = None
+    manifest_spacing_mm: tuple[float, float, float] | None = None
+    manifest_provenance: str = ""
+    array_axis_to_spacing_axis: tuple[int, int, int] = (0, 1, 2)
+    axis_mapping_provenance: str = ""
+    hu_provenance: str = ""
+    z_spacing_is_estimate: bool = False
+
+    @model_validator(mode="after")
+    def metadata_contract(self):
+        if sorted(self.array_axis_to_spacing_axis) != [0, 1, 2]:
+            raise ValueError("数组轴映射必须为0、1、2的排列")
+        if self.spacing_excel is not None and (not self.metadata_key or not self.axis_mapping_provenance.strip()):
+            raise ValueError("Excel间距需要明确元数据键及数组轴映射来源")
+        if self.manifest_spacing_mm is not None and (any(v <= 0 for v in self.manifest_spacing_mm) or not self.manifest_provenance.strip()):
+            raise ValueError("manifest间距需要三个正数及核实来源")
+        return self
+
+
 class CaseInput(Contract):
     dataset: Literal["imagechd", "chd1282"]
     case_key: str = Field(min_length=1)
@@ -35,9 +57,12 @@ class CaseInput(Contract):
     hu_verified: bool = False
     local_spacing_mm: tuple[float, float, float] | None = None
     roi_vox: tuple[tuple[int, int], tuple[int, int], tuple[int, int]] | None = None
+    metadata: MetadataInput = MetadataInput()
 
     @model_validator(mode="after")
     def geometry_contract(self):
+        if self.metadata.spacing_excel is not None and self.metadata.excel_layout != ("imagechd" if self.dataset == "imagechd" else "dicom2nii"):
+            raise ValueError("间距表布局与数据集不一致")
         if self.geometry != "voxel" and self.geometry_provenance == "unverified":
             raise ValueError("毫米坐标必须记录核实来源")
         if self.geometry == "local_mm" and self.local_spacing_mm is None:
@@ -59,6 +84,15 @@ class Budget(Contract):
     available_fraction: float = Field(default=0.8, gt=0, le=0.8)
     cache_mb: int = Field(default=64, ge=1, le=2048)
     max_output_tokens: int = Field(default=2048, ge=128, le=32768)
+    min_rounds: int = Field(default=2, ge=1, le=64)
+    max_rounds: int = Field(default=8, ge=1, le=64)
+    no_gain_patience: int = Field(default=2, ge=1, le=16)
+
+    @model_validator(mode="after")
+    def rounds_contract(self):
+        if self.min_rounds > self.max_rounds:
+            raise ValueError("min_rounds不能超过max_rounds")
+        return self
 
 
 class BackendConfig(Contract):
@@ -102,6 +136,9 @@ class Judgment(Contract):
     anatomical_observation: str = ""
     coverage_complete: bool = False
     landmarks_vox: dict[str, tuple[float, float, float]] = Field(default_factory=dict)
+    certainty_level: Literal["high", "medium", "low", "unspecified"] = "unspecified"
+    certainty_score: float | None = Field(default=None, ge=0, le=1)
+    score_kind: Literal["uncalibrated_model", "uncalibrated_rule"] = "uncalibrated_model"
 
 
 def read_config(path: str | Path) -> Config:

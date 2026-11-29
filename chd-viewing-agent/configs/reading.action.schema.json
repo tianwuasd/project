@@ -1,0 +1,15 @@
+{
+  "$comment": "2026-11-29 | GPT-6 / 先心agent项目助手1 | Codex宿主主动观察动作合同",
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "action": {"type": "string", "enum": ["inspect_slices", "stop_inspection"]},
+    "findings": {"type": "array", "items": {"type": "string"}},
+    "reason": {"type": "string"},
+    "requests": {"type": "array", "maxItems": 3, "items": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"axis": {"type": "integer", "enum": [0, 1, 2]}, "index": {"type": "integer", "minimum": 0}},
+      "required": ["axis", "index"]
+    }}
+  },
+  "required": ["action", "findings", "reason", "requests"]
+}

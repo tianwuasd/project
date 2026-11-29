@@ -46,6 +46,9 @@ class DeterministicBackend(AgentBackend):
     def observe_tool_result(self, action, result_json, image_b64=None):
         return None
 
+    def prepare_finalization(self, summary):
+        self.queue = []
+
 
 class StatusResponse(request.HTTPErrorProcessor):
     def http_response(self, req, response):
@@ -72,6 +75,7 @@ class RemoteBackend(AgentBackend):
         self.tools = []
         self.system = ""
         self.last_call = 0
+        self.request_limit = budget.max_model_calls
 
     def reset(self, system_prompt, initial_state_json, initial_images_b64, tool_schemas):
         self.system, self.tools = system_prompt, tool_schemas
@@ -79,7 +83,12 @@ class RemoteBackend(AgentBackend):
 
     def observe_tool_result(self, action, result_json, image_b64=None):
         self.history.append({"kind": "result", "action": action.model_dump(), "text": result_json,
-                             "images": [] if image_b64 is None else [image_b64]})
+                             "images": [] if image_b64 is None else image_b64 if isinstance(image_b64, list) else [image_b64]})
+
+    def prepare_finalization(self, summary):
+        self.tools = [tool for tool in self.tools if tool["function"]["name"] == "submit_diagnosis"]
+        self.history.append({"kind": "initial", "images": [], "text": json.dumps({"phase": "finalize", "instruction": "仅提交已有证据支持的18类四态判断，证据不足保留unknown/unevaluable。确定性分数未经校准。", **summary}, ensure_ascii=False)})
+        self.request_limit = self.budget.max_model_calls
 
     def _messages(self):
         vendor = self.config.backend_type
@@ -184,12 +193,12 @@ class RemoteBackend(AgentBackend):
         opener = request.build_opener(request.ProxyHandler(proxy), RejectRedirect(), StatusResponse())
         for attempt in range(self.config.max_retries + 1):
             remaining = self.deadline - time.monotonic()
-            if self.request_count >= self.budget.max_model_calls or remaining <= 0:
+            if self.request_count >= self.request_limit or remaining <= 0:
                 raise TimeoutError("模型请求或时间预算耗尽")
             self.request_count += 1
             req = request.Request(url, data=json.dumps(payload, allow_nan=False).encode(), headers=headers, method="POST")
             with opener.open(req, timeout=min(self.config.timeout_sec, remaining)) as response:
-                if response.status in {429, 503} and attempt < self.config.max_retries:
+                if response.status in {429, 503} and attempt < self.config.max_retries and self.request_count < self.request_limit:
                     delay = float(response.headers.get("Retry-After", 1))
                     if delay < 0 or delay > min(30, self.deadline - time.monotonic()):
                         raise TimeoutError("限流等待超出剩余预算")
@@ -217,7 +226,7 @@ class CLIAgentBackend(RemoteBackend):
         if not self.config.cli_command or not self.config.allow_external_data:
             raise PermissionError("CLI桥接需要明确命令和宿主数据传输授权")
         remaining = self.deadline - time.monotonic()
-        if self.request_count >= self.budget.max_model_calls or remaining <= 0:
+        if self.request_count >= self.request_limit or remaining <= 0:
             raise TimeoutError("宿主调用预算耗尽")
         self.request_count += 1
         self.usage_complete = False
