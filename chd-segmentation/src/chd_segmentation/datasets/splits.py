@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 
 
-def apply_split(manifest, config):
+def apply_split(manifest, config, *, allow_subset=False):
     split_config = config["split"]
     path_value = split_config["path"]
     if path_value is None:
@@ -113,6 +113,9 @@ def apply_split(manifest, config):
         for value_id in ids:
             case_key = str(value_id)
             if case_key not in cases_by_id:
+                # 2026-11-29，模型未提供，代码助手3：显式子清单仍使用原冻结划分，不重新抽样。
+                if allow_subset:
+                    continue
                 raise ValueError("划分中存在清单未收录的病例：" + case_key)
             if case_key in assigned:
                 raise ValueError("病例重复出现在多个划分角色：" + case_key)

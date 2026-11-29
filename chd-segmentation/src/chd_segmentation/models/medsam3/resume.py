@@ -8,7 +8,16 @@ RUNTIME_FIELDS = {'base_config','run_dir','prepared','workers','prefetch','max_s
     'save_every','save_seconds','log_every','validation_check_every','cache_cases'}
 SCIENCE_FIELDS = ('precision','gray_window','intensity_semantics','source_mean','source_std',
     'prompts','geometry_policy','spacing_policy','orientation_evidence','intensity_evidence')
-IMPLEMENTATION = ('adapter','config','input','training_data','training_worker','finetune','distributed','launcher','resume','checkpoints','weights','storage')
+IMPLEMENTATION = ('adapter','config','input','training_data','training_worker','finetune','distributed','launcher','resume','checkpoints','weights','storage','datasets')
+
+
+def science(config):
+    record = {key:config[key] for key in SCIENCE_FIELDS}
+    if config.get('dataset','chd1282')=='imagechd':
+        from .datasets import LABELS,inputs
+        split = inputs(config)['split_source']
+        record.update(dataset='imagechd',labels=LABELS['imagechd'],split={key:split[key] for key in ('sha256','fold','format','unit')})
+    return record
 
 
 def implementation():
@@ -38,7 +47,7 @@ def content_contract(config,checked):
         sources=sources,initialization={key:content(checked['dependencies']['files'][key]['path'])
             for key in ('base_weights','lora_weights','official_config','bpe_path')},
         training={key:value for key,value in config['training'].items() if key not in RUNTIME_FIELDS},
-        science={key:config[key] for key in SCIENCE_FIELDS})
+        science=science(config))
 
 
 def scientific_contract(config,checked):
@@ -70,7 +79,7 @@ def scientific_contract(config,checked):
         initialization={key:{field:checked['dependencies']['files'][key][field] for field in ('bytes','mtime_ns')}
             for key in ('base_weights','lora_weights','official_config','bpe_path')},
         training={key:value for key,value in config['training'].items() if key not in RUNTIME_FIELDS},
-        science={key:config[key] for key in SCIENCE_FIELDS})
+        science=science(config))
 
 
 def legacy_contract(config,checked,code):
@@ -78,7 +87,7 @@ def legacy_contract(config,checked,code):
         'ram_limit_bytes','vram_limit_bytes','batch','train_cases','val_cases'}
     return dict(sources=checked['sources'],dependencies=checked['dependencies'],implementation=code,
         training={k:v for k,v in config['training'].items() if k in historical},
-        science={k:config[k] for k in SCIENCE_FIELDS})
+        science=science(config))
 
 
 def resume_identity(saved,config,checked,current,proof_path):

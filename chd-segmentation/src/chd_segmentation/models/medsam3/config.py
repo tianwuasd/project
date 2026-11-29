@@ -4,13 +4,10 @@ import math
 import yaml
 
 from ...config import DEFAULTS, _merge, validate_resources
+from .datasets import LABELS,prompts
 
 
-PROMPTS = {
-    1: 'left ventricle', 2: 'right ventricle', 3: 'left atrium', 4: 'right atrium',
-    5: 'aorta', 6: 'pulmonary artery', 7: 'myocardium', 8: 'superior vena cava',
-    9: 'inferior vena cava', 10: 'pulmonary veins',
-}
+PROMPTS = prompts('chd1282')
 
 
 def load_config(path):
@@ -22,8 +19,8 @@ def load_config(path):
         'orientation_evidence', 'spacing_policy', 'geometry_policy', 'intensity_evidence',
     }
     defaults = dict(
-        device='cuda', precision='fp32', resolution=1008, gray_window=[-160., 240.],
-        intensity_semantics='hu', source_mean=None, source_std=None, prompts=PROMPTS,
+        device='cuda', precision='fp32', resolution=1008, gray_window=[-160., 240.],dataset='chd1282',fold=0,
+        intensity_semantics='hu', source_mean=None, source_std=None, prompts=None,
         detection_threshold=.5, nms_iou_threshold=.5, coverage='all', slices=None,
         fixed_ram_bytes=8 * 2**30, workspace_bytes=2**30, estimated_vram_bytes=8 * 2**30,
         resources={}, heartbeat_seconds=15, worker_timeout_seconds=None, capacity_probe_bytes=0,
@@ -31,6 +28,10 @@ def load_config(path):
     if not isinstance(raw, dict) or not required <= raw.keys() or set(raw) - required - defaults.keys():
         raise ValueError('MedSAM3配置缺少必需字段或包含未知字段')
     config = {**defaults, **raw}
+    if config['dataset'] not in LABELS or type(config['fold']) is not int or config['fold'] < 0:
+        raise ValueError('MedSAM3需要已支持的数据集和非负折号')
+    expected_prompts = prompts(config['dataset'])
+    config['prompts'] = expected_prompts if config['prompts'] is None else config['prompts']
     if type(config['capacity_probe_bytes']) is not int or config['capacity_probe_bytes'] < 0:
         raise ValueError('首次容量检查显存上限需要非负整数')
     if config['model'] != 'medsam3' or config['resolution'] != 1008:
@@ -39,11 +40,12 @@ def load_config(path):
         raise ValueError('设备和精度必须显式支持，禁止自动替换')
     if config['device'] == 'cpu' and config['precision'] != 'fp32':
         raise ValueError('显式CPU配方使用fp32')
-    if config['geometry_policy'] != 'shared_index_excel' or config['spacing_policy'] != 'author_excel':
-        raise ValueError('CHD1282需要明确共享数组索引及作者间距合同')
+    geometry = 'shared_index_excel' if config['dataset']=='chd1282' else 'matching_affine_author_spacing'
+    if config['geometry_policy'] != geometry or config['spacing_policy'] != 'author_excel':
+        raise ValueError('空间策略必须匹配数据集及作者间距合同')
     if any(not isinstance(config[k], str) or not config[k].strip()
            for k in ('orientation_evidence', 'intensity_evidence')):
-        raise ValueError('必须记录RAS研究约定及强度假设的证据')
+        raise ValueError('必须记录空间约定及强度假设的证据')
     if config['intensity_semantics'] not in ('hu', 'windowed_uint8', 'zscore_clipped_hu'):
         raise ValueError('MedSAM3输入强度语义无效')
     if config['intensity_semantics'] == 'zscore_clipped_hu' and (
@@ -53,8 +55,8 @@ def load_config(path):
     window = config['gray_window']
     if len(window) != 2 or not all(math.isfinite(v) for v in window) or window[0] >= window[1]:
         raise ValueError('CT窗需要两个递增有限数值')
-    if config['prompts'] != PROMPTS:
-        raise ValueError('本配方固定CHD1282十类医学文本，不读取标签生成提示')
+    if config['prompts'] != expected_prompts:
+        raise ValueError('文本提示必须匹配公共数据集类别顺序，不读取真值生成提示')
     for key in ('detection_threshold', 'nms_iou_threshold'):
         if not 0 < float(config[key]) < 1:
             raise ValueError('检测及NMS阈值必须位于0与1之间')

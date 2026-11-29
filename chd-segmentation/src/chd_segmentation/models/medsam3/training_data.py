@@ -12,6 +12,7 @@ import numpy as np
 from ...artifacts.store import read_json
 from ...preprocessing.validation import SourceReader
 from .input import rgb_slice, selected_cases, slices_for
+from .datasets import LABELS,split_key
 
 
 def entries(config, training):
@@ -22,16 +23,18 @@ def entries(config, training):
     if len(set(names)) != len(names):
         raise ValueError('训练验证病例重复')
     selected = selected_cases(config, names)
-    groups = {role: {r['patient'] for r in selected if r['case_id'] in training[role+'_cases']}
+    groups = {role: {split_key(r,config) for r in selected if r['case_id'] in training[role+'_cases']}
               for role in ('train', 'val')}
     if not all(groups.values()) or groups['train'] & groups['val']:
-        raise ValueError('训练验证必须按患者分离')
+        raise ValueError('训练验证必须按数据集冻结划分单位分离')
     sources = {r['case_id']: r for r in manifest['cases']}
     prepared = {}
     if training['prepared']:
         index = read_json(training['prepared'])
         if index.get('format') != 'medsam3_training_slices_v1' or not index.get('samples'):
             raise ValueError('已有预处理切片登记格式不同')
+        if index.get('dataset','chd1282') != config.get('dataset','chd1282'):
+            raise ValueError('已有预处理切片的数据集不同')
         for row in index['samples']:
             key = (row['case_id'], row['slice'])
             if key in prepared:
@@ -99,8 +102,9 @@ def read_slice(item, config, cache=None):
         raise ValueError('切片合同需要uint8 RGB、同网格整数标签和bool valid')
     if not np.isfinite(labels).all() or not np.equal(labels, np.rint(labels)).all():
         raise ValueError('标签包含非有限或非整数值')
-    if not np.isin(labels, list(range(11))+row['ignore_label_ids']).all():
-        raise ValueError('标签包含CHD1282合同以外的类别值')
+    allowed = list(range(len(LABELS[config.get('dataset','chd1282')])))+row['ignore_label_ids']
+    if not np.isin(labels,allowed).all():
+        raise ValueError('标签包含当前数据集合同以外的类别值')
     if np.isin(labels, row['unknown_classes']).any():
         raise ValueError('标签像素与未知类别声明矛盾')
     if not valid.all() or np.isin(labels, row['ignore_label_ids']).any():

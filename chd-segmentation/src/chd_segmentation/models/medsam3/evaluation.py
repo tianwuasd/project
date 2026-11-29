@@ -11,6 +11,7 @@ from . import PROTOCOL
 from .input import open_image, selected_cases, source_record
 from .runtime import request
 from .storage import mapped_image,VolumeStore
+from ...preprocessing.validation import SourceReader
 
 
 def slice_windows(indices):
@@ -30,6 +31,7 @@ def evaluate(config, names, output):
     manifest = read_json(config['manifest'])
     labels = {row['case_id']: row['label'] for row in manifest['cases'] if row['case_id'] in names}
     results = []
+    classes = len(config['prompts'])+1
     with operation_lock(root), ResourceSession(request(config, root, evaluation=True)) as session:
         with SessionGuard(session.handle) as guard:
             for row in rows:
@@ -45,13 +47,12 @@ def evaluate(config, names, output):
                 label_path = (Path(config['data_root']) / labels[name]).resolve(strict=True)
                 if not label_path.is_relative_to(Path(config['data_root'])):
                     raise ValueError('标签路径越出数据根')
-                reference = nib.load(label_path, keep_file_open=True)
-                if reference.shape != original.shape:
-                    raise ValueError('共享数组索引评价需要相同形状')
+                _,reference,_,_ = SourceReader({'technical':{'roi_xyz':None}},
+                    config['resources']['reserve_ram_bytes']).read_metadata(dict(row,label=str(label_path),geometry_policy=config['geometry_policy']))
                 reference = mapped_image(reference, label_path, case_root / 'evaluation-cache',
                     dict(path=str(label_path), bytes=label_path.stat().st_size,
                          mtime_ns=label_path.stat().st_mtime_ns), guard, root, name='label')
-                counts = {class_id: [0, 0, 0] for class_id in range(1, 11)
+                counts = {class_id: [0, 0, 0] for class_id in config['prompts']
                     if class_id not in row['unknown_classes']}
                 volume = VolumeStore(case_root,original.shape,state)
                 for indices in slice_windows(covered):
@@ -66,13 +67,13 @@ def evaluate(config, names, output):
                             raise ValueError('评价标签必须是有限整数')
                         truth = truth.astype(np.int16)
                         truth[np.isin(truth, row['ignore_label_ids'])] = -1
-                        if not ((truth >= -1) & (truth <= 10)).all():
-                            raise ValueError('标签超出CHD1282十类范围')
+                        if not ((truth >= -1) & (truth < classes)).all():
+                            raise ValueError('标签超出当前数据集类别范围')
                         prediction = volume.values[:,:,indices]
-                        if prediction.shape != truth.shape or not ((prediction >= 0) & (prediction <= 10)).all():
+                        if prediction.shape != truth.shape or not ((prediction >= 0) & (prediction < classes)).all():
                             raise ValueError('已覆盖切片预测形状或类别无效')
                         valid = truth >= 0
-                        table = np.bincount((truth[valid].astype(np.int64)*11+prediction[valid]).ravel(),minlength=121).reshape(11,11)
+                        table = np.bincount((truth[valid].astype(np.int64)*classes+prediction[valid]).ravel(),minlength=classes**2).reshape(classes,classes)
                         for class_id, values in counts.items():
                             values[0] += int(table[class_id].sum())
                             values[1] += int(table[:,class_id].sum())
@@ -80,7 +81,7 @@ def evaluate(config, names, output):
                         del prediction, truth
                 volume.close()
                 results.append(dict(case_id=name, slices=covered,
-                    geometry_policy='shared_index_excel',
+                    geometry_policy=config['geometry_policy'],
                     original_image_affine=original.affine.tolist(),
                     original_label_affine=reference.affine.tolist(),
                     classes={str(k): dict(reference_voxels=a, predicted_voxels=b,

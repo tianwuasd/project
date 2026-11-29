@@ -10,6 +10,7 @@
 
 ```text
 python -B run.py models medsam3 configure --root SERVER_ROOT
+python -B run.py models medsam3 configure --root SERVER_ROOT --dataset imagechd --fold 0
 python -B run.py models medsam3 check-training --config PRIVATE_TRAIN_CONFIG
 python -B run.py models medsam3 train --config PRIVATE_TRAIN_CONFIG --stop-after 1 --deadline UNIX_SECONDS
 python -B run.py models medsam3 train --config PRIVATE_TRAIN_CONFIG --resume --stop-after 1 --deadline UNIX_SECONDS
@@ -20,7 +21,11 @@ python -B run.py models medsam3 predict --config PRIVATE_CONFIG --case CASE_ID -
 python -B run.py models medsam3 evaluate --config PRIVATE_CONFIG --case CASE_ID --output OUTPUT
 ```
 
-`configure`从已绑定输入清单生成两份私有配置。数据目录来自清单，训练和验证名单来自冻结train/development角色，并检查患者分离。已存在且相同的配置复用；已有配置不同则保留并拒绝写入。可显式覆盖`--manifest`、`--cohort`、`--python`、`--official-root`及`--weights-dir`。配置生成或`check-training`通过均不代表模型运行通过。
+`configure`从已绑定输入清单生成两份私有配置。数据目录和训练验证角色来自冻结记录，按数据集规定检查分离单位。已存在且相同的配置复用；已有配置不同则保留并拒绝写入。可显式覆盖`--manifest`、`--cohort`、`--python`、`--official-root`及`--weights-dir`。配置生成或`check-training`通过均不代表模型运行通过。
+
+ImageCHD复用公共`LABELS`、清单加载、冻结划分及`SourceReader`接口；使用`imagechd_manifest.json`和`imagechd_splits.json`，`--cohort`可覆盖冻结划分文件。按fold读取train/val/test/aux_train，辅助训练仅进入训练，验证和测试保持分离单位为公共划分记录的case。生成`medsam3_imagechd_foldN.yaml`及对应`_finetune.yaml`，与CHD1282配置及运行目录分开。显式病例子清单取原冻结划分交集，公共划分的默认完整性校验保持不变。
+
+ImageCHD标签1–7为LV、RV、LA、RA、Myo、AO、PA，文本随公共类别表派生；CHD1282仍使用原十类编号。ImageCHD缺Myo的病例过滤未知类别5监督，预测类别及评价按ImageCHD编号输出。图像/标签要求同形状和匹配affine，毫米间距取逐例作者证据；原空间头与未验证方向声明保留，不套用CHD1282的RAS研究假设。灰度窗为显式研究配置，HU单位未独立核实。
 
 预测多个病例重复`--case`。`coverage: all`处理全部切片；`selected`须在`slices`逐例指定零基索引。`--stop-after-slices`限制全组新增预测切片。训练的`--stop-after`限制新增更新，验证仍读取配置中的全部验证片。
 
@@ -59,5 +64,7 @@ python -B run.py models medsam3 evaluate --config PRIVATE_CONFIG --case CASE_ID 
 ## 验证边界
 
 用户授权按现有局部结果合入main。局部预处理、配置及文件锁检查已有证据；本轮整模型训练更新、跨进程恢复、pending验证、修正后新旧预测数值对照、两进程Gloo与队列、体积中断恢复和评价，以及服务器FP32/NCCL及长期性能仍未测。
+
+ImageCHD接入的局部检查覆盖真实输入、冻结角色、原生类别编号、匹配affine、映射读取、静态科学合同及CLI。受资源条件限制，ImageCHD原生模型训练、恢复、预测和评价尚未运行，相关结果不标为通过；完整缺Myo监督、多fold及长期运行仍待覆盖。
 
 完整成功与失败记录保存在本地，未随公开代码上传。语法、导入、配置及局部检查均不能推定整模型流程、数值复现、分割效果或正式吞吐已经验收。

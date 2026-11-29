@@ -9,6 +9,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     configure = commands.add_parser('configure',help='在服务器读取已绑定清单，生成私有基础及微调配置')
     configure.add_argument('--root',required=True,help='包含code、course、data和env的服务器根目录')
+    configure.add_argument('--dataset',choices=('chd1282','imagechd'))
+    configure.add_argument('--fold',type=int,default=0)
     export = commands.add_parser('export-weights',help='从已提交检查点重新导出纯LoRA，不执行训练')
     export.add_argument('--run-dir',required=True)
     export.add_argument('--checkpoint',choices=('best','latest'),default='best')
@@ -40,7 +42,7 @@ def main(argv=None):
         return
     if args.command == 'configure':
         from .configure import generate
-        result = generate(args.root,args.manifest,args.cohort,args.python,args.official_root,args.weights_dir)
+        result = generate(args.root,args.manifest,args.cohort,args.python,args.official_root,args.weights_dir,args.dataset,args.fold)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
         return
     if args.command in ('check-training', 'train', 'validate'):

@@ -85,6 +85,8 @@ def run(config, rows, output, handle, gpus, dependency_record, stop_after,rank=0
                     resolution=1008, inverse='resize_to_j_i_then_transpose_to_i_j'),
                 prompts=config['prompts'], fusion='highest_instance_score_then_lowest_class_id',
                 no_detection_label=0, uncomputed_label=255)
+            if config.get('dataset','chd1282')=='imagechd':
+                state.update(dataset='imagechd',num_classes=len(config['prompts'])+1)
             if path.exists():
                 old = read_json(path)
                 if old['identity'] != identity or old['source'] != source:

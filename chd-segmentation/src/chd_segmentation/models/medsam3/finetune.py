@@ -16,7 +16,11 @@ from .weights import dependencies
 def settings(path, prepared=None):
     path = Path(path).resolve(strict=True)
     raw = yaml.safe_load(path.read_text(encoding='utf-8'))
-    defaults = dict(prepared=None, classes=list(range(1, 11)), workers=1, prefetch=2,
+    if not isinstance(raw,dict) or 'base_config' not in raw:
+        raise ValueError('医学LoRA训练配置缺少base_config')
+    from .datasets import LABELS
+    config = load_config(path.parent/raw['base_config'])
+    defaults = dict(prepared=None, classes=list(range(1,len(LABELS[config['dataset']]))), workers=1, prefetch=2,
                     updates=1000, validate_every=20, learning_rate=.00005, seed=42,
                     warmup_steps=100, max_seconds=None, ram_limit_bytes=16*2**30,
                     vram_limit_bytes=16*2**30, batch=1,save_every=100,save_seconds=300,
@@ -38,12 +42,11 @@ def settings(path, prepared=None):
             not 0 < float(training['learning_rate']) < 1):
         raise ValueError('学习率、warmup或随机种子无效')
     training['learning_rate'] = float(training['learning_rate'])
-    if (not training['classes'] or any(type(k) is not int or k not in range(1, 11) for k in training['classes']) or
+    if (not training['classes'] or any(type(k) is not int or k not in config['prompts'] for k in training['classes']) or
             len(set(training['classes'])) != len(training['classes'])):
-        raise ValueError('需要不重复的CHD1282已登记类别')
+        raise ValueError('需要不重复的当前数据集已登记类别')
     if any(not isinstance(training[k], list) or not training[k] for k in ('train_cases', 'val_cases')):
         raise ValueError('需要显式训练和验证病例名单')
-    config = load_config(path.parent/training['base_config'])
     from ...config import validate_resources
     validate_resources(config['resources'],training['batch'])
     if config['device'] != 'cuda':

@@ -73,6 +73,7 @@ def mapped_image(image, source, cache, identity, guard, log_root, name='image'):
 class VolumeStore:
     def __init__(self, root, shape, state):
         self.root,self.state,self.dirty,self.last = Path(root),state,0,monotonic()
+        self.classes = state.get('num_classes',11)
         if state.get('storage') not in (None,'volume_mmap_v1'):
             raise ValueError('预测存储格式无效')
         path = self.root/'volume.mmap.npy'
@@ -89,7 +90,7 @@ class VolumeStore:
             self.values[:] = 255
             for index in state['completed_slices']:
                 legacy = np.load(self.root/f'slice-{index}.npy',allow_pickle=False)
-                if legacy.dtype != np.uint8 or legacy.shape != tuple(shape[:2]) or not (legacy <= 10).all():
+                if legacy.dtype != np.uint8 or legacy.shape != tuple(shape[:2]) or not (legacy < self.classes).all():
                     raise ValueError('旧预测切片内容无效')
                 self.values[:,:,int(index)] = legacy
             self.commit()
@@ -99,7 +100,7 @@ class VolumeStore:
                 self.values[:,:,index] = 255
 
     def put(self,index,labels,record):
-        if labels.dtype != np.uint8 or labels.shape != self.values.shape[:2] or not (labels <= 10).all():
+        if labels.dtype != np.uint8 or labels.shape != self.values.shape[:2] or not (labels < self.classes).all():
             raise ValueError('待提交预测切片内容无效')
         self.values[:,:,index] = labels
         self.state['completed_slices'][str(index)] = record
