@@ -19,6 +19,34 @@ python -B run.py knowledge
 
 Excel图谱、YAML和MCP分别需要`.[atlas]`、`.[yaml]`、`.[mcp]`。MCP封装使用官方Python SDK的1.x接口，版本限制为`>=1.28,<2`。真实后端需要自行运行且支持图像和工具调用的模型服务，或已授权的厂商账号。密钥只从指定环境变量读取。
 
+## 可视化界面、问答与结果
+
+在具备Tkinter、Pillow、Pydantic及GUI可选依赖的解释器中启动：
+
+```powershell
+python -m pip install -e ".[gui]"
+python -B gui.py
+python -B gui.py --profile configs/workbench.example.toml
+```
+
+界面包含问答、生成结果、病例与Slicer、配置方案四页。常用设置使用表单，全部字段可在JSON页编辑，点击“应用当前页设置”后生效。配置方案可以保存为JSON、YAML、TOML，也可导入现有病例CLI配置。JSON/YAML/TOML同样可用于CLI的`--config`；YAML读取需要PyYAML，TOML导出需要tomlkit。路径相对配置文件解析，私有配置保存到公开代码目录之外。
+
+问答及生成默认执行本机`codex exec`，强制使用已登录的ChatGPT账号。模型名称留空沿用Codex配置；应用只调用官方CLI，不读取或复制认证文件。执行采用只读权限和`--ephemeral`，CLI仍可能产生自身辅助文件、刷新登录及加载已有配置和规则。账号可用额度与模型权限由Codex决定。界面保留当前会话文字在内存，下一轮发送已有会话；新建会话前可导出。每个请求的实际token用量保存在导出记录中；Codex未报告具体模型时标为“模型未提供”。Codex请求受时间预算约束；CLI未提供每次请求的输出token硬限制。
+
+问答来源可切换为本机OpenAI兼容服务、Claude、Gemini或宿主CLI。API密钥仅从指定环境变量读取；外部服务需显式允许数据传输。境外服务按本机要求配置`backend.proxy_url`。文字宿主程序从stdin接收`{"protocol":"chd-text-json-v1","system":"…","messages":[{"role":"user","content":"…"}]}`，stdout返回`{"text":"…","model":"实际模型","usage":{}}`。病例Agent宿主仍使用原有`chd-agent-json-v1`工具协议。
+
+“生成结果”支持根据要求和当前问答生成文字，导出Markdown、JSON或纯文本。病例路径、患者分组、图片及工具结果不会自动加入文字问答；手动输入的内容将发送给当前所选后端。临床结果应按原图证据及可评价范围复核。
+
+病例页选择具备数值依赖的独立Python解释器及私有病例配置。相同病例通过现有`host`常驻进程复用体积与工具缓存，页面显示真实返回图片；切换配置、释放缓存、时间预算届满或关闭界面时释放该进程。运行病例Agent使用病例配置中的后端与预算，并确认所选一例的调用范围。结果仅保存在内存，显式导出后写入私有文件；本页不读取真值或写入训练记忆。完整恢复操作继续使用现有CLI的显式检查点入口。
+
+Slicer须由使用者启动带本机接口的程序。界面读取当前场景、保留已有节点、载入所选CT与标签及定位切片，只接受loopback HTTP地址。载入前使用病例解释器只读NIfTI头，核查三维形状、标签类型、CT/标签affine一致性及可信毫米空间；identity或来源未核实的输入使用体素工具。源图IJK通过已核实的NIfTI affine转换为RAS毫米后定位，避免把Slicer内部数组索引等同源图索引。ROI输入使用病例工具。Slicer载入前按48 bytes/voxel估计附加工作集，叠加现有Slicer进程内存，检查任务/100GiB和整机20%保留量；该准入检查无法保证加载中的瞬时峰值。
+
+无文件、无模型调用的界面检查：`python -B smoke_gui.py`。真实登录短测只在获得明确许可后运行`smoke_gui.py --live --directory <已批准私有目录>`，固定两次普通文字请求、三份格式配置及一份验收记录；配置文件完成后删除。当前本机已验证真实Tk、三种配置格式及两次Codex文字请求；Slicer实际载入、GUI病例工具整例运行、其他厂商真实调用和临床模型性能尚未验收。
+
+登录与事件格式依据[Codex认证](https://learn.chatgpt.com/docs/auth)和[非交互运行](https://learn.chatgpt.com/docs/non-interactive-mode)。
+
+Codex只读权限限制文件写入，仍可按本机配置读取文件和调用工具；回答要求中的“不读取文件、不调用工具”属于模型指令。应用不提供CLI级纯文字隔离，使用前须核实当前工作目录和Codex连接工具的数据授权。两次文字短测未保留完整item事件，不能据此证明没有工具调用。
+
 ## 私有输入
 
 按照`configs/config.example.json`和`configs/cases.example.json`建立自己的私有配置。固定患者划分放独立`groups`文件，推理清单只包含影像、掩膜、空间与来源字段。患者分组应覆盖跨数据集可识别的同一患者；尚未核实重叠时两套数据集分别评价。

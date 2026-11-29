@@ -1,0 +1,22 @@
+# 2026-11-29 | GPT-6 / 先心agent项目助手1 | 可公开的桌面配置示例
+profile_version = 1
+name = "Codex登录"
+assistant = "codex"
+codex_executable = "codex"
+codex_model = ""
+workspace = ".."
+worker_python = "python"
+slicer_url = "http://127.0.0.1:2016"
+
+[record]
+date = "2026-11-29"
+model = "GPT-6"
+identity = "先心agent项目助手1"
+topic = "桌面配置示例"
+
+[budget]
+max_model_calls = 16
+max_tool_calls = 16
+max_seconds = 300
+ram_gb = 6
+available_fraction = 0.8

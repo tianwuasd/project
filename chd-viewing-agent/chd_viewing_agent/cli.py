@@ -44,6 +44,7 @@ def parser():
     sub.add_parser("schemas", help="输出统一工具协议，不读取病例")
     sub.add_parser("knowledge", help="18类核查条件")
     sub.add_parser("run", help="预算内运行配置指定后端；不读取真值")
+    sub.add_parser("header", help="只读NIfTI头及可信空间检查，不读取体素数组")
     sub.add_parser("static", help="仅使用冻结训练记忆的静态特征分类得分")
     sub.add_parser("host", help="常驻JSON行工具服务；同病例共享缓存")
     tool = sub.add_parser("tool", help="按统一协议执行一个真实工具")
@@ -99,6 +100,25 @@ def main():
         raise ValueError("病例操作需要--config、--dataset和--case-id")
     config = read_config(args.config)
     case = select_case(config, args.dataset, args.case_key)
+    if args.command == "header":
+        import nibabel as nib
+        import numpy as np
+
+        image, mask = nib.load(case.image), nib.load(case.mask)
+        if len(image.shape) != 3 or image.shape != mask.shape or not np.allclose(image.affine, mask.affine, atol=1e-4):
+            raise ValueError("CT与标签需要同形状三维数组及相同affine")
+        if not np.issubdtype(mask.get_data_dtype(), np.integer):
+            raise ValueError("标签必须为整数类型")
+        if case.geometry == "verified_nifti_ras":
+            if any(item.header.get_xyzt_units()[0] != "mm" or not (int(item.header["sform_code"]) or int(item.header["qform_code"])) for item in (image, mask)):
+                raise ValueError("可信NIfTI需要毫米单位和有效qform/sform")
+            if np.allclose(image.affine, np.eye(4)) or not np.isfinite(image.affine).all() or abs(np.linalg.det(image.affine[:3, :3])) < 1e-9:
+                raise ValueError("可信患者空间的affine无效")
+        emit({"source_shape": list(image.shape), "source_affine_ras": image.affine.tolist() if case.geometry == "verified_nifti_ras" else None,
+              "geometry": case.geometry, "mask_source": case.mask_source,
+              "slicer_additional_bytes_estimate": int(np.prod(image.shape)) * 48, "estimate_basis": "48 bytes/voxel：CT、标签、显示和加载临时工作集保守估计；实际峰值可能变化",
+              "voxel_array_reads": 0})
+        return
     from .learning import TrainingMemory
 
     memory = TrainingMemory.load(args.memory) if args.memory and args.memory.exists() else TrainingMemory()

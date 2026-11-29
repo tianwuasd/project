@@ -105,15 +105,10 @@ class Judgment(Contract):
 
 
 def read_config(path: str | Path) -> Config:
-    import json
+    from .config_io import load_config_file
 
     source = Path(path).resolve(strict=True)
-    if source.suffix.lower() in {".yaml", ".yml"}:
-        import yaml
-
-        raw = yaml.safe_load(source.read_text(encoding="utf-8"))
-    else:
-        raw = json.loads(source.read_text(encoding="utf-8"))
+    raw = load_config_file(source)
     config = Config.model_validate(raw)
     return config.model_copy(update={
         "cases": (source.parent / config.cases).resolve(strict=True),

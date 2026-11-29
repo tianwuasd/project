@@ -14,10 +14,12 @@ dependencies = ["numpy>=1.26", "scipy>=1.11", "nibabel>=5.2", "Pillow>=10", "pyd
 atlas = ["openpyxl>=3.1"]
 yaml = ["PyYAML>=6"]
 mcp = ["mcp>=1.28,<2"]
+gui = ["PyYAML>=6", "tomlkit>=0.13"]
 
 [project.scripts]
 chd-view = "chd_viewing_agent.cli:main"
 chd-view-mcp = "chd_viewing_agent.mcp_server:main"
+chd-view-gui = "chd_viewing_agent.gui:main"
 
 [tool.setuptools.packages.find]
 include = ["chd_viewing_agent*"]

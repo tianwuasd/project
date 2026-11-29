@@ -31,3 +31,12 @@ chd_viewing_agent/evaluation.py
 chd_viewing_agent/interventions.py
 chd_viewing_agent/cli.py
 chd_viewing_agent/mcp_server.py
+gui.py
+smoke_gui.py
+configs/workbench.example.toml
+docs/2026-11-29_GPT-6_先心agent项目助手1_界面设计与实施.md
+chd_viewing_agent/config_io.py
+chd_viewing_agent/workbench.py
+chd_viewing_agent/assistant.py
+chd_viewing_agent/case_host.py
+chd_viewing_agent/gui.py
