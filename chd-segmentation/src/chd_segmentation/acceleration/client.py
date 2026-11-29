@@ -59,20 +59,28 @@ class ResourceClient:
     @contextmanager
     def _pending(self, token, amount, purpose, kind):
         h = self.handle
+        registered = False
         def register():
+            nonlocal registered
             rows = dict(h.state.get('waiting', {}))
             rows[token] = dict(bytes=amount, purpose=purpose, kind=kind,
                 pid=os.getpid(), birth=psutil.Process().create_time())
             h.state['waiting'] = rows
+            registered = True
             h.condition.notify_all()
+        def clear():
+            nonlocal registered
+            if registered:
+                with h.condition:
+                    rows = dict(h.state.get('waiting', {}))
+                    rows.pop(token, None)
+                    h.state['waiting'] = rows
+                    registered = False
+                    h.condition.notify_all()
         try:
-            yield register
+            yield register,clear
         finally:
-            with h.condition:
-                rows = dict(h.state.get('waiting', {}))
-                rows.pop(token, None)
-                h.state['waiting'] = rows
-                h.condition.notify_all()
+            clear()
 
     @contextmanager
     def reserve(self, amount_bytes, *, purpose, wait=True):
@@ -80,7 +88,7 @@ class ResourceClient:
             raise ValueError('资源申请字节数必须为非负整数')
         h, began, acquired, token = self.handle, monotonic(), False, uuid4().hex
         last_log = -float('inf')
-        with self._pending(token, amount_bytes, purpose, 'ordinary') as pending:
+        with self._pending(token, amount_bytes, purpose, 'ordinary') as (pending,clear_pending):
             while True:
                 record = None
                 with h.condition:
@@ -94,6 +102,7 @@ class ResourceClient:
                         if amount_bytes:
                             add_claim(h.state,token,amount_bytes,'ordinary')
                         acquired = True
+                        clear_pending()
                         break
                     limit = h.resources.get('max_wait')
                     timed_out = limit is not None and monotonic()-began >= limit
@@ -125,7 +134,7 @@ class ResourceClient:
         if type(amount_bytes) is not int or amount_bytes < 1:
             raise ValueError('病例工作空间必须为正整数字节数')
         h, began, acquired, token = self.handle, monotonic(), False, uuid4().hex
-        with self._pending(token, amount_bytes, purpose, 'case') as pending, h.condition:
+        with self._pending(token, amount_bytes, purpose, 'case') as (pending,clear_pending), h.condition:
             while True:
                 if h.state.get('monitor_failed'):
                     raise RuntimeError('资源监控异常结束，停止病例构建')
@@ -144,6 +153,7 @@ class ResourceClient:
                     h.state['workspace_reserved'] += amount_bytes
                     add_claim(h.state,token,amount_bytes,'case')
                     acquired = True
+                    clear_pending()
                     break
                 limit = h.resources.get('max_wait')
                 if limit is not None and monotonic()-began >= limit:

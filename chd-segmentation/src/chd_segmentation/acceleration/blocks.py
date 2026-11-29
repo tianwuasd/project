@@ -36,6 +36,7 @@ class BlockExecution:
         self.parallel_states = []
         self.current_threads = 1
         self.thread_limit = self.ceiling
+        self.companion_threads = 0
 
     def close(self):
         self.pool.shutdown(wait=True, cancel_futures=True)
@@ -87,7 +88,7 @@ class BlockExecution:
 
     def _apply(self, jobs, operation, label, consume=None):
         began = perf_counter()
-        self.cpu.shrink(len(jobs))
+        self.cpu.shrink(len(jobs)+self.companion_threads)
         self.current_threads = len(jobs)
         with self._wave(jobs, label) as admitted:
             if not admitted:
@@ -153,14 +154,16 @@ class BlockExecution:
             # 先确定有效大块，再用剩余内存增加并发，避免线程增长挤小邻域计算块。
             cap = max(minimum, min(block_bytes, available // 2))
             memory_threads = max(1, available // (2 * cap))
-        requested = min(self.wanted, memory_threads)
-        threads = self.cpu.request(requested)
-        while threads < 1:
+        while True:
+            companions = self.companion_threads
+            requested = min(self.wanted,memory_threads,max(1,self.ceiling-companions))
+            threads = self.cpu.request(min(self.ceiling,requested+companions))-companions
+            if threads>=1:
+                break
             self._available()
             sleep(.25)
-            threads = self.cpu.request(requested)
-        self.thread_limit = max(1, min(self.ceiling, self.cpu.fair,
-                                      getattr(self.cpu, 'limit', self.cpu.fair), memory_threads))
+        self.thread_limit = max(1, min(self.ceiling-self.companion_threads, self.cpu.fair-self.companion_threads,
+                                      getattr(self.cpu, 'limit', self.cpu.fair)-self.companion_threads, memory_threads))
         state = {"case_slots": self.cpu.slots, "granted_threads": threads, "fair_cap": self.cpu.fair}
         if not self.parallel_states or self.parallel_states[-1] != state:
             self.parallel_states.append(state)

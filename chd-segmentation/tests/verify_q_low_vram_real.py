@@ -37,7 +37,7 @@ def prepare(root, args):
     from chd_segmentation.preprocessing.offline import preprocess
     manifest = read_json(args.manifest)
     rows = []
-    for name,role in (('ct_1003','train'),('ct_1012','validation')):
+    for name,role in zip(getattr(args,'case_names',('ct_1003','ct_1012')),('train','validation')):
         row = deepcopy(next(r for r in manifest['cases'] if r['case_id']==name))
         row.update(image=str(Path(args.data_root)/row['image']),
                    label=str(Path(args.data_root)/row['label']),roles=[role])
@@ -47,9 +47,9 @@ def prepare(root, args):
     cfg = dict(dataset='imagechd',scope='technical',fold=0,manifest=str(root/'manifest.json'),
         pretrained=args.pretrained,
         work_root=str(root/'course'),run_dir=str(root/'course/prepare'),result_root=str(root/'results'),
-        technical=dict(roi_xyz=[[192,320],[192,320],[32,160]],allow_role_overlap=False),
+        technical=dict(roi_xyz=getattr(args,'roi_xyz',[[192,320],[192,320],[32,160]]),allow_role_overlap=False),
         planning=dict(mode='auto',samples_per_case=1000,max_samples=1000,
-                      target_spacing_xyz=[.30469,.30469,.75]),
+                      target_spacing_xyz=getattr(args,'target_spacing_xyz',[.30469,.30469,.75])),
         preprocessing=dict(root=str(root/'data'),statistics_source='technical-train'),
         training=dict(patch=[32]*3,batch=2),resources=dict(device='cpu',cpu_threads=1,cpu_processes=1,
             workers=0,max_workers=1,max_readers=1,cache_bytes=0,memory_limit_bytes=8*2**30,

@@ -81,6 +81,7 @@ class OrderedSupply:
         self.condition = context.Condition()
         self.slots = slots
         self.batch = context.Value('q',0)
+        self.next_case = context.Value('q',0)
         self.active = context.Value('q',0)
         self.built = context.Array('q',[0]*self.world)
         self.quotas = context.Array('q',shares)
@@ -118,11 +119,30 @@ class OrderedSupply:
                 if self.active.value or any(self.waiting) or any(self.queued) or any(self.consumer_active):
                     raise RuntimeError('前一阶段供数尚未结束')
                 self.batch.value = 0
+                self.next_case.value = 0
                 self.phase.value = phase.encode('utf-8')
                 self.quotas[:] = quotas
                 self.built[:] = [0]*self.world
+                if phase=='q-candidates' and self.handle is not None:
+                    with self.handle.condition:
+                        self.handle.state['q_preparation_ranks'] = list(range(self.world))
                 self.condition.notify_all()
         self.ready.wait(rank,f'supply-started:{phase}')
+
+    def claim_case(self,rank,total):
+        self.ready.require_active()
+        with self.condition:
+            index = self.next_case.value
+            if index >= total:
+                if self.handle is not None:
+                    with self.handle.condition:
+                        active = self.handle.state.get('q_preparation_ranks',[])
+                        self.handle.state['q_preparation_ranks'] = [r for r in active if r!=rank]
+                return None
+            self.next_case.value += 1
+            self.quotas[rank] += 1
+            self.condition.notify_all()
+            return index
 
     def mark_ready(self,rank):
         with self.condition:
@@ -216,6 +236,9 @@ class OrderedSupply:
                 self.batch.value += 1
                 self.built[:] = [0]*self.world
                 self.consumer_active[:] = [0]*self.world
+                if phase=='q-candidates' and self.handle is not None:
+                    with self.handle.condition:
+                        self.handle.state.pop('q_preparation_ranks',None)
                 self.condition.notify_all()
         self.ready.wait(rank,f'supply-released:{phase}:{batch}')
         event(self.root,'model_batch_released',rank=rank,consumed_batch=batch,**self.snapshot())

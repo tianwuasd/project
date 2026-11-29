@@ -47,6 +47,9 @@ class ModelCPU:
             with handle.condition:
                 self.slots = max(1,handle.state['world'])
                 base_slots = max(self.slots,handle.state['cpu_slots'])
+                preparing = handle.state.get('q_preparation_ranks')
+                if preparing is not None:
+                    self.slots = max(1,len(preparing))
             claims = [r for r in own.get('model_cpu_claims',[]) if alive(r) and not same_process(r,self.member)]
             facts = host_capacity()
             cores = max(0,math.floor(facts['cores']*self.workspace.config['resources']['cpu_fraction'])-
@@ -211,13 +214,24 @@ def preparation(config,guard,entry,stage=None):
 
 def prepare_candidates(bundle,dataset,names,rank,world,gate,device):
     from ..execution import all_states
-    quotas = [len(names[index::world]) if bundle.stage=='local' else 0 for index in range(world)]
-    gate.start(rank,'q-candidates',quotas,device)
+    from .local_cache import disk_plan
+    from ...artifacts.store import digest
+    gate.start(rank,'q-candidates',[0]*world,device)
     if bundle.stage=='local':
+        ordered = sorted(names,key=lambda name:(-disk_plan(
+            dataset.source.cases[name]['shape_czyx'][1:],bundle.spec['patch'][0])['peak_bytes'],names.index(name)))
+        gate.ready.wait(rank,'q-candidate-order:'+digest(ordered))
         dataset.mode = 'candidate_shard'
-        records = bundle.prepare_training(dataset,names[rank::world],build_sampler=False)
+        dataset.position = 0
+        records = []
+        while (index:=gate.claim_case(rank,len(ordered))) is not None:
+            name = ordered[index]
+            event(gate.root,'q_candidate_claimed',rank=rank,case_id=name,index=index,total=len(ordered))
+            records.extend(bundle.prepare_training(dataset,[name],build_sampler=False))
         bundle.clear_frozen()
     gate.finish(rank,'q-candidates',device)
     if bundle.stage=='local':
+        if gate.next_case.value!=len(names) or sum(gate.quotas)!=len(names):
+            raise RuntimeError('动态候选队列没有完整分派病例')
         bundle.set_training_records([record for part in all_states(records) for record in part],names)
     dataset.mode = 'candidates'

@@ -15,3 +15,28 @@ def release_private_mapping(array):
     if hasattr(os, "posix_fadvise"):
         with Path(array.filename).open("rb") as stream:
             discard_file_pages(stream)
+
+
+def release_mapping_range(array, begin, end, *, write=False):
+    if not isinstance(array.base, mmap.mmap) or not array.flags.c_contiguous:
+        raise ValueError('范围释放需要完整连续的磁盘映射')
+    if not 0 <= begin <= end <= array.nbytes:
+        raise ValueError('映射释放范围超出数组')
+    if begin == end:
+        return 0
+    mapping = array._mmap
+    offset = array.offset % mmap.ALLOCATIONGRANULARITY
+    first, last = offset+begin, offset+end
+    if write:
+        low = first//mmap.ALLOCATIONGRANULARITY*mmap.ALLOCATIONGRANULARITY
+        high = min(len(mapping), ((last+mmap.PAGESIZE-1)//mmap.PAGESIZE)*mmap.PAGESIZE)
+        mapping.flush(low, high-low)
+    # 边界页可能含下一段数据，只回收完整完成的页。
+    low = ((first+mmap.PAGESIZE-1)//mmap.PAGESIZE)*mmap.PAGESIZE
+    high = last//mmap.PAGESIZE*mmap.PAGESIZE
+    if high > low:
+        if hasattr(mapping, 'madvise'):
+            mapping.madvise(mmap.MADV_DONTNEED, low, high-low)
+        with Path(array.filename).open('rb') as stream:
+            discard_file_pages(stream, array.offset-offset+low, high-low)
+    return end-begin

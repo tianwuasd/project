@@ -144,10 +144,13 @@ class LayerInference:
         enlarged = self.interpolate(value, skip.shape[1:])
         projected = self.call(module.project, enlarged)
         self.workspace.drop(enlarged)
+        del enlarged
         joined = self.combine(projected, skip, concatenate=True)
         self.workspace.drop(projected)
+        del projected
         result = self.call(module.block, joined)
         self.workspace.drop(joined)
+        del joined
         return result
 
 
@@ -168,20 +171,26 @@ def localizer_forward(model, image, valid, device, workspace):
             x = F.avg_pool3d(torch.from_numpy(x)[None], 4, 4)
             mask = F.avg_pool3d(torch.from_numpy(mask)[None, None].float(), 4, 4)
             downsampled[(slice(None), *section)] = torch.cat((x, mask), 1)[0].numpy()
+            del x,mask,indices
         workspace.release(image, valid)
     l0 = inference.call(model.l0, downsampled)
     workspace.drop(downsampled)
+    del downsampled
     l1 = inference.call(model.l1, l0)
     l2 = inference.call(model.l2, l1)
     l3 = inference.call(model.l3, l2)
     d2 = inference.decoder(model.d2, l3, l2)
     workspace.drop(l3)
+    del l3
     d1 = inference.decoder(model.d1, d2, l1)
     workspace.drop(d2)
     workspace.drop(l1)
+    del d2,l1
     d0 = inference.decoder(model.d0, d1, l0)
     workspace.drop(d1)
     workspace.drop(l0)
+    del d1,l0
     logits = inference.call(model.head, d0)
     workspace.drop(d0)
+    del d0
     return logits, l2

@@ -11,6 +11,7 @@ from scipy.ndimage import map_coordinates
 import torch
 
 from ..models.stunet.streaming import tiles, tile_extent
+from .frozen_windows import weighted_windows
 
 
 def window_inputs(image, sections, before, shape):
@@ -35,6 +36,7 @@ def window_probabilities(image, model, patch, classes, options, device, workspac
     weight = compute_importance_map(tuple(patch), mode=options['blend'], device=device, dtype=torch.float32)
     cpu_weight = weight.cpu().numpy()
     batch = options['window_batch']
+    safe_batch = batch
     dirty_bytes = 0
     preparation_seconds, network_seconds, merge_seconds = 0., 0., 0.
     with ThreadPoolExecutor(max_workers=1) if prefetch else nullcontext() as pool:
@@ -48,19 +50,16 @@ def window_probabilities(image, model, patch, classes, options, device, workspac
                     pending = pool.submit(window_inputs, image, windows[start+batch:start+2*batch], before, shape)
                 preparation_seconds += perf_counter()-began
                 began = perf_counter()
-                inputs = torch.from_numpy(array).to(device)
-                values = model(inputs)
-                values = values[0] if isinstance(values, (tuple, list)) else values
-                if tuple(values.shape) != (len(sections), classes, *patch) or not torch.isfinite(values).all():
-                    raise ValueError('分块预测的模型输出尺寸或数值无效')
-                weighted = (values*weight).float().cpu().numpy()
-                network_seconds += perf_counter()-began
-                began = perf_counter()
-                for section, output in zip(sections, weighted):
-                    sums[(slice(None), *section)] += output
-                    counts[section] += cpu_weight
-                merge_seconds += perf_counter()-began
-                del weighted, values, inputs, array
+                for offset,weighted,safe_batch in weighted_windows(array,model,weight,device,classes,patch,safe_batch,
+                        retry_oom=options.get('adaptive',False)):
+                    network_seconds += perf_counter()-began
+                    began = perf_counter()
+                    for section,output in zip(sections[offset:offset+len(weighted)],weighted):
+                        sums[(slice(None), *section)] += output
+                        counts[section] += cpu_weight
+                    merge_seconds += perf_counter()-began
+                    began = perf_counter()
+                del weighted,output,array
             dirty_bytes += len(sections)*math.prod(patch)*(classes+2)*4
             if dirty_bytes >= workspace.block_bytes or start+batch >= len(windows):
                 workspace.release(image)

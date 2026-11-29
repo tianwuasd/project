@@ -1,0 +1,200 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+import math
+from time import perf_counter,sleep
+
+from monai.data.utils import dense_patch_slices, compute_importance_map
+import numpy as np
+import torch
+
+from ..artifacts.cache import release_mapping_range
+from .blocks import window_inputs
+from .frozen_windows import weighted_windows
+
+
+def slab_layout(shape, patch, classes, budget):
+    padded = tuple(max(a,b) for a,b in zip(shape,patch))
+    plane = math.prod(padded[1:])
+    per_depth = (classes+1)*plane*4
+    minimum = patch[0]*per_depth
+    if budget < minimum:
+        raise MemoryError(f'原窗口的连续累积区需要{minimum}字节，当前额度为{budget}')
+    depth = min(padded[0],budget//per_depth)
+    return dict(padded=padded,depth=depth,bytes=depth*per_depth,minimum_bytes=minimum)
+
+
+def ring_sections(begin, end, depth):
+    while begin < end:
+        offset = begin % depth
+        stop = min(end,begin+depth-offset)
+        yield slice(begin,stop),slice(offset,offset+stop-begin)
+        begin = stop
+
+
+def ring_overlap(left, right, depth):
+    return any(max(a.start,b.start)<min(a.stop,b.stop)
+        for _,a in ring_sections(*left,depth) for _,b in ring_sections(*right,depth))
+
+
+class SlabWriter:
+    def __init__(self, workspace, target, sums, counts, runtime):
+        self.workspace,self.target,self.sums,self.counts,self.runtime = workspace,target,sums,counts,runtime
+        self.completed,self.bytes,self.seconds,self.release_seconds = 0,0,0.,0.
+
+    def write(self, begin, end):
+        if begin != self.completed:
+            raise ValueError('已完成概率区域必须连续且只写一次')
+        began = perf_counter()
+        channels,full_depth,height,width = self.target.shape
+        plane = height*width
+        for native,ring in ring_sections(begin,end,self.counts.shape[0]):
+            values = self.sums[:,ring].reshape(channels,-1)
+            counts = self.counts[ring].reshape(-1)
+            destination = self.target[:,native].reshape(channels,-1)
+            if not np.shares_memory(destination,self.target):
+                raise ValueError('概率写出区域必须保持连续视图')
+
+            def compute(part):
+                first,last = part
+                weights = np.array(counts[first:last],copy=True)
+                if not np.all(weights>0):
+                    raise ValueError('完成区域仍有未覆盖体素')
+                current = np.array(values[:,first:last],copy=True)
+                current /= weights
+                if not np.isfinite(current).all():
+                    raise ValueError('概率累积包含非有限数值')
+                return torch.from_numpy(current).softmax(0).numpy()
+
+            def consume(part,result):
+                first,last = part
+                destination[:,first:last] = result
+                released = perf_counter()
+                for channel in range(channels):
+                    start = ((channel*full_depth+native.start)*plane+first)*4
+                    release_mapping_range(self.target,start,start+(last-first)*4,write=True)
+                self.release_seconds += perf_counter()-released
+                self.workspace.flush_seconds += perf_counter()-released
+                self.bytes += result.nbytes
+
+            if self.runtime is not None:
+                self.runtime.executor.linear((counts.size,),channels*16+32,compute,'q_frozen_softmax',consume=consume)
+            else:
+                step = max(1,self.workspace.block_bytes//(channels*16+32))
+                for first in range(0,counts.size,step):
+                    part = first,min(first+step,counts.size)
+                    consume(part,compute(part))
+            self.sums[:,ring] = 0
+            self.counts[ring] = 0
+        self.completed = end
+        self.seconds += perf_counter()-began
+        self.workspace.progress('probability_slabs',end,self.target.shape[1],written_bytes=self.bytes)
+
+
+def slab_probabilities(image, model, patch, classes, options, device, workspace,
+                       runtime, slab_bytes, *, prefetch=False, asynchronous=False):
+    shape = tuple(image.shape[1:])
+    layout = slab_layout(shape,patch,classes,slab_bytes)
+    padded,depth = layout['padded'],layout['depth']
+    before = tuple((b-a)//2 for a,b in zip(shape,padded))
+    intervals = tuple(size if size==full else max(1,int(size*(1-options['overlap'])))
+                      for size,full in zip(patch,padded))
+    windows = dense_patch_slices(padded,patch,intervals)
+    batch = options['window_batch']
+    target = workspace.create('logits',(classes,*padded),np.float32)
+    sums = np.zeros((classes,depth,*padded[1:]),np.float32)
+    counts = np.zeros((depth,*padded[1:]),np.float32)
+    weight = compute_importance_map(tuple(patch),mode=options['blend'],device=device,dtype=torch.float32)
+    cpu_weight = weight.cpu().numpy()
+    writer = SlabWriter(workspace,target,sums,counts,runtime)
+    pending,pending_region = None,None
+    previous_depth,completed = 0,0
+    network_seconds,merge_seconds,input_seconds,write_wait_seconds = 0.,0.,0.,0.
+    with ThreadPoolExecutor(1) if prefetch else nullcontext() as reader, \
+            ThreadPoolExecutor(1) if asynchronous else nullcontext() as output:
+        # 同一深度的窗口组成批次，完成区域始终先于下一深度的写入提交。
+        groups = []
+        for section in windows:
+            if not groups or len(groups[-1])==batch or groups[-1][0][0].start!=section[0].start:
+                groups.append([])
+            groups[-1].append(section)
+        allow_prefetch = reader is not None
+        incoming = reader.submit(window_inputs,image,groups[0],before,shape) if reader else None
+        def pause_inputs():
+            if incoming is not None:
+                incoming.result()
+            if runtime is not None:
+                runtime.executor.companion_threads = 0
+
+        def resume_inputs():
+            nonlocal allow_prefetch
+            if runtime is not None:
+                threads = runtime.executor.cpu.request(1+int(reader is not None))
+                while threads<1:
+                    workspace.guard.checkpoint()
+                    sleep(.25)
+                    threads = runtime.executor.cpu.request(1+int(reader is not None))
+                allow_prefetch = reader is not None and threads>1
+                runtime.executor.companion_threads = 1+int(allow_prefetch)
+
+        def wait_pending():
+            # 主计算和预取停止后，写入可独占一个CPU名额，避免额度缩减后相互等待。
+            pause_inputs()
+            pending.result()
+            resume_inputs()
+        done = 0
+        for index,sections in enumerate(groups):
+            section = sections[0]
+            if section[0].start != previous_depth:
+                began = perf_counter()
+                if pending is not None:
+                    wait_pending()
+                write_wait_seconds += perf_counter()-began
+                end = section[0].start
+                pending_region = completed,end
+                if output:
+                    pending = output.submit(writer.write,completed,end)
+                else:
+                    pause_inputs()
+                    writer.write(completed,end)
+                    resume_inputs()
+                    pending = None
+                completed,previous_depth = end,end
+            with workspace.boundary(),torch.inference_mode():
+                began = perf_counter()
+                array = incoming.result() if incoming is not None else window_inputs(image,sections,before,shape)
+                incoming = None
+                if allow_prefetch and index+1<len(groups):
+                    incoming = reader.submit(window_inputs,image,groups[index+1],before,shape)
+                input_seconds += perf_counter()-began
+                if pending is not None and ring_overlap((section[0].start,section[0].stop),pending_region,depth):
+                    began = perf_counter()
+                    wait_pending()
+                    pending = None
+                    write_wait_seconds += perf_counter()-began
+                began = perf_counter()
+                for offset,weighted,batch in weighted_windows(array,model,weight,device,classes,patch,batch):
+                    network_seconds += perf_counter()-began
+                    began = perf_counter()
+                    for section,value in zip(sections[offset:offset+len(weighted)],weighted):
+                        for native,ring in ring_sections(section[0].start,section[0].stop,depth):
+                            source = slice(native.start-section[0].start,native.stop-section[0].start)
+                            target_section = ring,*section[1:]
+                            sums[(slice(None),*target_section)] += value[:,source]
+                            counts[target_section] += cpu_weight[source]
+                    merge_seconds += perf_counter()-began
+                    began = perf_counter()
+                del array,weighted,value
+            done += len(sections)
+            workspace.progress('sliding_window',done,len(windows),slab_bytes=layout['bytes'],window_batch=batch,
+                input_wait_seconds=input_seconds,network_seconds=network_seconds,merge_seconds=merge_seconds,
+                write_wait_seconds=write_wait_seconds,written_bytes=writer.bytes)
+        if pending is not None:
+            wait_pending()
+        pause_inputs()
+        writer.write(completed,padded[0])
+    if writer.bytes != math.prod(padded)*classes*4:
+        raise ValueError('最终概率数组未完整写出或发生重复写出')
+    workspace.progress('slabs_completed',len(windows),len(windows),slab_bytes=layout['bytes'],
+        written_bytes=writer.bytes,write_seconds=writer.seconds,release_seconds=writer.release_seconds)
+    crop = tuple(slice(b,b+n) for b,n in zip(before,shape))
+    return target[(slice(None),*crop)]
