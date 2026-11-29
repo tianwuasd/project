@@ -40,10 +40,11 @@ def crop_local_input(image, base, start, size=128, valid_fov=None):
     return inputs,editable
 
 
-def sample_context(features, center, feature_origin=1.5, feature_stride=16, samples=16):
+# 2026-11-29｜GPT-6｜代码助手2｜扩大视野的上下文间距参数。
+def sample_context(features, center, feature_origin=1.5, feature_stride=16, samples=16, sample_step=16):
     axes = []
     for c,n in zip(center,features.shape[2:]):
-        original = c + 16*(torch.arange(samples,device=features.device,dtype=torch.float32)-(samples-1)/2)
+        original = c + sample_step*(torch.arange(samples,device=features.device,dtype=torch.float32)-(samples-1)/2)
         index = (original-feature_origin)/feature_stride
         axes.append(2*(index+.5)/n-1)
     d,h,w = torch.meshgrid(*axes,indexing='ij')

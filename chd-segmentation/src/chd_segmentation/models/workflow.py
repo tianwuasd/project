@@ -48,6 +48,10 @@ def options(path,overrides=None):
                     input_source={}, technical_roles={}, attempt_ledger=None, early_stopping={},
                     checkpoint_dir=None, updates_per_epoch=None, save_every_updates=250,
                     save_every_seconds=300.,distributed_backend=None,training_cache={},resume_budget=False,cpu_preparation={})
+    if isinstance(raw,dict) and 'q3' in raw:
+        defaults['q3'] = None
+    if isinstance(raw,dict) and 'localizer' in raw:
+        defaults['localizer'] = None
     if not isinstance(raw, dict) or set(raw)-set(defaults):
         raise ValueError('模型配置字段无效')
     config = {**defaults, **raw}
@@ -71,8 +75,8 @@ def options(path,overrides=None):
     if config['model'] not in ('medsam2', 'q_route1') or not config['run_dir']:
         raise ValueError('必须指定模型与独立运行目录')
     if config['distributed_backend'] not in (None,'gloo','nccl') or (
-            config['model']!='medsam2' and config['distributed_backend'] is not None):
-        raise ValueError('MedSAM2可显式选择gloo或nccl；其他模型保持现有后端策略')
+            config['model']!='medsam2' and 'q3' not in config and config['distributed_backend'] is not None):
+        raise ValueError('MedSAM2与Q3可显式选择gloo或nccl；普通Q保持现有后端策略')
     for key in ('updates', 'accumulation', 'threads', 'patch', 'local_size', 'frames', 'resolution', 'max_candidates'):
         if key == 'updates' and config[key] is None:
             continue
@@ -111,6 +115,20 @@ def options(path,overrides=None):
         if config[key] is not None:
             config[key] = str((root/Path(config[key])).resolve())
     config['parents'] = {key:str((root/Path(value)).resolve()) for key,value in config['parents'].items()}
+    if 'q3' in config:
+        from .q3.config import configure
+        configure(config,root)
+    # 2026-11-29｜GPT-6｜代码助手2｜L1限定Q-3-A科学模式。
+    if 'localizer' in config:
+        if config['localizer']=={'mode':'legacy'}:
+            config.pop('localizer')
+        else:
+            if config.get('q3',{}).get('route')!='Q3-A':
+                raise ValueError('L1定位器本轮仅供Q-3-A使用')
+            from .q3.l1.config import configure as configure_l1
+            config['localizer'] = configure_l1(config['localizer'],root)
+            if config['local_size']!=128 or config['max_candidates']<12:
+                raise ValueError('L1局部网络固定128³，扩大视野通过坐标映射处理')
     if not isinstance(config['input_source'],dict):
         raise ValueError('input_source必须为来源配置对象')
     if config['input_source'].get('path') is not None:
@@ -136,6 +154,12 @@ def resources(config):
 
 
 def adapter(config, prepared, stage, initialize=True, parent_states=None):
+    if 'q3' in config:
+        if config.get('localizer',{}).get('mode')=='landmark_l1':
+            from .q3.l1.adapter import LandmarkAdapter
+            return LandmarkAdapter(config,prepared,stage,initialize,parent_states)
+        from .q3.adapter import DenseAdapter
+        return DenseAdapter(config,prepared,stage,initialize,parent_states)
     if config['model']=='q_route1':
         from .q_route1.adapter import QAdapter
         return QAdapter(config,prepared,stage,initialize=initialize,parent_states=parent_states)
@@ -172,11 +196,24 @@ def validated_q_groups(config,prepared):
             raise ValueError('Q患者分组重叠或缺少患者身份')
         seen_cases.update(names)
         seen_patients.update(patients)
+    if 'q3' in config:
+        if not frozen or unit!='patient' or [len(groups[k]) for k in 'ABCD']!=[393,197,128,456] or len(seen_patients)!=1174:
+            raise ValueError('方案A正式使用冻结的1174位患者及A/B/C/D四组名单')
+        hashes = {}
+        for key,names in groups.items():
+            for name in names:
+                sha = rows[name].get('sha256',{}).get('image')
+                if sha and sha in hashes and hashes[sha]!=key:
+                    raise ValueError('相同影像跨越冻结患者组')
+                if sha:
+                    hashes[sha] = key
     if frozen:
         expected = {key:set() for key in 'ABCD'}
         source_roles = dict(A={'train'},B={'train'},C={'development'},
                             D={'source_test','target_primary','target_secondary'})
         for name,row in rows.items():
+            if 'q3' in config and name not in seen_cases and not row.get('roles') and row.get('patient') in seen_patients:
+                continue
             group = row.get('q_group')
             if group not in expected or row.get('source_role') not in source_roles[group]:
                 raise ValueError('Q1282准备描述缺少冻结组别或来源角色')
@@ -309,6 +346,12 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
     np.random.seed(seed)
     rng = np.random.default_rng(np.random.SeedSequence([seed,rank]))
     previous = load_state(root/'latest.pt') if resume else None
+    q3_local = 'q3' in config and stage=='local'
+    if 'q3' in config:
+        from .q3.config import checkpoint_contract
+        q3_contract = checkpoint_contract(config,prepared,stage)
+        if previous is not None and previous.get('q3_contract')!=q3_contract:
+            raise ValueError('方案A续跑的父权重、科学合同或独立参考发生变化')
     if previous:
         if (previous['stage']!=stage or previous['config']['model']!=config['model'] or
             previous['prepared']['dataset']!=prepared['dataset'] or previous['scope']!=prepared['scope'] or
@@ -321,10 +364,14 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
     if previous is not None:
         from .contracts import require_resume_contract
         source_changed = require_resume_contract(previous['config'],previous['prepared'],config,prepared,stage)
+        if 'q3' in config and source_changed:
+            raise ValueError('方案A续跑需要相同的离线数据版本、采样几何和输入配方')
     bundle = adapter(dict(config,device=str(device),seed=seed+rank),prepared,stage,initialize=not resume,
         parent_states=previous.get('parent_models') if previous else None)
     bundle.training_guard = memory
     model = bundle.model.to(device)
+    if 'q3' in config:
+        bundle.guard = memory
     model.train()
     optimizer = bundle.optimizer()
     identity = checked_identity(config,prepared,stage,initial_sha,previous['identity'] if previous else None)
@@ -341,8 +388,13 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
         feedback.snapshot(force=True)
         event(root,'model_candidates_started',stage=stage,cases=len(names))
     candidates_started = perf_counter()
-    from .q_route1.preparation import prepare_candidates
-    prepare_candidates(bundle,dataset,names,rank,allocation['world'],gate,device)
+    if 'q3' in config:
+        gate.start(rank,'q-candidates',[0]*allocation['world'],device)
+        bundle.prepare_training(dataset,names)
+        gate.finish(rank,'q-candidates',device)
+    else:
+        from .q_route1.preparation import prepare_candidates
+        prepare_candidates(bundle,dataset,names,rank,allocation['world'],gate,device)
     if rank==0:
         event(root,'model_candidates_completed',stage=stage,seconds=perf_counter()-candidates_started)
     update,history,best = 0,[],None
@@ -371,7 +423,6 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
         if not source_changed:
             bundle.restore_extra(local_state['extra'])
         from ..training.checkpoint import tensors_equal
-        # 2026-11-29，模型未提供，先心代码助手1-2：正式恢复保留严格加载及RNG核对，完整张量核对用于技术验证。
         restored = (torch.equal(torch.get_rng_state(),local_state['torch_rng']) and
             random.getstate()==local_state['python_rng'] and
             np.random.get_state()[0]==local_state['numpy_rng'][0] and
@@ -396,11 +447,95 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
     vram_complete = True
     replicas_equal = None
     resumed_update = update
+    empty_batches = previous.get('q3_empty_batches',0) if previous and 'q3' in config else 0
+    if type(empty_batches) is not int or empty_batches<0:
+        raise ValueError('检查点连续空批次数无效')
     if rank == 0:
         feedback.update(done=update, new=0, step=update,phase='训练更新')
         feedback.snapshot(force=True)
+    attempt = previous.get('attempt') if previous else None
+
+    def validation_cases():
+        if config['technical']:
+            from .roles import technical_names
+            validation = technical_names(config['technical_roles'],stage,'validation',names+[
+                row['case_id'] for row in prepared['manifest']['cases']])
+        else:
+            validation = validated_q_groups(config,prepared)['C']
+        if not validation:
+            raise ValueError('训练选模需要独立验证病例')
+        return validation
+
+    def capture_checkpoint(pending_validation=None):
+        local = dict(torch_rng=torch.get_rng_state(),python_rng=random.getstate(),numpy_rng=np.random.get_state(),
+            data_rng=rng.bit_generator.state,cuda_rng=torch.cuda.get_rng_state(device) if device.type=='cuda' else None,
+            extra=bundle.extra_state(),resource_mode=bundle.resource_state())
+        gate.ready.wait(rank,f'q-checkpoint-state:{update}',device)
+        captured = dict(identity=identity,model=model.state_dict(),optimizer=optimizer.state_dict(),rank_states=all_states(local),
+            batch_layout=allocation['shares'],update=update,history=history,config=config,prepared_identity=prepared['identity'],
+            stage=stage,selection_source_changed=source_changed,spec=bundle.spec,training_cases=names,scope=prepared['scope'],
+            best=best,selection=selection,attempt=attempt,prepared=prepared,initialization_sha256=initial_sha)
+        if previous is not None and config.get('resume_budget'):
+            captured['budget_migration'] = dict(previous_updates=previous['config']['updates'],
+                requested_updates=config['updates'],resumed_update=previous['update'],
+                epochs=config['epochs'],updates_per_epoch=config['updates_per_epoch'])
+        if 'q3' in config:
+            captured.update(q3_contract=q3_contract,q3_empty_batches=empty_batches,pending_validation=pending_validation)
+        if stage=='local':
+            captured['parent_models'] = bundle.parent_models
+        return captured
+
+    def validate_update(validation):
+        nonlocal selection,best
+        model.eval()
+        began = perf_counter()
+        if rank==0:
+            feedback.update(phase='独立验证')
+            feedback.snapshot(force=True)
+            event(root,'model_validation_started',stage=stage,update=update,cases=len(validation))
+        if 'q3' in config:
+            gate.start(rank,f'q-validation:{update}',[len(validation)]+[0]*(allocation['world']-1),device)
+            dataset.mode,dataset.position = 'validation',0
+            with torch.no_grad():
+                value = bundle.validate(dataset,validation) if rank==0 else None
+            gate.finish(rank,f'q-validation:{update}',device)
+            value = all_states(value)[0]
+        else:
+            from .q_route1.validation_runtime import validate_parallel
+            value = validate_parallel(bundle,dataset,validation,rank,common,allocation,gate,device,memory,update)
+        model.train()
+        improved = False
+        if value is not None:
+            selection = update_selection(selection,value,update,stopping)
+            improved,best = selection['improved'],selection['best']
+        history[-1]['validation_loss'] = value
+        if rank==0:
+            event(root,'model_validation_completed',stage=stage,update=update,loss=value,seconds=perf_counter()-began)
+        return improved
+
+    pending_validation = previous.get('pending_validation') if previous and 'q3' in config else None
+    if pending_validation is not None:
+        validation = validation_cases()
+        if pending_validation!={'update':update,'cases':validation} or not history or history[-1]['update']!=update:
+            raise ValueError('待完成验证与已保存的更新或验证病例不同')
+        improved = validate_update(validation)
+        state = capture_checkpoint()
+        if rank==0:
+            save_state(root/'latest.pt',state)
+            if improved:
+                save_state(root/'best.pt',state)
+            event(root,'model_pending_validation_completed',stage=stage,update=update,new_updates=0)
+        gate.ready.wait(rank,f'q-pending-validation-written:{update}',device)
+        saved_at = perf_counter()
+        if selection and selection['stop']:
+            reason = 'early_stopping'
     with torch.enable_grad():
         while update < (config['updates'] if stop_after is None else stop_after):
+            if reason=='early_stopping':
+                break
+            if 'q3' in config and empty_batches>=config['q3']['max_empty_batches']:
+                reason = 'no_supervised_fields'
+                break
             mark = perf_counter()
             from ..training.attempts import claim_attempt, remaining_attempts
             remaining = remaining_attempts(config, stage) if rank == 0 else None
@@ -416,17 +551,75 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
                 reason = 'resource_pressure'
                 break
             bundle.schedule(optimizer,update)
-            from .q_route1.training_retry import accumulate
-            loss_sum = accumulate(bundle,optimizer,dataset,names,rng,update,rank,allocation,
-                                  gate,device,memory,common)
+            loss_sum = 0.
+            field_batch = []
+            if 'q3' not in config:
+                from .q_route1.training_retry import accumulate
+                loss_sum = accumulate(bundle,optimizer,dataset,names,rng,update,rank,allocation,
+                                      gate,device,memory,common)
+            else:
+                gate.start(rank,f'q-update:{update}',allocation['shares'],device)
+                dataset.mode,dataset.position = 'training',0
+                for micro in range(allocation['shares'][rank]):
+                    sample_started = perf_counter()
+                    entry = bundle.sample(dataset,names,rng)
+                    with torch.autocast(device.type,dtype=torch.bfloat16,enabled=config['precision']=='bf16'):
+                        from .q3.training_replay import sample_counts
+                        field_batch.append(sample_counts(bundle,entry,rng))
+                    del entry
+                    from ..observability.events import event
+                    event(root,'model_sample_consumed',rank=rank,batch=update,position=micro,
+                        seconds=perf_counter()-sample_started,cuda_completion_checked_at='batch_boundary')
+                gate.finish(rank,f'q-update:{update}',device)
             communication_started = perf_counter()
+            if 'q3' in config:
+                from .q3.training_replay import replay_fields
+                loss_sum,denominators,elements,gradient_probe = replay_fields(bundle,dataset,field_batch,all_states,config,
+                    q3_local and config['technical'])
+                event(root,'q3_field_patients',rank=rank,update=update,patients=denominators,elements=elements,
+                    segmentation_only_gradients=gradient_probe)
+                field_batch.clear()
+                if not any(denominators.values()):
+                    empty_batches += 1
+                    if rank==0:
+                        from ..training.attempts import finish_attempt
+                        finish_attempt(config,stage,attempt,'skipped')
+                    reason = 'no_supervised_fields'
+                    rank_states = all_states(dict(torch_rng=torch.get_rng_state(),python_rng=random.getstate(),
+                        numpy_rng=np.random.get_state(),data_rng=rng.bit_generator.state,
+                        cuda_rng=torch.cuda.get_rng_state(device) if device.type=='cuda' else None,extra=bundle.extra_state()))
+                    if rank==0:
+                        save_state(root/'latest.pt',dict(identity=identity,model=model.state_dict(),
+                            optimizer=optimizer.state_dict(),rank_states=rank_states,batch_layout=allocation['shares'],
+                            update=update,history=history,config=config,prepared_identity=prepared['identity'],stage=stage,
+                            spec=bundle.spec,training_cases=names,scope=prepared['scope'],best=best,selection=selection,
+                            attempt=attempt,prepared=prepared,initialization_sha256=initial_sha,parent_models=bundle.parent_models,
+                            q3_contract=q3_contract,skipped_field_patients=denominators,q3_empty_batches=empty_batches))
+                    gate.ready.wait(rank,f'q3-empty-checkpoint:{update}',device)
+                    if (config['technical'] and remaining<=1) or empty_batches>=config['q3']['max_empty_batches']:
+                        break
+                    reason = None
+                    continue
+                empty_batches = 0
             synchronize_gradients(model)
             loss_sum = sum(all_states(loss_sum))
             if device.type=='cuda':
                 torch.cuda.synchronize(device)
-            gate.ready.record('gradient_communication',rank,perf_counter()-communication_started)
+            if 'q3' in config:
+                event(root,'model_gradient_communication',rank=rank,batch=update,
+                    seconds=perf_counter()-communication_started,all_ranks_data_consumed=True)
+            else:
+                gate.ready.record('gradient_communication',rank,perf_counter()-communication_started)
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
             optimizer.step()
+            if q3_local:
+                from .q3.anatomy import FIELDS,SUPPORT_KEYS
+                from .q3.space import VESSELS
+                keys = ['field_'+k for k in FIELDS]+['visibility_'+k for k in VESSELS]
+                model.anatomy.trained.add_(model.anatomy.trained.new_tensor([denominators[k] for k in keys]))
+                model.anatomy.support_trained.add_(model.anatomy.support_trained.new_tensor([denominators[k] for k in SUPPORT_KEYS]))
+                model.receiver_observations.add_(model.receiver_observations.new_tensor(
+                    [denominators['receiver_'+name] for name in model.receiver_names]))
             if rank == 0:
                 from ..training.attempts import finish_attempt
                 finish_attempt(config, stage, attempt)
@@ -459,53 +652,23 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
                 epoch=(update-1)//config['updates_per_epoch']+1,
                 step_in_epoch=(update-1)%config['updates_per_epoch']+1))
             improved = False
-            if update%config['validate_every']==0 or update==config['updates'] or update==stop_after:
-                if config['technical']:
-                    from .roles import technical_names
-                    validation_names = technical_names(config['technical_roles'], stage, 'validation', names + [
-                        row['case_id'] for row in prepared['manifest']['cases']])
-                else:
-                    validation_names = validated_q_groups(config,prepared)['C']
-                if not validation_names:
-                    raise ValueError('正式选模需要独立验证病例')
-                model.eval()
-                validation_started = perf_counter()
-                if rank==0:
-                    feedback.update(phase='独立验证')
-                    feedback.snapshot(force=True)
-                    event(root,'model_validation_started',stage=stage,update=update,cases=len(validation_names))
-                from .q_route1.validation_runtime import validate_parallel
-                value = validate_parallel(bundle,dataset,validation_names,rank,common,allocation,gate,device,memory,update)
-                model.train()
-                selection = update_selection(selection, value, update, stopping)
-                improved, best = selection['improved'], selection['best']
-                history[-1]['validation_loss'] = value
-                if rank==0:
-                    event(root,'model_validation_completed',stage=stage,update=update,loss=value,
-                        seconds=perf_counter()-validation_started)
-            due = (config['technical'] or improved or selection and selection['stop'] or
+            validation_due = update%config['validate_every']==0 or update==config['updates'] or update==stop_after
+            if validation_due:
+                validation_names = validation_cases()
+                if 'q3' in config:
+                    # 耗时验证前保存完整更新；验证失败后续跑先补验证，不重复优化器更新。
+                    state = capture_checkpoint(dict(update=update,cases=validation_names))
+                    if rank==0:
+                        save_state(root/'latest.pt',state)
+                        event(root,'model_pending_validation_saved',stage=stage,update=update)
+                    gate.ready.wait(rank,f'q-pending-validation-saved:{update}',device)
+                improved = validate_update(validation_names)
+            due = (config['technical'] or 'q3' in config and validation_due or improved or selection and selection['stop'] or
                    update == (config['updates'] if stop_after is None else stop_after) or
                    update % config.get('save_every_updates', 250) == 0 or
                    perf_counter()-saved_at >= config.get('save_every_seconds', 300.)) if rank == 0 else None
             due = all_states(due)[0]
-            local_state = dict(torch_rng=torch.get_rng_state(),python_rng=random.getstate(),numpy_rng=np.random.get_state(),
-                data_rng=rng.bit_generator.state,cuda_rng=torch.cuda.get_rng_state(device) if device.type=='cuda' else None,
-                extra=bundle.extra_state(),resource_mode=bundle.resource_state())
-            gate.ready.wait(rank,f'q-checkpoint-state:{update}',device)
-            rank_states = all_states(local_state)
-            state = dict(identity=identity,model=model.state_dict(),optimizer=optimizer.state_dict(),rank_states=rank_states,
-                batch_layout=allocation['shares'],
-                update=update,history=history,config=config,prepared_identity=prepared['identity'],stage=stage,
-                selection_source_changed=source_changed,
-                spec=bundle.spec,training_cases=names,scope=prepared['scope'],best=best,
-                selection=selection, attempt=attempt)
-            state.update(prepared=prepared,initialization_sha256=initial_sha)
-            if previous is not None and config.get('resume_budget'):
-                state['budget_migration'] = dict(previous_updates=previous['config']['updates'],
-                    requested_updates=config['updates'], resumed_update=previous['update'],
-                    epochs=config['epochs'],updates_per_epoch=config['updates_per_epoch'])
-            if stage=='local':
-                state['parent_models'] = bundle.parent_models
+            state = capture_checkpoint()
             if rank==0 and due:
                 feedback.update(phase='保存检查点')
                 feedback.snapshot(force=True)
@@ -548,6 +711,8 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
                        ranks=measurements,restored_exact=all(all_states(restored)) if resume and config['technical'] else None,
                        restored_state_loaded=all(all_states(restored)) if resume else None,
                        replicas_equal=replicas_equal)
+        if 'q3' in config:
+            summary.update(resumed_pending_validation=pending_validation is not None,new_updates=update-resumed_update)
         if rank==0:
             if not (root/'latest.pt').is_file():
                 raise MemoryError('Q在第一次更新前资源不足，未生成训练检查点')

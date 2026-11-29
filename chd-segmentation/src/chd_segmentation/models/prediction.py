@@ -1,4 +1,5 @@
 from copy import deepcopy
+from contextlib import nullcontext,ExitStack
 from pathlib import Path
 import os
 from time import perf_counter
@@ -28,6 +29,11 @@ def prediction_rows(config, prepared, case_ids, test_set, test_group):
                 raise ValueError('Q测试病例必须属于D组')
     else:
         rows = prepared['manifest']['cases']
+        if 'q3' in config and not config['technical']:
+            from .workflow import validated_q_groups
+            groups = validated_q_groups(config,prepared)
+            assigned = set().union(*groups.values())
+            rows = [row for row in rows if row['case_id'] in assigned]
         if case_ids is not None:
             if not case_ids or len(set(case_ids)) != len(case_ids) or not set(case_ids) <= {r['case_id'] for r in rows}:
                 raise ValueError('预测病例为空、重复或未登记')
@@ -39,14 +45,22 @@ def prediction_rows(config, prepared, case_ids, test_set, test_group):
 
 def evaluation_records(completed,prepared,checkpoint):
     by_id = {row['case_id']:row for row in prepared['manifest']['cases']}
-    return {name:dict(file=Path(result['file']).name,checkpoint=checkpoint,scope=prepared['scope'],
+    records = {name:dict(file=Path(result['file']).name,checkpoint=checkpoint,scope=prepared['scope'],
         roi_xyz=result['roi_xyz'],data_identity=case_data_identity(prepared,by_id[name]),
         reference_sha256=by_id[name].get('sha256',{}).get('label')) for name,result in completed.items()}
+    for name,result in completed.items():
+        if result['diagnostics'].get('route')=='Q3-A':
+            sidecar = result['diagnostics']['evidence_file']
+            records[name]['q3_evidence_file'] = sidecar
+            if 'baseline_file' in result['diagnostics']:
+                baseline = result['diagnostics']['baseline_file']
+                records[name]['baseline_file'] = baseline
+    return records
 
 
 def predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=None,
             prompt_mode='external', label_classes=None, box_seed=2024, box_max_shift=20,
-            official_weights=False, test_set=None, test_group=None):
+            official_weights=False, test_set=None, test_group=None,q3_experiment=None):
     from .execution import admitted, run_workers
     from .offline import model_storage_lease
     prepared = load_prepared(prepared_path)
@@ -69,6 +83,11 @@ def predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=No
     protocol = dict(prompt_mode=prompt_mode, label_classes=label_classes, box_seed=box_seed,
                     box_max_shift=box_max_shift, official_weights=official_weights,
                     test_set=test_set, test_group=test_group)
+    if q3_experiment is not None:
+        if 'q3' not in config or names!=[q3_experiment['case_id']] or not q3_experiment.get('reference_source') or (
+                q3_experiment['kind'] not in ('concept_intervention','manual_candidate_upper_bound')):
+            raise ValueError('机制评价需要显式选择一个病例、独立参考及实验类型')
+        protocol['q3_experiment'] = q3_experiment
     applied = deepcopy(config)
     applied['execution'].update(gpu_count=1, min_gpus=None, cpu_processes=1, batch_layout=None, workers=0)
     if applied['execution'].get('gpu_ids'):
@@ -76,6 +95,8 @@ def predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=No
     key = digest(dict(checkpoint=str(Path(checkpoint).resolve()), prepared_path=str(Path(prepared_path).resolve()),
         output=str(Path(output).resolve()), names=names, prompts=prompts, protocol=protocol))[:16]
     label = ('ImageCHD' if prepared['dataset'] == 'imagechd' else 'CHD1282')+'-'+('Q' if config['model'] == 'q_route1' else 'MedSAM2')
+    if 'q3' in config:
+        label = prepared['dataset']+'-'+config['q3']['route']
     applied['run_dir'] = str(Path(config['work_root'] or Path(config['run_dir']).parent)/'runs'/label/'predictions'/key)
     budget = deepcopy(prepared)
     budget['manifest']['cases'] = rows
@@ -91,7 +112,7 @@ def predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=No
 
 def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=None,
              prompt_mode='external', label_classes=None, box_seed=2024, box_max_shift=20,
-             official_weights=False, test_set=None, test_group=None, *, memory):
+             official_weights=False, test_set=None, test_group=None,q3_experiment=None, *, memory):
     from .workflow import resources,load_state,save_state,adapter,dataset_for,selected_prepared
     started = perf_counter()
     resources(config)
@@ -117,6 +138,12 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
         protocol=dict(prompt_mode=prompt_mode, label_classes=label_classes, box_seed=box_seed,
                       box_max_shift=box_max_shift, test_set=test_set, test_group=test_group))
     legacy_source_cases = {}
+    if q3_experiment is not None:
+        task['protocol']['q3_experiment'] = q3_experiment
+    if 'q3' in config:
+        from .q3.lesions import READOUT_VERSION
+        task['lesion_readout'] = READOUT_VERSION
+        task['geometry_registration'] = digest({r['case_id']:r.get('patient_geometry') for r in prepared['manifest']['cases']})
     if run_path.exists():
         run = read_json(run_path)
         if run['model'] != config['model'] or run['dataset'] != prepared['dataset']:
@@ -171,7 +198,12 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             if prepared['dataset']!=trained['dataset'] or prepared['dataset_json']!=trained['dataset_json']:
                 raise ValueError('预测输入的数据集语义与模型不同')
             model_config = frozen_inference_config(config,state['config'])
+            if 'q3' in config:
+                from .q3.config import require_prediction_contract
+                require_prediction_contract(state,model_config,prepared)
             bundle = adapter(model_config,trained,state['stage'],initialize=False,parent_states=state.get('parent_models'))
+            if 'q3' in config:
+                bundle.rows = {row['case_id']:row for row in prepared['manifest']['cases']}
             initialization = dict(kind='trained_checkpoint',identity=state['identity'])
         bundle.model.load_state_dict(state['model'],strict=True)
         if not run_path.exists():
@@ -180,6 +212,8 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                 'model','config','prepared','stage','scope','identity','initialization_sha256','spec') if key in state}
             if config['model']=='q_route1':
                 snapshot_state['parent_models'] = bundle.parent_models
+            if 'q3' in config:
+                snapshot_state['q3_contract'] = state['q3_contract']
             save_state(snapshot,snapshot_state)
             write_json(run_path,dict(model=config['model'],dataset=prepared['dataset'],checkpoint=str(snapshot),
                 source_checkpoint=str(checkpoint),official_weights=official_weights,task=task,initialization=initialization))
@@ -205,6 +239,13 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
         mark = perf_counter()
         name = row['case_id']
         if name in completed and Path(completed[name]['file']).is_file():
+            if 'q3' in config:
+                diagnostics = completed[name]['diagnostics']
+                required = [diagnostics['evidence_file']]
+                if 'baseline_file' in diagnostics:
+                    required.append(diagnostics['baseline_file'])
+                if any(not commits.path(filename).is_file() for filename in required):
+                    raise FileNotFoundError('复用病例的配套结果文件缺失')
             previous_source = completed[name].get('source_case',legacy_source_cases.get(name))
             if previous_source != prepared['storage']['cases'][name]:
                 raise ValueError('已完成病例对应的实际预处理来源不同，请使用新的预测目录')
@@ -234,40 +275,99 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
         # 传播模型只接收图像与显式提示；参考标签只用于生成框和计算指标。
         inference_entry = dict(entry, label=None)
         inference_started = perf_counter()
-        with torch.inference_mode():
-            if config['model'] == 'medsam2':
-                probability, diagnostics = bundle.predict(inference_entry, case_prompts, label_box=label_mode)
+        workspace_context = nullcontext()
+        if 'q3' in config:
+            from ..prediction.workspace import PredictionWorkspace
+            workspace_context = PredictionWorkspace(memory.config,dict(route='Q3-A',case_id=name,
+                task=digest(task),output=str(root)),16*2**20,memory)
+            # 2026-11-29｜GPT-6｜代码助手2｜L1使用受控连续映射工作区。
+            if config.get('localizer',{}).get('mode')=='landmark_l1':
+                workspace_context = bundle.workspace(inference_entry,'prediction',dict(task=digest(task),output=str(root)))
+        baseline_native = None
+        with workspace_context as workspace,ExitStack() as extra, torch.inference_mode():
+            if workspace is not None:
+                from ..prediction.blocks import restore_blocks
+                extra.enter_context(bundle.case_scope(inference_entry,workspace,'prediction',2 if q3_experiment else 1))
+                probability,diagnostics = bundle.predict_admitted(inference_entry,workspace)
+                inference_seconds = perf_counter()-inference_started
+                native = restore_blocks(probability,entry,workspace)
+                if q3_experiment is not None:
+                    from .q3.experiment import candidates_for,resolve_correction,native_difference
+                    baseline_native,baseline_evidence = native,diagnostics
+                    correction = resolve_correction(q3_experiment,baseline_evidence,config['q3'])
+                    fixed = candidates_for(q3_experiment,baseline_evidence,entry,row,config['max_candidates'])
+                    revised_context = PredictionWorkspace(memory.config,dict(route='Q3-A',case_id=name,
+                        task=digest(task),output=str(root),mechanism=q3_experiment['kind']),16*2**20,memory)
+                    if config.get('localizer',{}).get('mode')=='landmark_l1':
+                        revised_context = bundle.workspace(inference_entry,'intervention',dict(task=digest(task),
+                            output=str(root),mechanism=q3_experiment['kind']))
+                    revised = extra.enter_context(revised_context)
+                    probability,diagnostics = bundle.predict_admitted(inference_entry,revised,correction=correction,
+                                                             fixed_candidates=fixed)
+                    native = restore_blocks(probability,entry,revised)
+                    diagnostics['experiment'] = q3_experiment
+                    diagnostics['baseline'] = baseline_evidence
+                    if correction is not None:
+                        from .q3.space import source_affine_mm
+                        diagnostics['difference'] = native_difference(baseline_native,native,source_affine_mm(entry,row),
+                                                                       correction,revised)
+                    inference_seconds = perf_counter()-inference_started
             else:
-                probability, diagnostics = bundle.predict(inference_entry, case_prompts)
-        inference_seconds = perf_counter()-inference_started
-        if probability.shape!=(classes,*entry['image'].shape[1:]) or not np.isfinite(probability).all():
-            raise ValueError('模型概率的类别、网格或有限性无效')
-        metrics = supervised_dice(probability.argmax(0), truth, classes, entry['unknown_classes'],
-            protocol['prompted_classes']) if label_mode else None
-        from ..prediction.geometry import restore_source
-        native = restore_source(probability, entry)
-        path = root/(name+'.nii.gz')
-        if path.exists() and name not in completed:
-            raise FileExistsError('预测文件没有完成记录：'+str(path))
-        image = nib.Nifti1Image(native, np.asarray(entry['source_affine']))
-        image.header.set_xyzt_units(entry['source_units'])
-        pending = root/(name+'.pending.nii.gz')
-        receipt = dict(case_id=name, file=str(path), diagnostics=diagnostics,
-            reused=False,
-            source_case=prepared['storage']['cases'][name],
-            seconds=perf_counter()-mark, inference_seconds=inference_seconds, shape=list(native.shape),
-            timing=entry['timing'], roi_xyz=entry['roi_xyz'], prompt_protocol=protocol, classes=metrics,
-            test_set=row.get('test_set'), test_group=row.get('test_group'))
-        commits.begin(name,receipt,path.name,pending.name)
-        nib.save(image,pending)
+                if config['model'] == 'medsam2':
+                    probability, diagnostics = bundle.predict(inference_entry, case_prompts, label_box=label_mode)
+                else:
+                    probability, diagnostics = bundle.predict(inference_entry, case_prompts)
+                inference_seconds = perf_counter()-inference_started
+                if probability.shape!=(classes,*entry['image'].shape[1:]) or not np.isfinite(probability).all():
+                    raise ValueError('模型概率的类别、网格或有限性无效')
+                from ..prediction.geometry import restore_source
+                native = restore_source(probability, entry)
+            metrics = supervised_dice(probability.argmax(0), truth, classes, entry['unknown_classes'],
+                protocol['prompted_classes']) if label_mode else None
+            path = root/(name+'.nii.gz')
+            if path.exists() and name not in completed:
+                raise FileExistsError('预测文件没有完成记录：'+str(path))
+            image = nib.Nifti1Image(native, np.asarray(entry['source_affine']))
+            image.header.set_xyzt_units(entry['source_units'])
+            pending = root/(name+'.pending.nii.gz')
+            receipt = dict(case_id=name, file=str(path), diagnostics=diagnostics,
+                reused=False,
+                source_case=prepared['storage']['cases'][name],
+                seconds=perf_counter()-mark, inference_seconds=inference_seconds, shape=list(native.shape),
+                timing=entry['timing'], roi_xyz=entry['roi_xyz'], prompt_protocol=protocol, classes=metrics,
+                test_set=row.get('test_set'), test_group=row.get('test_group'))
+            companions = []
+            if 'q3' in config:
+                import json
+                evidence_file = name+'.evidence.json'
+                evidence_pending = name+'.evidence.pending.json'
+                companions.append((evidence_file,evidence_pending))
+                if baseline_native is not None:
+                    companions.append((name+'.baseline.nii.gz',name+'.baseline.pending.nii.gz'))
+                receipt['diagnostics'] = dict(route='Q3-A',evidence_file=evidence_file)
+                if baseline_native is not None:
+                    receipt['diagnostics']['baseline_file'] = companions[1][0]
+            commits.begin(name,receipt,path.name,pending.name,companions)
+            if companions:
+                if baseline_native is not None:
+                    baseline_image = nib.Nifti1Image(baseline_native,np.asarray(entry['source_affine']))
+                    baseline_image.header.set_xyzt_units(entry['source_units'])
+                    nib.save(baseline_image,commits.path(companions[1][1]))
+                with commits.path(evidence_pending).open('x',encoding='utf-8') as stream:
+                    json.dump(diagnostics,stream,ensure_ascii=False,allow_nan=False)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+            nib.save(image,pending)
+            native_shape = list(native.shape)
+            del probability,native,image
         receipt['seconds'] = perf_counter()-mark
         commits.ready(receipt)
         commits.recover(completed,lambda records: write_json(progress_path,dict(cases=records)))
         results.append(receipt)
         event(log_dir, 'model_case_completed', case_id=name, seconds=perf_counter()-mark,
-              inference_seconds=inference_seconds, shape=list(native.shape), classes=metrics)
+              inference_seconds=inference_seconds, shape=native_shape, classes=metrics)
         dataset.clear()
-        del probability, native, image, entry, inference_entry, truth
+        del entry, inference_entry, truth
         feedback.update(done=len(results),new=len(results)-reused,reused=reused,
             pending=len(rows)-len(results),active=0)
         feedback.snapshot(force=True)

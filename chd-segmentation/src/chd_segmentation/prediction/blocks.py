@@ -14,6 +14,25 @@ from ..models.stunet.streaming import tiles, tile_extent
 from .frozen_windows import weighted_windows
 
 
+# 2026-11-29｜GPT-6｜代码助手2｜L1按连续空间范围归一化，遵守每块体素上限。
+def contiguous_sections(shape,voxels):
+    depth,height,width = shape
+    if voxels>=height*width:
+        step = max(1,voxels//(height*width))
+        for d in range(0,depth,step):
+            yield slice(d,min(depth,d+step)),slice(0,height),slice(0,width)
+    elif voxels>=width:
+        step = max(1,voxels//width)
+        for d in range(depth):
+            for h in range(0,height,step):
+                yield slice(d,d+1),slice(h,min(height,h+step)),slice(0,width)
+    else:
+        for d in range(depth):
+            for h in range(height):
+                for w in range(0,width,voxels):
+                    yield slice(d,d+1),slice(h,h+1),slice(w,min(width,w+voxels))
+
+
 def window_inputs(image, sections, before, shape):
     inputs = []
     for section in sections:
@@ -67,9 +86,15 @@ def window_probabilities(image, model, patch, classes, options, device, workspac
             workspace.progress('sliding_window', min(start+batch, len(windows)), len(windows),
                 input_wait_seconds=preparation_seconds, network_seconds=network_seconds, merge_seconds=merge_seconds)
     voxels = max(1, workspace.block_bytes//(classes*16+32))
+    sequential = options.get('sequential_normalization',getattr(workspace,'sequential_normalization',False))
     extent = tile_extent(padded, voxels)
     total = math.prod(math.ceil(n/b) for n, b in zip(padded, extent))
-    for index, section in enumerate(tiles(padded, voxels), 1):
+    if sequential:
+        depth,height,width = padded
+        total = math.ceil(depth/max(1,voxels//(height*width))) if voxels>=height*width else (
+            depth*math.ceil(height/max(1,voxels//width)) if voxels>=width else depth*height*math.ceil(width/voxels))
+    sections = contiguous_sections(padded,voxels) if sequential else tiles(padded,voxels)
+    for index, section in enumerate(sections, 1):
         with workspace.boundary():
             denominator = np.array(counts[section], copy=True)
             if not np.all(denominator > 0):

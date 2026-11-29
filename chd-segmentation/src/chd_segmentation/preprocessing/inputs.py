@@ -11,7 +11,7 @@ class OfflineDataset:
     def __init__(self, root, catalog, cases, dataset):
         self.root, self.catalog, self.cases, self.dataset = root, catalog, cases, dataset
 
-    def open(self, case_id, *, with_label=True):
+    def open(self, case_id, *, with_label=True,with_locations=True):
         pointer = self.cases[case_id]
         directory = self.root / pointer['key'][:16]
         record = read_json(directory / 'case.json')
@@ -24,7 +24,7 @@ class OfflineDataset:
             raise ValueError('选定病例版本的数组尺寸不符：'+case_id)
         entry['label'] = open_array(directory, 'label', record['format']) if with_label else None
         locations = {}
-        if with_label:
+        if with_label and with_locations:
             with np.load(directory / 'locations.npz', allow_pickle=False) as values:
                 for i, key in enumerate(record['location_keys']):
                     array = values[f'p{i}']

@@ -1,0 +1,61 @@
+model: q_route1
+run_dir: /path/to/course/Q3-A
+work_root: /path/to/course/chd-segmentation
+device: cuda
+precision: fp32
+seed: 20261120
+groups: /path/to/course/q_groups.json
+pretrained: /path/to/data/model_weights/small_ep4k.model
+accumulation: 4
+updates_per_epoch: 250
+patch: 128
+local_size: 128
+max_candidates: 24
+parents: {}
+execution:
+  gpu_count: 2
+  workers: 0
+q3:
+  route: Q3-A
+  parent_source: route
+  rules_version: Q3-20261120
+  labels: [background, LV, RV, LA, RA, AO, PA, Myo, SVC, IVC, PV]
+  units: RAS_mm
+  targets:
+    AO: [LV, RV, PA]
+    PA: [RV, LV, AO]
+    PV: [LA, RA, SVC, IVC]
+    SVC: [RA, LA]
+    IVC: [RA, LA]
+  geometry_writeback: true
+  candidate_policy: venous_extension
+  candidate_stride: 4
+  expansion_cut: 0.15
+  image_center_cut: 0.75
+  max_path_nodes: 512
+  path_search_mm: 3.0
+  center_cut: 0.40
+  endpoint_cut: 0.85
+  junction_cut: 0.85
+  base_cut: 0.15
+  object_cut: 0.35
+  edge_cut: 0.65
+  tau_mm: 0.45
+  tail_tau: 4
+  min_arc_mm: 2.0
+  corridor_mm: 4.0
+  merge_arc_mm: 2.0
+  match_mm: 2.0
+  epsilon: 0.000001
+  voxel_tile: 8
+  point_chunk: 64
+  max_segments: 48
+  max_empty_batches: 32
+  merge_mm: 1.0
+  merge_cos: 0.80
+  ct_difference: 0.75
+  field_cut: 0.70
+  field_path_mm: 3.0
+  local_mode: dense
+  weights: {seg: 1.0, center: 0.25, radius: 0.25, end: 0.10, junction: 0.10, tube: 0.25, edge: 0.25, visibility: 0.10}
+  reference_file: null

@@ -64,6 +64,9 @@ def main(argv=None):
     evaluate.add_argument("--prepared", required=True)
     evaluate.add_argument("--predictions", required=True)
     evaluate.add_argument("--output", required=True)
+    evaluate.add_argument("--q3-case",action="append",help="显式解剖评价病例，可重复指定")
+    evaluate.add_argument("--q3-surface-reference",help="按结构名称登记复测来源与毫米容差的 JSON 文件")
+    evaluate.add_argument("--q3-reference", help="方案A独立逐支及病例参考")
     test = commands.add_parser("test", help="使用训练冻结计划运行内部或外部测试")
     test.add_argument("--config", required=True)
     test.add_argument("--set", dest="test_set", required=True, choices=("internal", "external"))
@@ -170,7 +173,8 @@ def main(argv=None):
         with stage(config, "load_evaluation_modules"):
             from .prediction.metrics import evaluate
             from .preprocessing.prepare import load_prepared
-        result = evaluate(args.predictions, load_prepared(args.prepared), args.output, config)
+        result = evaluate(args.predictions, load_prepared(args.prepared), args.output, config,
+                          q3_reference=args.q3_reference,q3_cases=args.q3_case,surface_reference=args.q3_surface_reference)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), flush=True)
 
 

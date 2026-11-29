@@ -1,3 +1,4 @@
+# 2026-11-29｜GPT-6｜代码助手2｜可选L1身份进入恢复及预测合同。
 from copy import deepcopy
 
 
@@ -36,10 +37,17 @@ def require_resume_contract(saved_config,saved_prepared,config,prepared,stage):
 
 
 def inference_settings(config):
-    return {key:deepcopy(config[key]) for key in (*INFERENCE_FIELDS,'input_source')}
+    keys = (*INFERENCE_FIELDS,'input_source') + (('q3',) if 'q3' in config else ())
+    if 'localizer' in config:
+        keys += ('localizer',)
+    return {key:deepcopy(config[key]) for key in keys}
 
 
 def frozen_inference_config(config,saved):
+    if config.get('localizer')!=saved.get('localizer'):
+        raise ValueError('预测定位器模式与固定模型快照不同')
+    if config.get('q3')!=saved.get('q3'):
+        raise ValueError('方案、规则或几何计算合同与检查点不一致')
     if any(config[key]!=saved[key] for key in INFERENCE_FIELDS):
         raise ValueError('预测科学设置与固定模型快照不同')
     value = deepcopy(saved)

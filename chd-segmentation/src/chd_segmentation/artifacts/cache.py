@@ -1,3 +1,4 @@
+import ctypes
 import mmap
 import os
 from pathlib import Path
@@ -40,3 +41,15 @@ def release_mapping_range(array, begin, end, *, write=False):
         with Path(array.filename).open('rb') as stream:
             discard_file_pages(stream, array.offset-offset+low, high-low)
     return end-begin
+
+
+def release_process_working_set(mapped_bytes):
+    if os.name == "nt" and mapped_bytes > 64 * 1024 ** 2:
+        # 只回收当前进程的可分页工作集；已写回的映射保持有效。
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        psapi.EmptyWorkingSet.argtypes = [ctypes.c_void_p]
+        psapi.EmptyWorkingSet.restype = ctypes.c_int
+        if not psapi.EmptyWorkingSet(kernel.GetCurrentProcess()):
+            raise ctypes.WinError(ctypes.get_last_error())

@@ -43,17 +43,21 @@ def execution_config(config):
     if config['model']=='medsam2' and len(set(shares))!=1:
         raise ValueError('MedSAM2官方DistributedSampler要求全局batch可均分到各卡')
     patch = [config['frames'],config['resolution'],config['resolution']] if config['model']=='medsam2' else [config['patch']]*3
-    return dict(model=config['model'],resources=resources,run_dir=config['run_dir'],
+    common = dict(model=config['model'],resources=resources,run_dir=config['run_dir'],
         input_source=config.get('input_source',{}),
         scope='technical' if config['technical'] else 'formal',pretrained=config['pretrained'],
         logging=config.get('logging',DEFAULTS['logging']),
         work_root=config['work_root'] or str(Path(config['run_dir']).parent),
         technical=dict(roi_xyz=None),training=dict(batch=batch,patch=patch,local_size=config['local_size'],
                                                   precision=config['precision']))
+    if 'q3' in config:
+        common['q3'] = config['q3']
+        common['local_size'] = config['local_size']
+    return common
 
 
 def resource_spec(config,prepared,stage):
-    return dict(resource_model=config['model'],stage=stage,patch=config['patch'],local_size=config['local_size'],
+    return dict(resource_model=config.get('q3',{}).get('route',config['model']),stage=stage,patch=config['patch'],local_size=config['local_size'],
         frames=config['frames'],resolution=config['resolution'],technical=config['technical'],
         method=config['method'],prepared=prepared['identity'],parents=config['parents'])
 
@@ -145,6 +149,11 @@ def model_memory(common):
 
 
 def pressure(common,device,ready,rank,phase,memory,release=None,check_vram=True):
+    if 'q3' in common:
+        from .q3.resources import active_resources
+        with active_resources(memory,device,0,0,phase,release):
+            ready.wait(rank,'resource-ready:'+phase,device)
+        return False
     r = common['resources']
     with memory.admit(0, label=phase, release=release) as ticket:
         low = ticket is None
@@ -152,6 +161,8 @@ def pressure(common,device,ready,rank,phase,memory,release=None,check_vram=True)
         free,total = torch.cuda.mem_get_info(device)
         low |= free<max(r['vram_reserve_bytes'],total*r['vram_reserve_fraction'])
     ready.wait(rank, 'resource-ready:'+phase, device)
+    if dist.get_world_size()==1:
+        return bool(low)
     flag = torch.tensor(int(low),device=device)
     dist.all_reduce(flag,op=dist.ReduceOp.MAX)
     return bool(flag.item())
@@ -236,9 +247,14 @@ def rank_entry(rank,payload,common,allocation,gate,port):
             device = torch.device('cuda',rank) if allocation['gpus'] else torch.device('cpu')
             verify_device(device,allocation,rank)
             gate.ready.wait(rank,'q-distributed-entry',device)
-            dist.init_process_group('nccl' if allocation['gpus'] else 'gloo',rank=rank,
+            from ..acceleration.distributed import distributed_backend
+            backend = distributed_backend(str(device),payload['config'].get('distributed_backend'))
+            if os.name=='nt' and device.type=='cuda' and backend=='gloo' and allocation['world']>1:
+                raise RuntimeError('Windows的Gloo CUDA执行仅支持单进程；多GPU需要提供NCCL的运行环境')
+            event(root,'model_distributed_backend',backend=backend,device=str(device),rank=rank)
+            dist.init_process_group(backend,rank=rank,
                 world_size=allocation['world'],timeout=timedelta(seconds=common['resources']['collective_timeout_seconds']),
-                **({'device_id':device} if allocation['gpus'] else {}))
+                **({'device_id':device} if backend=='nccl' else {}))
             from .workflow import _train_q_rank
             _train_q_rank(payload,rank,common,allocation,gate,device,memory)
             dist.destroy_process_group()
@@ -251,6 +267,15 @@ def run_workers(payload,common,allocation):
     root = Path(payload['config']['run_dir'])/payload['stage']
     with initialization_attempt(root,payload['config'],payload['prepared']['identity'],payload['stage'],payload['resume']):
         return _run_workers(payload,common,allocation)
+
+
+def worker_paths(config,project):
+    paths = [str(project/'src')]
+    if config['model']=='medsam2':
+        paths += [config['dependency_root'],config['official_root']]
+    elif config.get('dependency_root'):
+        paths.append(config['dependency_root'])
+    return paths
 
 
 def _run_workers(payload,common,allocation):
@@ -280,15 +305,14 @@ def _run_workers(payload,common,allocation):
         raise RuntimeError('协调进程已初始化CUDA，需要从新命令启动')
     project = Path(__file__).resolve().parents[3]
     keep = {'PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','USERPROFILE','APPDATA','LOCALAPPDATA',
-        'PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','SYSTEMDRIVE','NUMBER_OF_PROCESSORS','USERNAME','USER','LOGNAME'}
+        'PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','SYSTEMDRIVE','NUMBER_OF_PROCESSORS','USERNAME','USER','LOGNAME',
+        'GLOO_SOCKET_IFNAME','XDG_STATE_HOME','CHD_Q3_VOLUME_LOCK_ROOT'}
     environment = {key:value for key,value in os.environ.items() if key.upper() in keep}
     if payload['config'].get('technical') is True:
         for key in ('CHD_MINI_TOOL_ROOT','CHD_MINI_ATTEMPT_LEDGER','CHD_MINI_STAGE','CHD_MINI_ROLES'):
             if key in os.environ:
                 environment[key] = os.environ[key]
-    paths = [str(project/'src')]
-    if payload['config']['model']=='medsam2':
-        paths += [payload['config']['dependency_root'],payload['config']['official_root']]
+    paths = worker_paths(payload['config'],project)
     environment.update(PYTHONDONTWRITEBYTECODE='1',PYTHONPATH=os.pathsep.join(paths),USE_LIBUV='0',
         PYTHONUTF8='1',TMPDIR=str(runtime),MPLCONFIGDIR=str(runtime/'matplotlib'),
         TORCH_HOME=str(runtime/'torch-home'),HF_HOME=str(runtime/'huggingface'),XDG_CACHE_HOME=str(runtime/'cache'),

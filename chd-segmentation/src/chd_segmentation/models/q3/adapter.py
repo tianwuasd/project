@@ -1,0 +1,362 @@
+from pathlib import Path
+import numpy as np
+import torch
+from torch.nn import functional as F
+
+from ...artifacts.store import file_digest
+from ..q_route1.adapter import QAdapter
+from ..q_route1.events import CLASSES
+from ..q_route1.geometry import crop_local_input,sample_context
+from ..q_route1.fusion import core_weight
+from ..q_route1.candidates import select_candidates
+from .fusion import DeltaFusion
+from .resources import admit_case
+from .receivers import attach_receivers
+from ...prediction.workspace import PredictionWorkspace
+from ..workflow import load_state,validated_q_groups
+from .config import reference_cases,check_parent_source
+from .candidates import extend_candidates
+from .dense import DenseModel
+from .space import LABELS,channel_order,patient_affine
+from .evidence import aggregate,export_value
+from .supervision import field_losses
+from .anatomy import FIELDS,SUPPORT_KEYS
+from .space import VESSELS
+from ..q_route1.adapter import allowed
+from ..q_route1.targets import localizer_loss
+from ..q_route1.losses import segmentation_loss
+from ...data.dataset import sample_window
+
+
+class DenseAdapter(QAdapter):
+    def __init__(self,config,prepared,stage,initialize=True,parent_states=None):
+        self.settings = config['q3']
+        self.native,self.legacy = channel_order(prepared['dataset_json'])
+        if prepared['dataset']!='chd1282' or self.native[0]!='background':
+            raise ValueError('方案A需要冻结CHD1282及背景序号0')
+        self.rows = {row['case_id']:row for row in prepared['manifest']['cases']}
+        self.reference = {}
+        if stage=='local':
+            if parent_states is None:
+                for key,path in config['parents'].items():
+                    if not Path(path).is_file():
+                        raise FileNotFoundError(f'方案A缺少{key}权重。可训练该阶段或显式提供相容的外部最佳检查点：{path}')
+                parent_states = {key:dict(load_state(path),q3_parent_sha256=file_digest(Path(path)))
+                                 for key,path in config['parents'].items()}
+            for key,state in parent_states.items():
+                parent = state['config']
+                if self.settings['parent_source']=='route' and parent.get('q3',{}).get('route')!='Q3-A':
+                    raise ValueError('内部上游必须来自本方案')
+                if state['prepared']['dataset_json']!=prepared['dataset_json'] or parent['technical']!=config['technical']:
+                    raise ValueError('上游类别合同或运行范围不同')
+                if not config['technical'] and (validated_q_groups(parent,state['prepared'])!=validated_q_groups(config,prepared)
+                        or state['training_cases']!=validated_q_groups(config,prepared)['A']):
+                    raise ValueError('上游患者划分或实际训练名单不同')
+                check_parent_source(state['prepared'],prepared)
+                if not state.get('q3_parent_sha256'):
+                    raise ValueError('固定父权重缺少文件摘要')
+        super().__init__(config,prepared,stage,initialize,parent_states)
+        if stage=='local':
+            self.model = DenseModel(self.settings,LABELS).to(self.device)
+            for key,state in parent_states.items():
+                self.parent_models[key]['q3_parent_sha256'] = state['q3_parent_sha256']
+        self.sample_cursor = 0
+        self.q3_cache = None
+        if stage in ('localizer','local'):
+            from .training_cache import Q3TrainingCache
+            parents = {key:value['q3_parent_sha256'] for key,value in self.parent_models.items()} if stage=='local' else None
+            self.q3_cache = Q3TrainingCache(config,prepared,stage,parents)
+
+    def extra_state(self):
+        return dict(**super().extra_state(),q3_draws=self.sample_cursor)
+
+    def canonical_entry(self,entry):
+        if list(LABELS)==self.native or entry['label'] is None:
+            return entry
+        raw = np.asarray(entry['label'])
+        if not ((raw>=-1)&(raw<11)).all():
+            raise ValueError('来源标签编号无效')
+        lookup = np.array([LABELS.index(name) for name in self.native],dtype=np.int16)
+        return dict(entry,label=np.where(raw<0,-1,lookup[raw.clip(0)]),
+            unknown_classes=[int(lookup[i]) for i in entry['unknown_classes']])
+
+    def loss(self,entry,rng,update):
+        return super().loss(self.canonical_entry(entry),rng,update)
+
+    def training_fields(self,entry,rng,consume,window=None):
+        if self.stage=='local':
+            return self.local_fields(entry,rng,consume)
+        if self.stage=='base':
+            with self.workspace(entry,'train') as workspace,self.case_scope(entry,workspace,'base'):
+                return self.base_fields(entry,window,consume)
+        patient = self.rows[entry['case_id']]['patient']
+        if not patient:
+            raise ValueError('方案A监督样本缺少患者标识')
+        if self.stage=='localizer':
+            with self.workspace(entry,'train') as workspace,self.case_scope(entry,workspace,'localizer'):
+                entry = self.canonical_entry(entry)
+                target,mask = self.locator_targets(entry)
+                if not mask.any():
+                    return consume(patient,{})
+                logits = self._locate(self.model,entry)['logits'].float()
+                fields = {}
+                for k in range(3):
+                    n = int(mask[:,k].sum())
+                    if n:
+                        selected = torch.zeros_like(mask)
+                        selected[:,k] = mask[:,k]
+                        fields[f'locator_{k}'] = (localizer_loss(logits,target,selected)*n,n)
+                return consume(patient,fields)
+
+    def base_fields(self,entry,window,consume):
+        patient = self.rows[entry['case_id']]['patient']
+        size = self.config['patch']
+        image,label = sample_window(entry,[size]*3,window)
+        cropped = self.canonical_entry(dict(entry,label=label))
+        label = cropped['label']
+        support = torch.as_tensor(allowed(label,cropped['unknown_classes'],'chd1282'),device=self.device)[None]
+        valid = torch.as_tensor(label>=0,device=self.device)[None,None]
+        if not (valid & ~support.all(1,keepdim=True)).any():
+            return consume(patient,{})
+        outputs = self.model(torch.from_numpy(image)[None].to(self.device))
+        weights = np.asarray([.5**i for i in range(len(outputs))])
+        fields = {}
+        self.base_weights = {f'base_{i}':float(w) for i,w in enumerate(weights/weights.sum())}
+        for i,value in enumerate(outputs):
+            truth = F.interpolate(support.float(),size=value.shape[2:],mode='nearest').bool()
+            mask = F.interpolate(valid.float(),size=value.shape[2:],mode='nearest').bool()
+            n = int((mask & ~truth.all(1,keepdim=True)).sum())
+            if n:
+                fields[f'base_{i}'] = (segmentation_loss(value.float(),truth,mask)*n,n)
+        return consume(patient,fields)
+
+    def locator_targets(self,entry):
+        def produce():
+            from .cpu_prepare import target_inputs
+            return target_inputs(self.config,self.guard,entry,self.stage)
+        target,mask = self.q3_cache.targets(entry,produce)
+        return target.to(self.device),mask.to(self.device)
+
+    def locator_counts(self,entry):
+        patient = self.rows[entry['case_id']]['patient']
+        if not patient:
+            raise ValueError('方案A监督样本缺少患者标识')
+        with self.workspace(entry,'train') as workspace,self.case_scope(entry,workspace,'localizer'):
+            _,mask = self.locator_targets(self.canonical_entry(entry))
+            return patient,{f'locator_{k}':int(mask[:,k].sum()) for k in range(3) if mask[:,k].any()}
+
+    def weights(self,gather):
+        if self.stage=='local':
+            return {**self.settings['weights'],'independent_radius':self.settings['weights']['radius'],
+                **{'dice_'+key:self.settings['weights']['seg']/10 for key in LABELS[1:]},
+                **{'receiver_'+key:self.settings['weights']['edge'] for key in self.model.receiver_names},
+                **{'field_'+key:self.settings['weights']['visibility'] for key in FIELDS},
+                **{key:self.settings['weights']['visibility'] for key in SUPPORT_KEYS},
+                **{'visibility_'+key:self.settings['weights']['visibility'] for key in VESSELS}}
+        if self.stage=='localizer':
+            return {f'locator_{i}':1/3 for i in range(3)}
+        weights = [w for w in gather(getattr(self,'base_weights',{})) if w]
+        if weights and any(w!=weights[0] for w in weights):
+            raise ValueError('基座的多尺度输出在各进程不一致')
+        return weights[0] if weights else {}
+
+    def restore_extra(self,state):
+        super().restore_extra(state)
+        self.sample_cursor = state['q3_draws']
+
+    def prepare_training(self,dataset,names):
+        if self.stage=='local':
+            self.reference = reference_cases(self.settings['reference_file'])
+            if self.reference.keys()-set(names):
+                raise ValueError('局部训练参考文件只能登记当前训练患者')
+
+    def sample(self,dataset,names,rng):
+        if self.stage!='local':
+            return super().sample(dataset,names,rng)
+        self.sample_cursor += 1
+        return dataset.get(names[int(rng.integers(len(names)))])
+
+    def workspace(self,entry,phase):
+        return PredictionWorkspace(self.guard.config,dict(route='Q3-A',case_id=entry['case_id'],
+            phase=phase,rank_device=str(self.device),rank=torch.distributed.get_rank(),
+            run_dir=self.config['run_dir']),16*2**20,self.guard)
+
+    def candidates(self,entry,workspace):
+        from ...prediction.blocks import window_probabilities
+        probabilities = window_probabilities(entry['image'],self.base,self.spec['patch'],11,
+            dict(overlap=.5,blend='gaussian',window_batch=1),self.device,workspace)
+        coarse = torch.from_numpy(probabilities)[None]
+        with torch.no_grad():
+            located = self._locate(self.locator,entry)
+            features = located['features'].float().cpu()
+            heat = located['heatmap'][0].float().cpu().numpy()
+            del located
+        with workspace.boundary():
+            original = select_candidates(heat,entry['image'].shape[1:])
+            selected = extend_candidates(entry['image'],coarse,original,self.settings)
+        return coarse,features,original,selected[:self.config['max_candidates']]
+
+    def _locate(self,model,entry):
+        from .cpu_prepare import pooled_input
+        def produce():
+            return pooled_input(self.config,self.guard,entry,self.stage)
+        image,valid = self.q3_cache.pooled(entry,produce) if self.stage=='localizer' else produce()
+        return model.forward_pooled(image.to(self.device),valid.to(self.device))
+
+    def case_scope(self,entry,workspace,stage,copies=1):
+        return admit_case(entry,workspace,self.device,self.spec['patch'],self.config['local_size'],stage,self.settings,copies)
+
+    def local_input(self,entry,probability,features,candidate,index,correction=None):
+        size = self.config['local_size']
+        start = tuple(int(np.floor(c-(size-1)/2+.5)) for c in candidate.center)
+        image = entry['image']
+        inputs,editable = crop_local_input(image,probability,start,size)
+        inputs[:,1:12] = inputs[:,[1+CLASSES.index(label) for label in LABELS]]
+        context = sample_context(features,candidate.center,samples=size//8)
+        affine = patient_affine(entry,start,self.rows[entry['case_id']])
+        with torch.autocast(self.device.type,enabled=False):
+            out = self.model(inputs.to(self.device),context.to(self.device),editable.to(self.device),affine,str(index),
+                             features.mean((2,3,4)).to(self.device),correction)
+        out['base'] = inputs[:,1:12]
+        return out,editable,start,affine
+
+    def allowed_native(self,label,unknown):
+        if not ((label>=-1)&(label<11)).all():
+            raise ValueError('标签超出全心类别范围')
+        support = np.stack([label==i for i in range(11)])
+        for i in unknown:
+            support[i] |= label==0
+        support[:,label==-1] = True
+        return support
+
+    def local_fields(self,entry,rng,consume):
+        with self.workspace(entry,'train') as workspace,self.case_scope(entry,workspace,'local'),self.q3_cache.candidates(
+                entry,workspace,lambda:self.candidates(entry,workspace)) as (coarse,features,_,candidates):
+            if not candidates:
+                return consume(self.rows[entry['case_id']]['patient'],{})
+            index = int(rng.integers(len(candidates)))
+            with workspace.boundary():
+                out,edit,start,affine = self.local_input(entry,coarse,features,candidates[index],index)
+            name = entry['case_id']
+            size = self.config['local_size']
+            axes = [np.clip(np.arange(s,s+size),0,n-1) for s,n in zip(start,entry['label'].shape)]
+            label = entry['label'][np.ix_(*axes)]
+            from .cpu_prepare import label_support
+            allowed = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage)
+            fields = field_losses(out,allowed[[self.native.index(n) for n in LABELS]],edit.to(self.device),affine,
+                                  LABELS,self.reference.get(name,{}),self.settings)
+            return consume(self.rows[name]['patient'],fields)
+
+    def predict(self,entry,prompts=None,internal=False,workspace=None,*,correction=None,fixed_candidates=None):
+        if workspace is None:
+            raise ValueError('方案A病例推理需要分块工作区')
+        with self.case_scope(entry,workspace,'prediction'):
+            return self.predict_admitted(entry,workspace,correction=correction,fixed_candidates=fixed_candidates)
+
+    def predict_admitted(self,entry,workspace,*,correction=None,fixed_candidates=None):
+        if correction is not None:
+            if correction.get('case_id')!=entry['case_id'] or not correction.get('reference_source') or (
+                ('branch_id' in correction)==('edge_id' in correction)):
+                raise ValueError('机制干预需要单项独立参考及同一病例')
+            if 'edge_id' in correction and not 0<=correction['probability']<=1:
+                raise ValueError('机制干预的边概率无效')
+        if workspace is None:
+            raise ValueError('方案 A 病例推理需要受控的分块工作区')
+        with self.q3_cache.candidates(entry,workspace,lambda:self.candidates(entry,workspace)) as values:
+            return self._predict_cached(entry,workspace,values,correction=correction,fixed_candidates=fixed_candidates)
+
+    def _predict_cached(self,entry,workspace,values,*,correction=None,fixed_candidates=None):
+        probability,features,original,candidates = values
+        if fixed_candidates is not None:
+            candidates = fixed_candidates
+        # 融合“相对原概率的差值”与规定的加权公式等价，零差值逐位保留原值。
+        fusion = DeltaFusion(probability,self.legacy,workspace)
+        branches,edges,rois,fields = [],[],[],[]
+        from .resources import CaseEvidenceBudget
+        retained = CaseEvidenceBudget(self.settings)
+        size = self.config['local_size']
+        margin = size//8
+        core = (slice(None),slice(None),*(slice(margin,-margin) for _ in range(3)))
+        weight = core_weight(size-2*margin,width=min(8,(size-2*margin)//3))
+        for i,candidate in enumerate(candidates[:self.config['max_candidates']]):
+            with workspace.boundary():
+                out,edit,start,affine = self.local_input(entry,probability,features,candidate,i,correction)
+            refined = out['probability'][core].cpu()
+            changed = out['support'][core].cpu()[0,0]
+            # 相同基础值参与重叠区域的权重，整例只归一化一次。
+            delta = (refined-out['base'][core])[:,[LABELS.index(n) for n in self.native]]
+            fusion.add(*self.fusion_region(delta,weight*edit[core][0,0],start,candidate))
+            if retained.admit(str(i),out):
+                branches.extend(export_value(out['branches']))
+                edges.extend(export_value(out['edges']))
+                fields.extend(export_value(out['anatomy_fields']))
+            rois.append(dict(id=str(i),start=start,affine=affine.tolist(),source=candidate.source,
+                candidate_start=list(candidate.start),task=candidate.task,candidate_score=candidate.score,
+                supported_edit_voxels=int(changed.sum())))
+        result = fusion.finish()[0].numpy()
+        evidence = aggregate(entry['case_id'],rois,branches,edges,self.settings,fields)
+        evidence['omitted_roi_evidence'] = retained.omitted
+        if retained.omitted:
+            evidence['pulmonary_inventory']['coverage_verified'] = False
+            for finding in evidence['findings']:
+                if finding['status']=='negative' or finding['rule']=='14-APVC-case':
+                    finding.update(status='insufficient_evidence',reason='incomplete_case_evidence')
+        with workspace.boundary():
+            atlas = attach_receivers(edges,probability,patient_affine(entry,(0,0,0),self.rows[entry['case_id']]),self.settings)
+        evidence['receiver_atlas'] = atlas
+        if correction is not None:
+            ids = correction['branch_ids']+correction['edge_ids']
+            applied = bool(ids)
+            evidence['intervention'] = dict(reference_source=correction['reference_source'],source_ids=ids,applied=applied,
+                conflict=None if applied else 'no_image_supported_candidate')
+        evidence['original_candidates'] = [dict(source=c.source,
+            affine=patient_affine(entry,tuple(int(np.floor(x-(size-1)/2+.5)) for x in c.center),
+                                  self.rows[entry['case_id']]).tolist()) for c in original[:self.config['max_candidates']]]
+        evidence['core_interval'] = [margin,size-margin]
+        row = self.rows[entry['case_id']]
+        evidence['coordinate_source'] = row['patient_geometry']['source'] if row['geometry_policy']=='shared_index_excel' else 'native_header'
+        evidence['parents'] = {key:dict(sha256=state['q3_parent_sha256'],seed=state['config']['seed'],
+            route=state['config'].get('q3',{}).get('route','q_route1')) for key,state in self.parent_models.items()}
+        return result,evidence
+
+    # 2026-11-29｜GPT-6｜代码助手2｜逐模式的核心逆映射接口。
+    def fusion_region(self,delta,weight,start,candidate):
+        margin = self.config['local_size']//8
+        return delta,tuple(s+margin for s in start),weight
+
+    def validate(self,dataset,names):
+        values = {}
+        for name in names:
+            entry = dataset.get(name)
+            if self.stage=='localizer':
+                canonical = self.canonical_entry(entry)
+                with self.workspace(entry,'validation') as workspace,self.case_scope(entry,workspace,self.stage):
+                    target,mask = self.locator_targets(canonical)
+                    if mask.any():
+                        logits = self._locate(self.model,entry)['logits']
+                        value = localizer_loss(logits.float(),target,mask)
+                        values.setdefault(self.rows[name]['patient'],[]).append(float(value))
+                continue
+            from ...prediction.blocks import window_probabilities
+            from ..stunet.streaming import tiles
+            with self.workspace(entry,'validation') as workspace,self.case_scope(entry,workspace,self.stage):
+                if self.stage=='base':
+                    prob = window_probabilities(entry['image'],self.model,self.spec['patch'],11,
+                        dict(overlap=.5,blend='gaussian',window_batch=1),self.device,workspace)
+                else:
+                    prob,_ = self.predict_admitted(entry,workspace)
+                total,count = 0.,0
+                for region in tiles(entry['label'].shape,workspace.block_bytes//200):
+                    with workspace.boundary():
+                        label = entry['label'][region]
+                        allowed = self.allowed_native(label,entry['unknown_classes'])
+                        valid = (label>=0)&~allowed.all(0)
+                        p = prob[(slice(None),*region)]
+                        if self.stage=='base':
+                            p = p[self.legacy]
+                        lp = np.log(np.maximum(np.where(allowed,p,0).sum(0)[valid],self.settings['epsilon']))
+                        total -= lp.sum(dtype=np.float64)
+                        count += len(lp)
+                if count:
+                    values.setdefault(self.rows[name]['patient'],[]).append(total/count)
+        return float(np.mean([np.mean(v) for v in values.values()])) if values else None

@@ -20,6 +20,10 @@ def main(argv=None):
         return medsam3_main(actual[1:])
     parser = argparse.ArgumentParser(description='MedSAM2与Q路线一r2模型入口',allow_abbrev=False)
     commands = parser.add_subparsers(dest='command',required=True)
+    # 2026-11-29｜GPT-6｜代码助手2｜冻结清单内的L1定位评价。
+    localizer_eval = commands.add_parser('eval-localizer')
+    for name in ('references','predictions','output'):
+        localizer_eval.add_argument('--'+name,required=True)
     split = commands.add_parser('split-q1282',help='从冻结1282迁移包生成独立的Q组合')
     split.add_argument('--source',required=True)
     split.add_argument('--output',required=True)
@@ -40,6 +44,7 @@ def main(argv=None):
     predict.add_argument('--output',required=True)
     predict.add_argument('--case',action='append')
     predict.add_argument('--prompts')
+    predict.add_argument('--q3-experiment',help='单病例具名机制实验 JSON 或 YAML')
     predict.add_argument('--prompt-mode',choices=('external','label-box'),default='external')
     predict.add_argument('--label-classes',help='逗号分隔的已知前景类别；默认所有已知且存在的类别')
     predict.add_argument('--box-seed',type=int,default=2024)
@@ -71,7 +76,12 @@ def main(argv=None):
     train.add_argument('--early-stop',action=argparse.BooleanOptionalAction,default=None)
     train.add_argument('--patience',type=int)
     train.add_argument('--min-delta',type=float)
-    args = parser.parse_args(actual)
+    args = parser.parse_args(argv)
+    if args.command=='eval-localizer':
+        from .models.q3.l1.evaluation import run
+        result = run(args.references,args.predictions,args.output)
+        print(json.dumps(dict(cases=result['case_denominator']),ensure_ascii=False))
+        return
     if args.command=='split-q1282':
         from .datasets.q_split import create_q_bundle
         print(json.dumps(create_q_bundle(args.source,args.output,args.seed),ensure_ascii=False,allow_nan=False))
@@ -138,5 +148,7 @@ def execute(args,config,train_model,predict_model):
         result = predict_model(config,args.prepared,checkpoint,args.output,args.case,prompts,
             prompt_mode=args.prompt_mode,label_classes=label_classes,box_seed=args.box_seed,
             box_max_shift=args.box_max_shift,official_weights=args.official_weights,
-            test_set=args.test_set,test_group=args.test_group)
+            test_set=args.test_set,test_group=args.test_group,
+            **({'q3_experiment':yaml.safe_load(Path(args.q3_experiment).read_text(encoding='utf-8'))}
+               if args.q3_experiment else {}))
     return result

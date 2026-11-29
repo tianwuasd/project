@@ -79,7 +79,7 @@ class QAdapter:
             elif initialize and not config['technical']:
                 raise ValueError('Q正式基座训练需要官方预训练权重')
         elif stage=='localizer':
-            self.model = Localizer()
+            self.model = self.localizer_model()
         else:
             from ..workflow import load_state,checked_identity,training_names
             if set(config['parents'])!={'base','localizer'}:
@@ -111,7 +111,7 @@ class QAdapter:
                 'history':state['history'][-1:]} for key,state in parents.items()}
             self.base = StunetAdapter.build(parents['base']['spec']).to(self.device).eval().requires_grad_(False)
             self.base.load_state_dict(parents['base']['model'],strict=True)
-            self.locator = Localizer().to(self.device).eval().requires_grad_(False)
+            self.locator = self.localizer_model().to(self.device).eval().requires_grad_(False)
             self.locator.load_state_dict(parents['localizer']['model'],strict=True)
             self.model = LocalNetwork(method=config['method'])
         self.model.to(self.device)
@@ -127,6 +127,10 @@ class QAdapter:
                     checksum.update(value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes())
             parents_key = checksum.hexdigest()
         self.training_cache = TrainingCache(config,prepared,stage,parents_key)
+
+    # 2026-11-29｜GPT-6｜代码助手2｜定位器构造按适配器类型选择。
+    def localizer_model(self):
+        return Localizer()
 
     def optimizer(self):
         groups = []

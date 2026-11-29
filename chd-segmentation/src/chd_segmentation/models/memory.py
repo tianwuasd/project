@@ -60,13 +60,13 @@ def case_estimates(config,prepared,stage):
             if stage=='base' and stored is not None:
                 retained = stored['locations_bytes'] + math.prod(config['training']['patch'])*16
             localizer = None
-            if stage == 'localizer':
+            if stage=='localizer' and 'q3' not in config:
                 from .q_route1.training_inputs import training_plan
                 localizer = training_plan(target,spacing,config['resources'])
                 if stored is not None:
                     case = 2*64*1024+stored['locations_bytes']*2
                 retained = localizer['retained_bytes']
-            if stage == 'local':
+            if stage=='local' and 'q3' not in config:
                 from .q_route1.local_cache import disk_plan
                 local_voxels = config['training'].get('local_size',config['training']['patch'][0])**3
                 local_work = 8*block+local_voxels*192+256*2**20
@@ -81,9 +81,15 @@ def case_estimates(config,prepared,stage):
                 rank_prediction_bytes=voxels*(11*32+288)+native*classes*8+original_voxels*2))
             if localizer is not None:
                 records[-1].update(localizer=localizer)
-            if stage == 'local':
+            if stage=='local' and 'q3' not in config:
                 records[-1].update(local_workspace_bytes=local_work,
                     local_disk_bytes=disk_plan(target,config['training']['patch'][0])['peak_bytes'])
+            if 'q3' in config and stage in ('local','base','localizer','prediction'):
+                from .q3.resources import budget
+                block = 16*2**20
+                records[-1].update(budget(target,original_shape,config['training']['patch'],config['local_size'],block,stage))
+                if stored is not None:
+                    records[-1]['retained_case_bytes'] = min(stored['array_bytes'],4*block)+stored['locations_bytes']
         else:
             from ..data.input_binding import intensity_policy
             mode = intensity_policy(entry,config.get('input_source',{}))['mode'] if entry is not None else 'source_window'
@@ -127,7 +133,9 @@ def memory_profile(config,prepared,stage,shares,records=None):
         records=case_estimates(config,prepared,stage)
     case=max(row['workspace_bytes'] for row in records)
     retained=max(row['retained_case_bytes'] for row in records)
-    prediction=max(row['rank_prediction_bytes'] for row in records)
+    prediction=max(row['rank_prediction_bytes']+(
+        max(row['local_device_estimate_bytes'],row['base_device_bytes'],row['locator_device_bytes'])
+        if 'local_device_estimate_bytes' in row and config['resources']['device']=='cpu' else 0) for row in records)
     if config['model']=='medsam2':
         # CPU保留骨干及官方最多3目标的多对象计算图；成功峰值仍需独立实测。
         sequence_work = math.prod(config['training']['patch'])*4*256*3*(1+3)
@@ -140,23 +148,30 @@ def memory_profile(config,prepared,stage,shares,records=None):
         patch=math.prod(config['training']['patch'])
         # 无初始化权重的定位器和局部阶段按128MiB状态规划，包含其完整保存及历史余量。
         checkpoint_weight = (Path(config['pretrained']).stat().st_size if config['pretrained'] is not None else 128*2**20) if stage != 'prediction' else 0
-        if stage == 'localizer':
+        if stage=='localizer':
             checkpoint_weight = localizer_weight_bytes()
         fixed=[GIB+4*checkpoint_weight+(patch*512*batch if config['resources']['device']=='cpu' and stage!='prediction' else 0)
                for batch in shares]
         queue_per_sample=patch*16
+        if 'q3' in config and stage in ('local','prediction'):
+            settings = config['q3']
+            tile = settings['voxel_tile']**3*settings['point_chunk']*16
+            # 每进程保留当前累积批次的稠密预测与参考，几何距离以点块和体素块重算。
+            fixed = [v+patch*256*(n if stage=='local' else 1)+tile for v,n in zip(fixed,shares)]
         cache_bytes=config['resources']['cache_bytes']
         validation = max(row['validation_workspace_bytes'] for row in records)
         training = [row for row in records if not row['is_validation']]
         training_prediction = max((row['rank_prediction_bytes'] for row in training), default=0)
-        if stage == 'prediction':
+        if 'q3' in config:
+            rank_case=[prediction for _ in shares]
+        elif stage == 'prediction':
             rank_case=[prediction for _ in shares]
         elif stage == 'local':
             local = max(row['local_workspace_bytes'] for row in records)
             rank_case=[max(local,validation) for _ in shares]
         elif stage=='base':
             rank_case=[validation for _ in shares]
-        elif stage == 'localizer':
+        elif stage=='localizer':
             backwards = max((row['localizer']['backward_bytes']+row['localizer']['workspace_bytes']
                              for row in training),default=0)
             validation_ranks = min(len(shares),sum(row['is_validation'] for row in records))
