@@ -18,13 +18,18 @@ def official_criterion(model):
         o2m_weight=2., use_o2m_matcher_on_o2m_aux=False, normalization='local')
 
 
-def official_loss(config,engine,criterion,sample):
+def official_loss(config,engine,criterion,sample,*,prepared=False,check_finite=True):
     import torch
     from sam3.model.model_misc import SAM3Output
     from sam3.train.loss.loss_fns import CORE_LOSS_KEY
     from .training_data import datapoint
-    point = datapoint(config, engine.transform, sample)
-    batch = engine.official.collate_fn_api([point], dict_key='input', with_seg_masks=True)['input']
+    if prepared:
+        import random
+        random.choice((1008,))
+        batch = sample
+    else:
+        point = datapoint(config, engine.transform, sample)
+        batch = engine.official.collate_fn_api([point], dict_key='input', with_seg_masks=True)['input']
     batch = engine.official.copy_data_to_device(batch, engine.device, non_blocking=False)
     with torch.autocast(engine.device.type, dtype=torch.bfloat16,
             enabled=engine.device.type == 'cuda' and config['precision'] == 'bf16'):
@@ -37,7 +42,7 @@ def official_loss(config,engine,criterion,sample):
                     for aux in out.get('aux_outputs', []):
                         aux['indices'] = engine.model.matcher(aux, target)
         value = criterion(outputs, targets)[CORE_LOSS_KEY]
-    if not torch.isfinite(value).item():
+    if check_finite and not torch.isfinite(value).item():
         raise ValueError('真实医学LoRA官方损失非有限值')
     return value
 
@@ -72,21 +77,22 @@ def train(payload, handle, rank, world, coordinator, gpus):
     import torch.distributed as dist
     from .environment import verify_worker_environment
     from .adapter import MedSAM3Adapter
-    from .training_data import stream
+    from .training_data import CaseCache,PreparedSupply
+    from ...acceleration.legacy import SessionGuard
     from ...acceleration.runtime import attach
     from ...artifacts.store import write_json
     from ...observability.events import event
     from ...acceleration.distributed import all_states,synchronize_gradients,distributed_backend
     from .distributed import rank_indices,require_topology,rng_state,restore_rng,validation_rounds,resumed_rng
     from ...training.checkpoint import verify_optimizer_device
-    from .checkpoints import publish,checkpoint_path,require_lora_state
+    from .checkpoints import publish,checkpoint_path,require_lora_state,atomic_torch,hydrate
     from ...artifacts.store import digest
 
     verify_worker_environment(payload['environment'])
     config, training = payload['config'], payload['config']['training']
     root, device = Path(training['run_dir']), torch.device(config['device'])
     client = attach(handle)
-    torch.set_num_threads(config['resources']['cpu_threads']//world-training['workers'])
+    torch.set_num_threads(max(1,config['resources']['cpu_threads']//world//(training['workers']+1)))
     seed = (training['seed']+rank) % 2**32
     random.seed(seed)
     np.random.seed(seed)
@@ -110,9 +116,10 @@ def train(payload, handle, rank, world, coordinator, gpus):
             cap = min(cap, config['capacity_probe_bytes'])
         if cap <= 0 or config['precision'] == 'bf16' and not torch.cuda.is_bf16_supported():
             raise RuntimeError('显存余量不足或不支持请求的CUDA BF16')
-        torch.cuda.set_per_process_memory_fraction(cap/total)
+        if config.get('capacity_probe_bytes', 0):
+            torch.cuda.set_per_process_memory_fraction(cap/total)
         torch.cuda.reset_peak_memory_stats()
-    state = dict(step=0, best_loss=float('inf'), validation_pending=False)
+    state = dict(step=0, best_loss=float('inf'), validation_pending=False,validation_rng=None)
 
     def combine(values, maximum=False):
         tensor = torch.tensor(values,dtype=torch.float64,device=device)
@@ -120,17 +127,10 @@ def train(payload, handle, rank, world, coordinator, gpus):
             dist.all_reduce(tensor,op=dist.ReduceOp.MAX if maximum else dist.ReduceOp.SUM)
         return tensor.tolist()
 
-    def atomic_torch(path, value):
-        pending = path.with_name(path.name+'.pending')
-        with pending.open('wb') as out:
-            torch.save(value, out)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(pending, path)
-
     def build(checkpoint=None):
         saved = torch.load(checkpoint, map_location='cpu', weights_only=True) if checkpoint is not None else None
         if saved is not None:
+            hydrate(saved, root)
             event(root,'medsam3_checkpoint_loaded',rank=rank,step=saved['step'],path=str(checkpoint))
             require_topology(saved['topology'],payload['topology'],
                 saved.get('complete_update',payload['migration']['kind']=='legacy_contract_verified'))
@@ -166,12 +166,13 @@ def train(payload, handle, rank, world, coordinator, gpus):
             verify_optimizer_device(optimizer)
             scheduler.load_state_dict(saved['scheduler'])
             state.update(step=saved['step'], best_loss=saved['best_loss'],
-                validation_pending=saved.get('validation_pending',saved['step'] > 0))
+                validation_pending=saved.get('validation_pending',saved['step'] > 0),
+                validation_rng=saved.get('validation_rng'))
             rng = resumed_rng(saved['rank_rng'],rank,world,state['step'])
             restore_rng(rng)
             if (type(state['step']) is not int or state['step'] < 0 or
                 state['step'] > 0 and not optimizer.state or scheduler.last_epoch != state['step'] or
-                any(int(value['step']) != state['step'] for value in optimizer.state.values())):
+                any(not 1 <= int(value['step']) <= state['step'] for value in optimizer.state.values())):
                 raise ValueError('优化器、调度器与更新进度不同')
             event(root,'medsam3_lora_restored',rank=rank,step=state['step'],optimizer_states=len(optimizer.state),
                 restored_state=True,same_topology_implementation=not payload['migration'].get('topology_changed',False)
@@ -180,11 +181,13 @@ def train(payload, handle, rank, world, coordinator, gpus):
 
     def save(name):
         states = all_states(rng_state())
+        if state['validation_pending'] and state['validation_rng'] is None:
+            state['validation_rng'] = states
         if rank == 0:
             lora = {k:v.detach().cpu() for k,v in engine.model.state_dict().items() if k.endswith(('.lora_A','.lora_B'))}
-            saved = dict(identity=payload['identity'],contract=payload['contract'],contract_identity=digest(payload['contract']),
+            saved = dict(identity=payload['identity'],contract_ref=payload['contract_ref'],contract_identity=payload['contract_identity'],
                 implementation=payload['implementation'],migration=payload['migration'],complete_update=True,
-                topology=payload['topology'],rank_rng=states,
+                topology=payload['topology'],rank_rng=states,validation_rng=state['validation_rng'],
                 lora=lora,optimizer=optimizer.state_dict(),scheduler=scheduler.state_dict(),
                 step=state['step'],best_loss=state['best_loss'],validation_pending=state['validation_pending'])
             from uuid import uuid4
@@ -192,26 +195,35 @@ def train(payload, handle, rank, world, coordinator, gpus):
             previous = checkpoint_path(root/(name+'.pt')) if pointer.exists() else None
             path = root/('state-'+uuid4().hex+'.pt')
             atomic_torch(path,saved)
-            atomic_torch(root/(name+'_lora_weights.pt'),lora)
+            atomic_torch(root/(name+'_lora_weights.pt'),lora,durable=False)
             publish(path,saved,name)
             if previous is not None:
                 previous.unlink()
             event(root,'medsam3_lora_checkpoint',name=name,step=state['step'],world=world,
                 validation_pending=state['validation_pending'])
-        coordinator.wait(rank,state['step'],'checkpoint_saved')
+        if world > 1:
+            coordinator.wait(rank,state['step'],'checkpoint_saved')
 
-    def boundary():
+    def boundary(finite=None):
         nonlocal engine, criterion, optimizer, scheduler
-        coordinator.wait(rank,state['step'],'memory_boundary')
+        if world > 1:
+            coordinator.wait(rank,state['step'],'memory_boundary')
         snap = client.snapshot()
-        stop,paused,low = combine([int(time() >= payload['deadline'] or snap.cancelled or snap.sample_age_seconds > 30),
-            int(snap.paused),int(device.type == 'cuda' and torch.cuda.mem_get_info()[0] <
-                                  max(2**30,config['resources']['vram_reserve_bytes']))],maximum=True)
+        usable = (torch.cuda.mem_get_info()[0]+max(0,torch.cuda.memory_reserved()-torch.cuda.memory_allocated())
+                  if device.type == 'cuda' else 0)
+        stop,paused,low,invalid = combine([int(payload['deadline'] is not None and time() >= payload['deadline'] or snap.cancelled or snap.sample_age_seconds > 30),
+            int(snap.paused),int(device.type == 'cuda' and usable <
+                                  max(2**30,config['resources']['vram_reserve_bytes'])),
+            int(finite is not None and not torch.isfinite(finite).item())],maximum=True)
+        if invalid:
+            raise ValueError('验证损失出现非有限值')
         if stop:
             raise InterruptedError('医学LoRA达到截止、取消或公共采样过期')
         if low:
             raise MemoryError('显存空闲量低于声明的预留')
         if paused:
+            was_training = engine.model.training
+            paused_rng = rng_state()
             name = 'latest' if payload['operation'] == 'train' else payload['checkpoint']
             if payload['operation'] == 'train':
                 save(name)
@@ -220,29 +232,40 @@ def train(payload, handle, rank, world, coordinator, gpus):
             if device.type == 'cuda':
                 torch.cuda.empty_cache()
             event(root, 'medsam3_lora_waiting', step=state['step'])
-            handle.resources['max_wait'] = min(payload['deadline']-time(),handle.resources['max_wait'])
+            if payload['deadline'] is not None:
+                remaining = payload['deadline']-time()
+                wait = handle.resources['max_wait']
+                handle.resources['max_wait'] = remaining if wait is None else min(remaining,wait)
             client.wait_active()
-            if time() >= payload['deadline']:
+            if payload['deadline'] is not None and time() >= payload['deadline']:
                 raise TimeoutError('医学LoRA等待达到固定截止')
             engine, criterion, optimizer, scheduler = build(checkpoint_path(root/(name+'.pt')))
+            restore_rng(paused_rng)
+            engine.model.train(was_training)
 
     def loss_for(sample):
-        return official_loss(config,engine,criterion,sample)
+        return official_loss(config,engine,criterion,sample,prepared=True,check_finite=False)
 
     def validate():
-        total, count = 0., 0
-        for item in validation_rounds(payload['sources']['val'],world,rank):
-            boundary()
-            if item is not None:
-                with stream([item],config,training['workers'],training['prefetch'],payload['deadline']) as samples:
-                    sample = next(iter(samples))
-                engine.model.eval()
-                with torch.no_grad():
-                    value = loss_for(sample)
-                    total += value.item()
+        total, count = torch.zeros((),device=device,dtype=torch.float64), 0
+        items = validation_rounds(payload['sources']['val'],world,rank)
+        rounds = math.ceil(len(payload['sources']['val'])/world)
+        engine.model.eval()
+        with supply.stream(items,payload['deadline']) as samples, torch.no_grad():
+            for index,sample in enumerate(samples):
+                if index % training['validation_check_every'] == 0:
+                    boundary(total)
+                if sample is not None:
+                    total += loss_for(sample).detach().double()
                     count += 1
-                    del value
-        total,count = combine([total,count])
+                if index+1 == rounds:
+                    boundary(total)
+        totals = torch.stack((total,torch.tensor(count,device=device,dtype=torch.float64)))
+        if world > 1:
+            dist.all_reduce(totals)
+        total,count = totals.tolist()
+        if not math.isfinite(total) or count == 0:
+            raise ValueError('验证损失非有限或没有样本')
         result = dict(loss=total/count, samples=int(count), step=state['step'], metric='official_detection_mask_loss')
         if rank == 0:
             event(root, 'medsam3_lora_validation', **result)
@@ -251,8 +274,11 @@ def train(payload, handle, rank, world, coordinator, gpus):
     def finish_validation():
         if not state['validation_pending']:
             return
+        if state['validation_rng'] is not None:
+            restore_rng(resumed_rng(state['validation_rng'],rank,world,state['step']))
         result = validate()
         state['validation_pending'] = False
+        state['validation_rng'] = None
         if result['loss'] < state['best_loss']:
             state['best_loss'] = result['loss']
             save('best')
@@ -261,6 +287,8 @@ def train(payload, handle, rank, world, coordinator, gpus):
     client.wait_active()
     path = payload.get('checkpoint_file')
     engine, criterion, optimizer, scheduler = build(path)
+    supply = PreparedSupply(config,engine.official,CaseCache(root/'input-cache'/f'rank{rank}',
+        config,SessionGuard(handle),root))
     event(root, 'medsam3_lora_started', operation=payload['operation'], step=state['step'],
         rank=rank,world=world,global_batch=training['batch'],local_samples=payload['topology']['shares'][rank],
         trainable_parameters=sum(p.numel() for p in engine.model.parameters() if p.requires_grad),
@@ -271,37 +299,61 @@ def train(payload, handle, rank, world, coordinator, gpus):
             write_json(root/'validation.json', result)
         if world > 1:
             dist.destroy_process_group()
+        supply.close()
         return
     finish_validation()
     end = min(training['updates'], state['step']+payload['stop_after']) if payload['stop_after'] else training['updates']
     began = perf_counter()
     source = payload['sources']['train']
     shares = payload['topology']['shares']
-    for step in range(state['step'],end):
-        boundary()
-        engine.model.train()
-        mark = perf_counter()
-        optimizer.zero_grad(set_to_none=True)
-        local_loss = 0.
-        items = (source[k % len(source)] for k in rank_indices(step,training['batch'],shares,rank))
-        with stream(items,config,training['workers'],training['prefetch'],payload['deadline']) as samples:
-            for sample in samples:
-                value = loss_for(sample)
-                local_loss += value.item()
-                (value/training['batch']).backward()
-                del value
-        synchronize_gradients(engine.model)
-        norm = torch.nn.utils.clip_grad_norm_((p for p in engine.model.parameters() if p.requires_grad), 1., error_if_nonfinite=True)
-        optimizer.step()
-        scheduler.step()
-        state['step'] += 1
-        loss, = combine([local_loss/training['batch']])
-        if rank == 0:
-            event(root,'medsam3_lora_update',step=state['step'],loss=loss,gradient_norm=float(norm),
-                seconds=perf_counter()-mark,global_batch=training['batch'],world=world)
-        state['validation_pending'] = state['step'] % training['validate_every'] == 0 or state['step'] == end
-        save('latest')
-        finish_validation()
+    items = (source[k % len(source)] for step in range(state['step'],end)
+             for k in rank_indices(step,training['batch'],shares,rank))
+    last_saved, window_start, window_count = time(),perf_counter(),0
+    window_loss = torch.zeros((),device=device,dtype=torch.float64)
+    try:
+        with supply.stream(items,payload['deadline']) as samples:
+            samples = iter(samples)
+            for step in range(state['step'],end):
+                boundary()
+                engine.model.train()
+                optimizer.zero_grad(set_to_none=True)
+                local_loss = torch.zeros((),device=device,dtype=torch.float64)
+                for _ in rank_indices(step,training['batch'],shares,rank):
+                    sample = next(samples)
+                    value = loss_for(sample)
+                    local_loss += value.detach().double()
+                    (value/training['batch']).backward()
+                    del sample,value
+                finite = torch.isfinite(local_loss).to(torch.int32)
+                if world > 1:
+                    dist.all_reduce(finite,op=dist.ReduceOp.MIN)
+                if not finite.item():
+                    raise ValueError('真实医学LoRA官方损失非有限值')
+                synchronize_gradients(engine.model)
+                norm = torch.nn.utils.clip_grad_norm_((p for p in engine.model.parameters() if p.requires_grad),1.,error_if_nonfinite=True)
+                optimizer.step()
+                scheduler.step()
+                state['step'] += 1
+                window_loss += local_loss/training['batch']
+                window_count += 1
+                if state['step'] % training['log_every'] == 0 or state['step'] == end:
+                    if world > 1:
+                        dist.all_reduce(window_loss)
+                    if rank == 0:
+                        event(root,'medsam3_lora_update_window',step=state['step'],updates=window_count,
+                            loss=window_loss.item()/window_count,gradient_norm=float(norm),
+                            seconds=perf_counter()-window_start,global_batch=training['batch'],world=world)
+                    window_loss.zero_()
+                    window_count,window_start = 0,perf_counter()
+                state['validation_pending'] = state['step'] % training['validate_every'] == 0 or state['step'] == end
+                due = state['validation_pending'] or state['step'] % training['save_every'] == 0
+                timed, = combine([int(time()-last_saved >= training['save_seconds'])],maximum=True)
+                if due or timed:
+                    save('latest')
+                    last_saved = time()
+                finish_validation()
+    finally:
+        supply.close()
     result = dict(step=state['step'], best_loss=state['best_loss'], seconds=perf_counter()-began,
         topology=payload['topology'],
         completed=state['step'] == training['updates'], trained_parameters='medical_lora_only',

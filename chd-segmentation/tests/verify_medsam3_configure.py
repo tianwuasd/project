@@ -34,7 +34,10 @@ def main():
     assert not second['created'] and stamps == [path.stat().st_mtime_ns for path in paths]
     config = settings(paths[1])
     assert config['resources']['gpu_count'] == 2 and config['training']['batch'] == 4
-    assert config['data_root'] == read_json(args.manifest)['data_root']
+    assert config['worker_timeout_seconds'] is None and config['training']['max_seconds'] is None
+    assert config['resources']['cpu_threads'] >= 2*(config['training']['workers']+1)
+    assert config['prompt_batch_size'] == 10
+    assert Path(config['data_root']).resolve() == Path(read_json(args.manifest)['data_root']).resolve()
     changed = yaml.safe_load(paths[0].read_text(encoding='utf-8'))
     changed['resources']['cpu_threads'] = 8
     paths[0].write_text(yaml.safe_dump(changed,allow_unicode=True),encoding='utf-8')

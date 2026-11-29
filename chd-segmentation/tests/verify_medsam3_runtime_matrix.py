@@ -112,7 +112,7 @@ def run_matrix(root,project,base,training,val_case,deadline,report,budget,contin
     assert final['step'] == 2 and not final['validation_pending']
     assert tensors_equal(pending['lora'],final['lora']) and tensors_equal(pending['optimizer'],final['optimizer'])
     after = events(split)[len(before):]
-    assert sum(row['event'] == 'medsam3_lora_update' for row in after) == 0
+    assert sum(row['event'] in ('medsam3_lora_update','medsam3_lora_update_window') for row in after) == 0
     assert sum(row['event'] == 'medsam3_lora_validation' for row in after) == 1
     control = torch.load(checkpoint_path(root/'work/control/latest.pt'),map_location='cpu',weights_only=True)
     comparison = {key:tensors_equal(control[key],final[key]) for key in

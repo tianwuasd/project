@@ -41,7 +41,7 @@ def grow_memory(session, spare):
         if required <= session.capacity:
             return
     root, r = Path(session.request.registry_root), session.request.resources
-    with FileLock(str(root / '.resource.lock'), timeout=10), h.condition:
+    with FileLock(str(root / '.resource.lock'), timeout=0), h.condition:
         if h.cancel.is_set() or h.state.get('replanning', False):
             return
         required, waiting = memory_floor(h.state)

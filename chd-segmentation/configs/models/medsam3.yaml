@@ -29,13 +29,17 @@ fixed_ram_bytes: 8589934592
 workspace_bytes: 1073741824
 estimated_vram_bytes: 8589934592
 heartbeat_seconds: 15
-worker_timeout_seconds: 900
+# 2026-11-29，模型未提供，代码助手3：正式运行由任务完成或显式取消结束。
+worker_timeout_seconds: null
+prompt_batch_size: 2
+output_commit_slices: 32
+output_commit_seconds: 30
 resources:
   memory_limit_bytes: 100000000000
   ram_fraction: 0.8
   cpu_fraction: 0.8
   # CPU线程为全部rank的总额；gpu_ids为空时由公共调度选择可用显卡。
-  cpu_threads: 4
+  cpu_threads: 32
   gpu_count: 2
   gpu_ids: null
   batch_layout: null

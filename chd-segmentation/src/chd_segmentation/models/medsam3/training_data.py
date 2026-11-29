@@ -2,6 +2,9 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from collections import OrderedDict
+from threading import RLock
+import shutil
 
 import nibabel as nib
 import numpy as np
@@ -69,7 +72,7 @@ def entries(config, training):
     return result
 
 
-def read_slice(item, config):
+def read_slice(item, config, cache=None):
     row = item['row']
     for key, stamp in row['source_stamp'].items():
         current = Path(row[key]).stat()
@@ -82,10 +85,13 @@ def read_slice(item, config):
         with np.load(item['prepared'], allow_pickle=False) as stored:
             rgb, labels, valid = stored['rgb'].copy(), stored['labels'].copy(), stored['valid'].copy()
     else:
-        image = nib.load(row['image'], keep_file_open=True)
-        label = nib.load(row['label'], keep_file_open=True)
-        rgb = rgb_slice(image, item['slice'], config)
-        labels = np.asarray(label.dataobj[:, :, item['slice']]).T
+        if cache is None:
+            image = nib.load(row['image'], keep_file_open=True)
+            label = nib.load(row['label'], keep_file_open=True)
+            rgb = rgb_slice(image, item['slice'], config)
+            labels = np.asarray(label.dataobj[:, :, item['slice']]).T.copy()
+        else:
+            rgb, labels = cache.slice(item)
         valid = ~np.isin(labels, row['ignore_label_ids'])
     if (rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[-1] != 3 or
             labels.shape != tuple(reversed(item['shape_xy'])) or labels.shape != rgb.shape[:2] or
@@ -115,9 +121,9 @@ def stream(items, config, workers, prefetch, deadline):
             for item in source:
                 pending.append(pool.submit(read_slice, item, config))
                 if len(pending) >= prefetch:
-                    yield pending.popleft().result(timeout=max(.001, deadline-time()))
+                    yield pending.popleft().result(timeout=None if deadline is None else max(.001, deadline-time()))
             while pending:
-                yield pending.popleft().result(timeout=max(.001, deadline-time()))
+                yield pending.popleft().result(timeout=None if deadline is None else max(.001, deadline-time()))
         yield consume()
 
 
@@ -134,7 +140,7 @@ def datapoint(config, transform, sample):
         components, count = label(labels == class_id, structure=np.ones((3, 3), dtype=bool))
         ids = []
         for component in range(1, count+1):
-            if (len(objects)+1)*1008**2+1008**2*12 > config['workspace_bytes']:
+            if (len(objects)+1)*1008**2*3+1008**2*24 > config['workspace_bytes']:
                 raise MemoryError('真实实例掩膜构建超过声明的工作区，未丢弃实例')
             mask = components == component
             ys, xs = np.nonzero(mask)
@@ -149,3 +155,94 @@ def datapoint(config, transform, sample):
     image = Image.fromarray(rgb)
     point = Datapoint(find_queries=queries, images=[SAMImage(data=image, objects=objects, size=(height, width))], raw_images=[image])
     return transform(point)
+
+
+# 2026-11-29，模型未提供，代码助手3：每rank私有映射缓存，返回值不持有被驱逐映射。
+class CaseCache:
+    def __init__(self, root, config, guard, log_root):
+        self.root, self.config, self.guard, self.log_root = Path(root), config, guard, log_root
+        self.values, self.lock = OrderedDict(), RLock()
+        if not self.root.resolve().is_relative_to(Path(log_root).resolve()) or self.root.resolve() == Path(log_root).resolve():
+            raise ValueError('病例缓存必须位于当前运行目录内')
+        if self.root.exists():
+            self.close()
+
+    def slice(self, item):
+        from .storage import mapped_image
+        row, key = item['row'], item['row']['case_id']
+        with self.lock:
+            if key not in self.values:
+                while len(self.values) >= self.config['training']['cache_cases']:
+                    old, images = self.values.popitem(last=False)
+                    for image in images:
+                        opener = getattr(image.dataobj, '_opener', None)
+                        if opener is not None:
+                            opener.close()
+                    directory = (self.root/old).resolve()
+                    if not directory.is_relative_to(self.root.resolve()) or directory.is_symlink():
+                        raise ValueError('病例缓存路径无效')
+                    shutil.rmtree(directory)
+                self.values[key] = tuple(mapped_image(nib.load(row[name], mmap='r'), row[name],
+                    self.root/key, row['source_stamp'], self.guard, self.log_root, name=name)
+                    for name in ('image', 'label'))
+            self.values.move_to_end(key)
+            image, label = self.values[key]
+            return rgb_slice(image, item['slice'], self.config), np.asarray(label.dataobj[:,:,item['slice']]).T.copy()
+
+    def close(self):
+        with self.lock:
+            for images in self.values.values():
+                for image in images:
+                    opener = getattr(image.dataobj, '_opener', None)
+                    if opener is not None:
+                        opener.close()
+            self.values.clear()
+            if self.root.exists():
+                root = self.root.resolve(strict=True)
+                if self.root.is_symlink() or any(p.is_symlink() for p in root.rglob('*')):
+                    raise ValueError('病例缓存不能包含链接')
+                shutil.rmtree(root)
+
+
+class PreparedSupply:
+    def __init__(self, config, official, cache):
+        from .adapter import fixed_input_transform
+        self.config, self.official, self.cache = config, official, cache
+        self.transform = fixed_input_transform(official)
+        workers = config['training']['workers']
+        self.pool = ThreadPoolExecutor(max_workers=workers,thread_name_prefix='medsam3-prepare') if workers else None
+
+    def prepare(self, item):
+        if item is None:
+            return None
+        point = datapoint(self.config, self.transform, read_slice(item, self.config, self.cache))
+        return self.official.collate_fn_api([point], dict_key='input', with_seg_masks=True)['input']
+
+    @contextmanager
+    def stream(self, items, deadline):
+        from time import time
+        if self.pool is None:
+            yield map(self.prepare,items)
+            return
+        pending, source = deque(), iter(items)
+        def consume():
+            for item in source:
+                pending.append(self.pool.submit(self.prepare, item))
+                if len(pending) >= self.config['training']['prefetch']:
+                    yield pending.popleft().result(timeout=None if deadline is None else max(.001, deadline-time()))
+            while pending:
+                yield pending.popleft().result(timeout=None if deadline is None else max(.001, deadline-time()))
+        try:
+            yield consume()
+        finally:
+            for future in pending:
+                future.cancel()
+            for future in pending:
+                if not future.cancelled():
+                    future.result()
+            pending.clear()
+
+    def close(self):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        self.cache.close()

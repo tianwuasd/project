@@ -2,7 +2,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
-from time import perf_counter
+from time import perf_counter,monotonic
 
 import nibabel as nib
 import numpy as np
@@ -70,16 +70,60 @@ def mapped_image(image, source, cache, identity, guard, log_root, name='image'):
     return result
 
 
+class VolumeStore:
+    def __init__(self, root, shape, state):
+        self.root,self.state,self.dirty,self.last = Path(root),state,0,monotonic()
+        if state.get('storage') not in (None,'volume_mmap_v1'):
+            raise ValueError('预测存储格式无效')
+        path = self.root/'volume.mmap.npy'
+        if state.get('storage') == 'volume_mmap_v1':
+            if path.is_symlink():
+                raise ValueError('预测体积不能是链接')
+            self.values = np.load(path,mmap_mode='r+',allow_pickle=False)
+            if self.values.shape != tuple(shape) or self.values.dtype != np.uint8:
+                raise ValueError('预测体积形状或类型不同')
+        else:
+            if path.is_symlink():
+                raise ValueError('预测体积不能是链接')
+            self.values = np.lib.format.open_memmap(path,mode='w+',dtype=np.uint8,shape=shape)
+            self.values[:] = 255
+            for index in state['completed_slices']:
+                legacy = np.load(self.root/f'slice-{index}.npy',allow_pickle=False)
+                if legacy.dtype != np.uint8 or legacy.shape != tuple(shape[:2]) or not (legacy <= 10).all():
+                    raise ValueError('旧预测切片内容无效')
+                self.values[:,:,int(index)] = legacy
+            self.commit()
+        committed = set(map(int,state['completed_slices']))
+        for index in range(shape[2]):
+            if index not in committed:
+                self.values[:,:,index] = 255
+
+    def put(self,index,labels,record):
+        if labels.dtype != np.uint8 or labels.shape != self.values.shape[:2] or not (labels <= 10).all():
+            raise ValueError('待提交预测切片内容无效')
+        self.values[:,:,index] = labels
+        self.state['completed_slices'][str(index)] = record
+        self.dirty += 1
+
+    def commit(self):
+        self.values.flush()
+        with (self.root/'volume.mmap.npy').open('r+b') as stream:
+            os.fsync(stream.fileno())
+        self.state['storage'] = 'volume_mmap_v1'
+        write_json(self.root/'case.json',self.state)
+        self.dirty,self.last = 0,monotonic()
+
+    def close(self):
+        self.values._mmap.close()
+
+
 def export_case(root, original, state):
     destination = root / 'prediction.nii.gz'
     pending = root / 'prediction.pending.nii.gz'
-    mapping = root / 'export.npy'
-    values = np.lib.format.open_memmap(mapping, mode='w+', dtype=np.uint8, shape=original.shape)
+    if state.get('storage') != 'volume_mmap_v1':
+        raise ValueError('导出需要已提交的体积映射')
+    values = np.load(root/'volume.mmap.npy',mmap_mode='r',allow_pickle=False)
     try:
-        values[:] = 255
-        for index in state['completed_slices']:
-            values[:, :, int(index)] = np.load(root / f'slice-{index}.npy', allow_pickle=False)
-        values.flush()
         header = original.header.copy()
         header.set_data_dtype(np.uint8)
         header.set_slope_inter(1., 0.)
@@ -91,7 +135,6 @@ def export_case(root, original, state):
         del result
     finally:
         values._mmap.close()
-        mapping.unlink()
     state['output'] = str(destination)
     state['uncomputed_label'] = 255
     state['protocol'] = PROTOCOL

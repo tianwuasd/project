@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Event, RLock
 from time import monotonic, sleep
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 import psutil
 
 from ..artifacts.store import read_json, write_json
@@ -148,6 +148,7 @@ class ResourceSession:
                     else:
                         write_json(path,rows,durable=False)
                         self.capacity,self.cpu_slots,self.gpus = amount,cpu_slots,gpus
+                        self.rows = rows
                     self.applied_demand = selected
                     self.applied_plan = dict(layout=applied_layout,supply=plan['supply'])
                     self.world,self.shares = world,shares
@@ -198,12 +199,20 @@ class ResourceSession:
             spare, scopes = system_headroom(facts, host_fraction(r), r.get('reserve_ram_bytes', 4*2**30))
             root = Path(self.request.registry_root)
             if not hasattr(self, 'last_registry') or monotonic()-self.last_registry >= 5.:
-                with FileLock(str(root / '.resource.lock'), timeout=10):
-                    self.rows = [row for row in read_json(root/'active.json') if alive(row)]
-                    own = next(row for row in self.rows if row['pid']==self.owner['pid'] and row['birth']==self.owner['birth'])
-                    own.update(rss_bytes=rss, members=[m for m in members if m != self.owner])
-                    write_json(root/'active.json', self.rows, durable=False)
-                self.last_registry = monotonic()
+                # 2026-11-29，模型未提供，代码助手3：登记锁竞争不阻塞本机安全采样。
+                try:
+                    with FileLock(str(root / '.resource.lock'), timeout=0):
+                        self.rows = [row for row in read_json(root/'active.json') if alive(row)]
+                        own = next(row for row in self.rows if row['pid']==self.owner['pid'] and row['birth']==self.owner['birth'])
+                        own.update(rss_bytes=rss, members=[m for m in members if m != self.owner])
+                        write_json(root/'active.json', self.rows, durable=False)
+                    self.last_registry = monotonic()
+                    self.state['registry_delayed'] = False
+                except Timeout:
+                    self.state['registry_delayed'] = True
+                    if monotonic()-getattr(self, 'registry_delay_log', -float('inf')) >= 30:
+                        event(self.request.run_dir, 'resource_registry_delayed', seconds=monotonic()-getattr(self, 'last_registry', began))
+                        self.registry_delay_log = monotonic()
             own = next(row for row in self.rows if row['pid']==self.owner['pid'] and row['birth']==self.owner['birth'])
             own['rss_bytes'] = rss
             project = sum(max(row.get('ram_bytes', 0), row.get('rss_bytes', 0)) for row in self.rows)
@@ -235,7 +244,10 @@ class ResourceSession:
 
             if hasattr(self, 'allocation'):
                 from .elastic_memory import grow_memory
-                grow_memory(self, spare)
+                try:
+                    grow_memory(self, spare)
+                except Timeout:
+                    self.state['registry_delayed'] = True
 
     def _monitor(self):
         try:

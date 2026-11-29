@@ -70,7 +70,7 @@ def launch(config, environment, session, target, arguments, world, deadline):
         while any(worker.is_alive() for worker in workers):
             if any(worker.exitcode not in (None,0) for worker in workers):
                 raise RuntimeError('MedSAM3某rank执行失败，停止本组；见逐rank日志')
-            if time() >= deadline:
+            if deadline is not None and time() >= deadline:
                 raise TimeoutError('MedSAM3达到固定总截止')
             if session.cancel.is_set() or session.state.get('monitor_failed'):
                 raise InterruptedError('公共资源监督器已要求停止')

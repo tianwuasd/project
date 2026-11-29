@@ -26,7 +26,8 @@ def load_config(path):
         intensity_semantics='hu', source_mean=None, source_std=None, prompts=PROMPTS,
         detection_threshold=.5, nms_iou_threshold=.5, coverage='all', slices=None,
         fixed_ram_bytes=8 * 2**30, workspace_bytes=2**30, estimated_vram_bytes=8 * 2**30,
-        resources={}, heartbeat_seconds=15, worker_timeout_seconds=900, capacity_probe_bytes=0)
+        resources={}, heartbeat_seconds=15, worker_timeout_seconds=None, capacity_probe_bytes=0,
+        prompt_batch_size=2, output_commit_slices=32, output_commit_seconds=30)
     if not isinstance(raw, dict) or not required <= raw.keys() or set(raw) - required - defaults.keys():
         raise ValueError('MedSAM3配置缺少必需字段或包含未知字段')
     config = {**defaults, **raw}
@@ -64,9 +65,12 @@ def load_config(path):
     if config['coverage'] == 'all' and config['slices'] is not None:
         raise ValueError('整例模式不能包含切片子集')
     for key in ('fixed_ram_bytes', 'workspace_bytes', 'estimated_vram_bytes',
-                'heartbeat_seconds', 'worker_timeout_seconds'):
+                'heartbeat_seconds', 'prompt_batch_size', 'output_commit_slices', 'output_commit_seconds'):
         if type(config[key]) is not int or config[key] < 1:
             raise ValueError('预算及超时需要正整数：' + key)
+    if config['worker_timeout_seconds'] is not None and (
+            type(config['worker_timeout_seconds']) is not int or config['worker_timeout_seconds'] < 1):
+        raise ValueError('显式预测时限需要正整数或null')
     path_fields = required - {
         'model', 'orientation_evidence', 'spacing_policy', 'geometry_policy', 'intensity_evidence'}
     for key in path_fields:

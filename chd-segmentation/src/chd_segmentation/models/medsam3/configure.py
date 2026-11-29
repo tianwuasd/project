@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 
 import yaml
 
@@ -47,6 +48,13 @@ def generate(root,manifest=None,cohort=None,python=None,official_root=None,weigh
         orientation_evidence='沿用冻结CHD1282清单的RAS研究约定与共享数组索引；未认证扫描坐标')
     training.update(base_config='medsam3.yaml',run_dir=str(course/'runs/medsam3-medical-lora'),
         train_cases=sorted(cases['train']),val_cases=sorted(cases['val']))
+    # 2026-11-29，模型未提供，代码助手3：线程总额按当前主机生成，保留各rank计算线程。
+    world = base['resources']['gpu_count']
+    threads = min(64, max(2*world, (os.cpu_count() or 1)//2))
+    base['resources']['cpu_threads'] = threads
+    base['prompt_batch_size'] = 10
+    training['workers'] = min(8, max(1, threads//world//2))
+    training['prefetch'] = training['workers']
     output = require_output(course/'configs',root,[data_root,official,manifest.parent,Path(__file__).parents[2]])
     values = {'medsam3.yaml':base,'medsam3_finetune.yaml':training}
     encoded = {output/name:yaml.safe_dump(value,allow_unicode=True,sort_keys=False) for name,value in values.items()}

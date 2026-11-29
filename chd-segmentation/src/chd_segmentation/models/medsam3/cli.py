@@ -9,6 +9,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest='command', required=True)
     configure = commands.add_parser('configure',help='在服务器读取已绑定清单，生成私有基础及微调配置')
     configure.add_argument('--root',required=True,help='包含code、course、data和env的服务器根目录')
+    export = commands.add_parser('export-weights',help='从已提交检查点重新导出纯LoRA，不执行训练')
+    export.add_argument('--run-dir',required=True)
+    export.add_argument('--checkpoint',choices=('best','latest'),default='best')
     for field in ('manifest','cohort','python','official-root','weights-dir'):
         configure.add_argument('--'+field,help='覆盖既有服务器目录约定')
     for name in ('check-training', 'train', 'validate'):
@@ -31,6 +34,10 @@ def main(argv=None):
         if name == 'predict':
             command.add_argument('--stop-after-slices', type=int)
     args = parser.parse_args(argv)
+    if args.command == 'export-weights':
+        from .checkpoints import export_weights
+        print(json.dumps(export_weights(args.run_dir,args.checkpoint),ensure_ascii=False,allow_nan=False))
+        return
     if args.command == 'configure':
         from .configure import generate
         result = generate(args.root,args.manifest,args.cohort,args.python,args.official_root,args.weights_dir)

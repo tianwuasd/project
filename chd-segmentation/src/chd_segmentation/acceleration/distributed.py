@@ -13,15 +13,26 @@ def all_states(value):
 def synchronize_gradients(model):
     if not dist.is_initialized():
         return
+    # 2026-11-29，模型未提供，代码助手3：按设备汇总存在标志，按类型汇总梯度。
+    devices = {}
     for parameter in model.parameters():
-        if not parameter.requires_grad:
-            continue
-        present = torch.tensor(int(parameter.grad is not None),device=parameter.device)
-        dist.all_reduce(present,op=dist.ReduceOp.SUM)
-        if present.item():
-            if parameter.grad is None:
-                parameter.grad = torch.zeros_like(parameter)
-            dist.all_reduce(parameter.grad,op=dist.ReduceOp.SUM)
+        if parameter.requires_grad:
+            devices.setdefault(parameter.device, []).append(parameter)
+    for device, parameters in devices.items():
+        present = torch.tensor([p.grad is not None for p in parameters], device=device, dtype=torch.int32)
+        dist.all_reduce(present, op=dist.ReduceOp.SUM)
+        groups = {}
+        for parameter, active in zip(parameters, present.cpu().tolist(), strict=True):
+            if active:
+                groups.setdefault(parameter.dtype, []).append(parameter)
+        for parameters in groups.values():
+            flat = torch.cat([(p.grad if p.grad is not None else torch.zeros_like(p)).reshape(-1)
+                              for p in parameters])
+            dist.all_reduce(flat, op=dist.ReduceOp.SUM)
+            offset = 0
+            for parameter in parameters:
+                parameter.grad = flat[offset:offset+parameter.numel()].view_as(parameter)
+                offset += parameter.numel()
 
 
 def distributed_backend(device,requested=None):

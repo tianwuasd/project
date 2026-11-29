@@ -4,10 +4,11 @@ from pathlib import Path
 from ...artifacts.store import digest,file_digest,read_json
 
 
-RUNTIME_FIELDS = {'base_config','run_dir','prepared','workers','prefetch','max_seconds','ram_limit_bytes','vram_limit_bytes'}
+RUNTIME_FIELDS = {'base_config','run_dir','prepared','workers','prefetch','max_seconds','ram_limit_bytes','vram_limit_bytes',
+    'save_every','save_seconds','log_every','validation_check_every','cache_cases'}
 SCIENCE_FIELDS = ('precision','gray_window','intensity_semantics','source_mean','source_std',
     'prompts','geometry_policy','spacing_policy','orientation_evidence','intensity_evidence')
-IMPLEMENTATION = ('adapter','config','input','training_data','training_worker','finetune','distributed','launcher','resume','checkpoints')
+IMPLEMENTATION = ('adapter','config','input','training_data','training_worker','finetune','distributed','launcher','resume','checkpoints','weights','storage')
 
 
 def implementation():
@@ -73,8 +74,10 @@ def scientific_contract(config,checked):
 
 
 def legacy_contract(config,checked,code):
+    historical = {'base_config','classes','updates','validate_every','learning_rate','warmup_steps','seed','workers','prefetch',
+        'ram_limit_bytes','vram_limit_bytes','batch','train_cases','val_cases'}
     return dict(sources=checked['sources'],dependencies=checked['dependencies'],implementation=code,
-        training={k:v for k,v in config['training'].items() if k not in ('run_dir','prepared','max_seconds')},
+        training={k:v for k,v in config['training'].items() if k in historical},
         science={k:config[k] for k in SCIENCE_FIELDS})
 
 

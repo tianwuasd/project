@@ -61,6 +61,16 @@ def restore_rng(value):
         torch.cuda.set_rng_state(value['cuda'])
 
 
+def claim_case(handle,count):
+    # 2026-11-29，模型未提供，代码助手3：同一病例仅由一个存活rank处理。
+    with handle.condition:
+        index = handle.state.get('medsam3_next_case',0)
+        if index >= count:
+            return None
+        handle.state['medsam3_next_case'] = index+1
+        return index
+
+
 def resumed_rng(states, rank, world, step):
     if not states or not 0 <= rank < world:
         raise ValueError('恢复缺少有效逐rank随机状态')

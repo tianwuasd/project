@@ -13,6 +13,15 @@ def file_identity(path):
     return dict(path=str(path), bytes=stat.st_size, mtime_ns=stat.st_mtime_ns)
 
 
+def lora_source(path):
+    path = Path(path)
+    for name in ('best','latest'):
+        if path.name == name+'_lora_weights.pt' and (path.parent/(name+'.json')).is_file():
+            from .checkpoints import checkpoint_path
+            return checkpoint_path(path.parent/(name+'.pt')),True
+    return path,False
+
+
 def dependencies(config):
     root = Path(config['official_root']).resolve(strict=True)
     commit = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
@@ -22,7 +31,7 @@ def dependencies(config):
         ['git', '-C', str(root), 'status', '--porcelain', '--untracked-files=no'], text=True)
     if status:
         raise ValueError('固定官方源码存在修改')
-    return dict(upstream_commit=commit, files={key: file_identity(config[key]) for key in
+    return dict(upstream_commit=commit, files={key: file_identity(lora_source(config[key])[0] if key=='lora_weights' else config[key]) for key in
         ('base_weights', 'lora_weights', 'official_config', 'bpe_path', 'python')})
 
 

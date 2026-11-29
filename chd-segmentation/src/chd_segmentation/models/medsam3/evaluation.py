@@ -10,7 +10,18 @@ from ...observability.events import event
 from . import PROTOCOL
 from .input import open_image, selected_cases, source_record
 from .runtime import request
-from .storage import mapped_image
+from .storage import mapped_image,VolumeStore
+
+
+def slice_windows(indices):
+    window = []
+    for index in indices:
+        if window and index-window[0] >= 32:
+            yield window
+            window = []
+        window.append(index)
+    if window:
+        yield window
 
 
 def evaluate(config, names, output):
@@ -42,28 +53,32 @@ def evaluate(config, names, output):
                          mtime_ns=label_path.stat().st_mtime_ns), guard, root, name='label')
                 counts = {class_id: [0, 0, 0] for class_id in range(1, 11)
                     if class_id not in row['unknown_classes']}
-                for index in covered:
-                    with guard.admit(16 * 2**20, label='medsam3_evaluation_slice') as ticket:
+                volume = VolumeStore(case_root,original.shape,state)
+                for indices in slice_windows(covered):
+                    first,last = min(indices),max(indices)
+                    amount = int(np.prod(original.shape[:2]))*(last-first+1)*24
+                    with guard.admit(amount, label='medsam3_evaluation_window') as ticket:
                         if ticket is None:
                             raise InterruptedError('评价资源等待已取消')
-                        truth = np.asarray(reference.dataobj[:, :, index], dtype=np.float64)
+                        # 一次读取连续块，再选取明确覆盖的切片。
+                        truth = np.asarray(reference.dataobj[:,:,first:last+1],dtype=np.float64)[:,:,np.asarray(indices)-first]
                         if not np.isfinite(truth).all() or not np.equal(truth, np.rint(truth)).all():
                             raise ValueError('评价标签必须是有限整数')
                         truth = truth.astype(np.int16)
                         truth[np.isin(truth, row['ignore_label_ids'])] = -1
                         if not ((truth >= -1) & (truth <= 10)).all():
                             raise ValueError('标签超出CHD1282十类范围')
-                        prediction = np.load(case_root / f'slice-{index}.npy', allow_pickle=False)
+                        prediction = volume.values[:,:,indices]
                         if prediction.shape != truth.shape or not ((prediction >= 0) & (prediction <= 10)).all():
                             raise ValueError('已覆盖切片预测形状或类别无效')
                         valid = truth >= 0
+                        table = np.bincount((truth[valid].astype(np.int64)*11+prediction[valid]).ravel(),minlength=121).reshape(11,11)
                         for class_id, values in counts.items():
-                            target = (truth == class_id) & valid
-                            found = (prediction == class_id) & valid
-                            values[0] += int(target.sum())
-                            values[1] += int(found.sum())
-                            values[2] += int((target & found).sum())
+                            values[0] += int(table[class_id].sum())
+                            values[1] += int(table[:,class_id].sum())
+                            values[2] += int(table[class_id,class_id])
                         del prediction, truth
+                volume.close()
                 results.append(dict(case_id=name, slices=covered,
                     geometry_policy='shared_index_excel',
                     original_image_affine=original.affine.tolist(),

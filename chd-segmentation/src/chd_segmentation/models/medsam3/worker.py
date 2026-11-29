@@ -1,13 +1,13 @@
 import os
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter,monotonic
 
 from ...artifacts.store import digest, read_json, require_output, write_json
 from ...observability.events import Stage, event
 from ...acceleration.legacy import SessionGuard
 from . import PROTOCOL
 from .input import open_image, rgb_slice, slices_for, source_record
-from .storage import atomic_array, export_case, mapped_image
+from .storage import VolumeStore, export_case, mapped_image
 
 
 def execute(config, rows, output, handle, gpus, dependency_record, stop_after,rank,world,coordinator,port):
@@ -24,7 +24,7 @@ def execute(config, rows, output, handle, gpus, dependency_record, stop_after,ra
         os.environ[key] = str(cache/name)
     coordinator.register(rank)
     coordinator.wait(rank,0,'startup_ready')
-    run(config,rows[rank::world],output,handle,[gpus[rank]] if gpus else [],dependency_record,stop_after,rank,world)
+    run(config,rows,output,handle,[gpus[rank]] if gpus else [],dependency_record,stop_after,rank,world)
 
 
 def run(config, rows, output, handle, gpus, dependency_record, stop_after,rank=0,world=1):
@@ -34,7 +34,7 @@ def run(config, rows, output, handle, gpus, dependency_record, stop_after,rank=0
     import psutil
     from .environment import verify_worker_environment
     from .adapter import MedSAM3Adapter
-    from .distributed import claim_prediction_slice
+    from .distributed import claim_prediction_slice,claim_case
 
     environment = verify_worker_environment(config['environment'])
     event(output, 'medsam3_environment_verified', **environment)
@@ -68,7 +68,11 @@ def run(config, rows, output, handle, gpus, dependency_record, stop_after,rank=0
                 if ticket is None:
                     raise InterruptedError('MedSAM3资源等待已取消')
 
-        for row in rows:
+        while True:
+            claimed = claim_case(handle,len(rows))
+            if claimed is None:
+                break
+            row = rows[claimed]
             original = open_image(row)
             selected = slices_for(config, row['case_id'], original.shape[2])
             source = source_record(row, original, config)
@@ -86,9 +90,11 @@ def run(config, rows, output, handle, gpus, dependency_record, stop_after,rank=0
                 if old['identity'] != identity or old['source'] != source:
                     raise ValueError('MedSAM3来源或科学设置改变，拒绝接续')
                 state['completed_slices'] = old['completed_slices']
+                if 'storage' in old:
+                    state['storage'] = old['storage']
                 if not {int(k) for k in old['completed_slices']} <= set(selected):
                     raise ValueError('接续不能丢弃已完成的覆盖切片')
-            write_json(path, state)
+            volume = VolumeStore(case_root,original.shape,state)
             missing = [k for k in selected if str(k) not in state['completed_slices']]
             image = original
             if missing:
@@ -98,12 +104,11 @@ def run(config, rows, output, handle, gpus, dependency_record, stop_after,rank=0
                 boundary()
                 name = str(index)
                 if name in state['completed_slices']:
-                    if not (case_root / f'slice-{index}.npy').is_file():
-                        raise FileNotFoundError('已提交的切片文件丢失')
                     reused += 1
-                    event(root, 'medsam3_slice_reused', case_id=row['case_id'], slice=index)
                     continue
                 if not claim_prediction_slice(handle,stop_after):
+                    volume.commit()
+                    volume.close()
                     write_json(root/f'summary.rank{rank}.json',dict(protocol=PROTOCOL,
                         state='interrupted_at_slice_boundary',cases=completed,rank=rank,
                         new_slices=new,reused_slices=reused,seconds=perf_counter()-started))
@@ -117,16 +122,16 @@ def run(config, rows, output, handle, gpus, dependency_record, stop_after,rank=0
                 slice_started = perf_counter()
                 rgb = rgb_slice(image, index, config)
                 labels, counts = engine.predict(rgb, boundary)
-                atomic_array(case_root / f'slice-{index}.npy', labels)
-                state['completed_slices'][name] = dict(seconds=perf_counter() - slice_started,
-                    detections=counts, file=f'slice-{index}.npy')
-                write_json(path, state)
+                volume.put(index,labels,dict(seconds=perf_counter()-slice_started,detections=counts))
                 new += 1
-                event(root, 'medsam3_slice_completed', case_id=row['case_id'], slice=index,
-                    **state['completed_slices'][name])
-                progress.update(case_id=row['case_id'], completed_slices=new,
-                    reused_slices=reused, slice=index)
+                if volume.dirty >= config['output_commit_slices'] or monotonic()-volume.last >= config['output_commit_seconds']:
+                    committed = volume.dirty
+                    volume.commit()
+                    event(root,'medsam3_slice_window',case_id=row['case_id'],new_slices=committed,completed_slices=len(state['completed_slices']))
+                    progress.update(case_id=row['case_id'],completed_slices=new,reused_slices=reused,slice=index)
                 del rgb, labels
+            volume.commit()
+            volume.close()
             export_case(case_root, original, state)
             completed.append(row['case_id'])
             del image, original

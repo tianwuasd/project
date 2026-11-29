@@ -61,6 +61,8 @@ def main():
         final = torch.load(checkpoint_path(root/'work/train/latest.pt'),map_location='cpu',weights_only=True)
         assert final['step'] == 2 and not final['validation_pending'] and final['identity'] == original['identity']
         assert tensors_equal(final['lora'],original['lora']) and tensors_equal(final['optimizer'],original['optimizer'])
+        from chd_segmentation.models.medsam3.checkpoints import hydrate
+        hydrate(final,root/'work/train')
         assert final['contract_identity'] == digest(final['contract'])
         write_json(root/'resume-boundaries.json',dict(state='passed',same_case_slices_per_role=2,
             raw_contract_preserved=True,new_contract_rejections=4,pending_validation_completed=True,

@@ -9,13 +9,23 @@ from PIL import Image
 from torchvision.ops import nms
 from torch.nn import functional as F
 
-from .weights import import_official
+from .weights import import_official,lora_source
 
 
 def input_transform(official):
     return official.ComposeAPI(transforms=[
         official.RandomResizeAPI(sizes=1008, max_size=1008, square=True, consistent_transform=False),
         official.ToTensorAPI(), official.NormalizeAPI(mean=[.5]*3, std=[.5]*3)])
+
+
+def fixed_input_transform(official):
+    from sam3.train.transforms.basic_for_api import resize
+    def transform(point):
+        for index in range(len(point.images)):
+            point = resize(point, index, 1008, max_size=1008, square=True)
+        return official.ComposeAPI(transforms=[official.ToTensorAPI(),
+            official.NormalizeAPI(mean=[.5]*3, std=[.5]*3)])(point)
+    return transform
 
 
 def lora_sdpa(self, query, key, value, key_padding_mask=None, need_weights=False,
@@ -90,7 +100,10 @@ class MedSAM3Adapter:
         for module in model.modules():
             if isinstance(module, lora.MultiheadAttentionLoRA):
                 module.forward = MethodType(lora_sdpa, module)
-        weights = torch.load(config['lora_weights'], map_location='cpu', weights_only=True)
+        source,checkpoint = lora_source(config['lora_weights'])
+        weights = torch.load(source, map_location='cpu', weights_only=True)
+        if checkpoint:
+            weights = weights['lora']
         expected = {key for key in model.state_dict() if key.endswith(('.lora_A', '.lora_B'))}
         if not expected or set(weights) != expected:
             raise ValueError('LoRA权重键缺失或包含不匹配结构')
@@ -104,7 +117,7 @@ class MedSAM3Adapter:
         self.datapoint = official.SAM3LoRAInference.create_datapoint
 
     @torch.inference_mode()
-    def predict(self, rgb, boundary):
+    def predict_reference(self, rgb, boundary):
         image = Image.fromarray(rgb)
         height, width = rgb.shape[:2]
         labels = np.zeros((height, width), dtype=np.uint8)
@@ -141,4 +154,54 @@ class MedSAM3Adapter:
                 instances = len(indices)
             counts[str(class_id)] = instances
             del result, batch, point
+        return labels.T.copy(),counts
+
+    @torch.inference_mode()
+    def predict(self, rgb, boundary):
+        from dataclasses import replace
+        if self.model.training or self.model.num_interactive_steps_val:
+            raise ValueError('缓存预测需要无交互的评价模型')
+        height,width = rgb.shape[:2]
+        labels,scores = np.zeros((height,width),dtype=np.uint8),np.zeros((height,width),dtype=np.float32)
+        prompts = sorted(self.config['prompts'].items())
+        point = self.datapoint(self,Image.fromarray(rgb),[text for _,text in prompts])
+        for query in point.find_queries:
+            query.query_processing_order = 0
+        batch = self.official.collate_fn_api([self.transform(point)],dict_key='input')['input']
+        batch = self.official.copy_data_to_device(batch,self.device,non_blocking=False)
+        boundary()
+        with torch.autocast(self.device.type,dtype=torch.bfloat16,enabled=self.config['precision']=='bf16'):
+            if not hasattr(self,'text_features'):
+                self.text_features = self.model.backbone.forward_text(batch.find_text_batch,device=self.device)
+            backbone = dict(img_batch_all_stages=batch.img_batch,
+                **self.model.backbone.forward_image(batch.img_batch),**self.text_features)
+            counts = {}
+            for start in range(0,len(prompts),self.config['prompt_batch_size']):
+                boundary()
+                stop = min(len(prompts),start+self.config['prompt_batch_size'])
+                original = batch.find_inputs[0]
+                # 文本提示没有几何输入；使用官方空提示的对应批次。
+                selected = replace(original,img_ids=original.img_ids[start:stop],text_ids=original.text_ids[start:stop])
+                geometric = self.model._get_dummy_prompt(stop-start)
+                result = self.model.forward_grounding(dict(backbone),selected,None,geometric)
+                for offset,(class_id,_) in enumerate(prompts[start:stop]):
+                    confidence = result['pred_logits'][offset].sigmoid().amax(dim=-1)
+                    if not torch.isfinite(confidence).all():
+                        raise ValueError('MedSAM3检测分数包含非有限值')
+                    keep = confidence > self.config['detection_threshold']
+                    instances = 0
+                    if keep.any():
+                        boxes = result['pred_boxes'][offset,keep]
+                        cx,cy,w,h = boxes.unbind(-1)
+                        boxes = torch.stack([(cx-w/2)*width,(cy-h/2)*height,(cx+w/2)*width,(cy+h/2)*height],dim=-1)
+                        confidence = confidence[keep].float()
+                        indices = nms(boxes.float(),confidence,self.config['nms_iou_threshold'])
+                        masks = result['pred_masks'][offset,keep][indices].sigmoid() > .5
+                        masks = F.interpolate(masks[None].float(),size=(height,width),mode='bilinear',align_corners=False)[0] > .5
+                        for mask,score in zip(masks.cpu().numpy(),confidence[indices].cpu().tolist()):
+                            chosen = mask & (score > scores)
+                            labels[chosen],scores[chosen] = class_id,score
+                        instances = len(indices)
+                    counts[str(class_id)] = instances
+                del result
         return labels.T.copy(),counts
