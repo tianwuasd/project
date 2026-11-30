@@ -34,20 +34,9 @@ def pooled_input(config,guard,entry,stage):
 
 
 def label_support(config,guard,entry,label,unknown,stage,native=None):
+    from .dataset import canonical_support
     if native is not None:
         from .dataset import canonical_labels
         label,unknown = canonical_labels(label,unknown,native)
-    if not ((label>=-1)&(label<11)).all():
-        raise ValueError('标签超出全心类别范围')
     with preparation(config,guard,entry,stage) as runtime:
-        if runtime is None:
-            support = np.stack([label==index for index in range(11)])
-        else:
-            support = np.empty((11,*label.shape),dtype=bool)
-            def consume(index,value):
-                support[index] = value
-            runtime.map(range(11),int(label.size*3),lambda index:label==index,consume)
-    for index in unknown:
-        support[index] |= label==0
-    support[:,label==-1] = True
-    return support
+        return canonical_support(label,unknown,parallel=runtime)

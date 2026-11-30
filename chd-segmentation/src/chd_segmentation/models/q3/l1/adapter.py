@@ -137,8 +137,10 @@ class LandmarkAdapter(DenseAdapter):
             from ..cpu_prepare import label_support
             label = local_labels(entry,candidates[index],self.config['local_size'])
             support = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage,self.native)
+            from ..dataset import unannotated_labels
+            missing = unannotated_labels(self.native,entry['unknown_classes']) if self.prepared['dataset']=='imagechd' else ()
             fields = field_losses(out,support,edit.to(self.device),affine,
-                                  LABELS,self.reference.get(entry['case_id'],{}),self.settings)
+                                  LABELS,self.reference.get(entry['case_id'],{}),self.settings,unannotated=missing)
             return consume(patient,fields)
 
     def fusion_region(self,delta,weight,start,candidate):

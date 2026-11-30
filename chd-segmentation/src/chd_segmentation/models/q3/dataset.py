@@ -25,6 +25,31 @@ def canonical_labels(raw,unknown,native):
     return np.where(raw<0,-1,lookup[raw.clip(0)]),sorted(missing)
 
 
+# 2026-11-30｜GPT-6｜代码助手2｜规范标签的许可集合及显式输出通道。
+def canonical_support(label,unknown,*,order=LABELS,parallel=None):
+    if len(order)!=len(LABELS) or set(order)!=set(LABELS) or not ((label>=-1)&(label<11)).all():
+        raise ValueError('Q3规范标签或许可集合输出类别无效')
+    if any(type(i) not in (int,np.int64,np.int32) or not 0<=i<11 for i in unknown):
+        raise ValueError('Q3未知类别超出规范标签范围')
+    indices = [LABELS.index(name) for name in order]
+    if parallel is None:
+        support = np.stack([label==i for i in indices])
+    else:
+        support = np.empty((11,*label.shape),dtype=bool)
+        parallel.map(range(11),int(label.size*3),lambda i:label==indices[i],
+                     lambda i,value:support.__setitem__(i,value))
+    for i in unknown:
+        support[indices.index(i)] |= label==0
+    support[:,label==-1] = True
+    return support
+
+
+def unannotated_labels(native,unknown):
+    if set(native)-set(LABELS) or any(not 0<=i<len(native) for i in unknown):
+        raise ValueError('病例缺标声明与原生类别不符')
+    return tuple(name for name in LABELS if name not in native or name in {native[i] for i in unknown})
+
+
 def project_probabilities(value,native):
     # 未标注的内部类别归入原生背景，保持总概率及相同投影下的局部差值。
     indices = [LABELS.index(name) for name in native]

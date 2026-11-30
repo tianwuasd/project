@@ -52,8 +52,11 @@ def source_affine_mm(entry,row):
                 np.linalg.norm(physical[:3,:3],axis=0),entry['spacing_xyz'],rtol=.001):
             raise ValueError('患者毫米配准与原图索引或登记间距不符')
     else:
+        units = {'mm':1.,'meter':1000.,'micron':.001}
+        if entry['source_units'] not in units:
+            raise ValueError('独立RAS毫米参考需要明确的源单位及患者坐标登记；当前单位：'+str(entry['source_units']))
         physical = np.asarray(entry['source_affine'], dtype=np.float64).copy()
-        physical[:3] *= {'mm':1.,'meter':1000.,'micron':.001}[entry['source_units']]
+        physical[:3] *= units[entry['source_units']]
     if physical.shape!=(4,4) or not np.isfinite(physical).all() or abs(np.linalg.det(physical[:3,:3])) < 1e-12:
         raise ValueError('原图至患者毫米的仿射无效')
     return physical

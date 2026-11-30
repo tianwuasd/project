@@ -6,9 +6,13 @@ import torch
 from torch.nn import functional as F
 
 from .config import NAMES
+from ...q_route1.events import CLASSES
 
 
-PAIRS = (((1,2),(6,)),((7,),(2,6)),((8,),(3,4,9,10)),((9,10),(3,4)),((1,),(2,)),None)
+PAIR_NAMES = ((('LV','RV'),('AO',)),(('PA',),('RV','AO')),
+              (('PV',),('LA','RA','SVC','IVC')),(('SVC','IVC'),('LA','RA')),(('LV',),('RV',)),None)
+PAIRS = tuple(tuple(tuple(CLASSES.index(name) for name in side) for side in pair)
+              if pair is not None else None for pair in PAIR_NAMES)
 
 
 def encode_point(point):

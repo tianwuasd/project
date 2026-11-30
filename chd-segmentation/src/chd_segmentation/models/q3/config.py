@@ -104,11 +104,12 @@ def checkpoint_contract(config,prepared,stage):
     if 'localizer' in config:
         contract['localizer'] = config['localizer']
     if stage=='local':
-        from .l1.space import coordinate_contract
+        from .l1.space import coordinate_contract,SUPERVISION
         coordinates = coordinate_contract(config,prepared)
         if coordinates:
             contract['coordinates'] = coordinates
             contract['units'] = coordinates['space']
+            contract['supervision'] = SUPERVISION
     return contract
 
 
@@ -130,9 +131,11 @@ def check_parent_source(parent,local):
 
 def require_prediction_contract(state,config,prepared):
     contract = state['q3_contract']
-    from .l1.space import coordinate_contract
+    from .l1.space import coordinate_contract,SUPERVISION
     if contract.get('coordinates',{})!=coordinate_contract(config,prepared):
         raise ValueError('局部检查点的预处理坐标合同不同')
+    if coordinate_contract(config,prepared) and contract.get('supervision')!=SUPERVISION:
+        raise ValueError('ImageCHD局部检查点的缺标辅助监督合同不同')
     if contract.get('localizer')!=config.get('localizer'):
         raise ValueError('局部检查点的定位器科学身份不符')
     if state['stage']!='local' or contract['route']!='Q3-A' or contract['stage']!='local' or (

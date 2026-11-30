@@ -15,6 +15,8 @@ import tomllib
 PREFIX = 'chd-segmentation/'
 DATE = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
 FILES = (
+    'docs/2026-11-30_GPT-6_代码助手2_反重力审查处理.md',
+    'tests/verify_q3_review_components_real.py',
     'docs/2026-11-30_GPT-6_代码助手2_统一预处理坐标适配.md',
     'tests/verify_q3_working_geometry_real.py',
     'docs/2026-11-30_GPT-6_代码助手2_CPU压缩准备实施计划.md',
@@ -24,7 +26,7 @@ FILES = (
     'tests/verify_q3_imagechd_real.py','docs/2026-11-30_GPT-6_代码助手2_ImageCHD-L1实施计划.md',
     'docs/2026-11-30_GPT-6_代码助手2_ImageCHD-L1服务器命令.md',
     'tests/verify_q3_main_merge.py','src/chd_segmentation/models/prediction.py',
-    'src/chd_segmentation/models/workflow.py','src/chd_segmentation/models_cli.py')
+    'src/chd_segmentation/models_cli.py')
 
 
 def git(*args,input=None):
@@ -116,7 +118,12 @@ def verify(base,candidate,source):
     assert not missing,missing
     path = 'src/chd_segmentation/models/q3/space.py'
     a,b = functions(before,path),functions(after,path)
-    assert same(a['source_affine_mm'],b['source_affine_mm'])
+    original,revised = deepcopy(a['source_affine_mm']),deepcopy(b['source_affine_mm'])
+    if len(revised.body[0].orelse)==4 and len(original.body[0].orelse)==2:
+        units = revised.body[0].orelse[0].value
+        revised.body[0].orelse = revised.body[0].orelse[2:]
+        revised.body[0].orelse[-1].value.value = units
+    assert same(original,revised)
     if 'source_index_affine' not in a:
         assert [ast.dump(n,include_attributes=False) for n in a['patient_affine'].body[:-3]]==[
             ast.dump(n,include_attributes=False) for n in b['source_index_affine'].body[:-1]]
@@ -152,7 +159,7 @@ def verify(base,candidate,source):
     path = 'src/chd_segmentation/artifacts/cache.py'
     a,b = functions(before,path),functions(after,path)
     assert all(name in b and same(fn,b[name]) for name,fn in a.items())
-    protected = ('src/chd_segmentation/acceleration/','src/chd_segmentation/models/q_route1/',
+    protected = ('src/chd_segmentation/models/workflow.py','src/chd_segmentation/acceleration/','src/chd_segmentation/models/q_route1/',
         'src/chd_segmentation/artifacts/store.py','src/chd_segmentation/observability/','src/chd_segmentation/cli.py',
         'src/chd_segmentation/models/medsam3/',
         'src/chd_segmentation/models/sam3/','src/chd_segmentation/models/q_route1/preparation.py',

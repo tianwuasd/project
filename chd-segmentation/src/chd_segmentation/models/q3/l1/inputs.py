@@ -4,11 +4,13 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from ...q_route1.adapter import allowed
+from ...q_route1.events import CLASSES
 from ...q_route1.preparation import preparation
 from ...q_route1.training_inputs import planned_sections,boundary
 from ..space import patient_affine
+from ..dataset import canonical_support
 from .targets import build_targets
+from .config import NAMES
 
 
 def grid(shape):
@@ -47,14 +49,15 @@ def pooled(entry,config,guard,stage):
 
 
 def targets(entry,row,config,guard,stage,references):
+    reviewed = references.get(entry['case_id'])
+    # RAS独立阳性点需要患者坐标；无坐标状态不要求患者原点。
+    physical = patient_affine(entry,(0,0,0),row) if reviewed and any(
+        reviewed.get(name,{}).get('state')=='present' for name in NAMES) else None
     amount = entry['label'].size*192+math.prod(grid(entry['label'].shape))*108+2**20
 
     def produce(_):
         raw = np.asarray(entry['label'])
-        reviewed = references.get(entry['case_id'])
-        physical = patient_affine(entry,(0,0,0),row) if reviewed and any(
-            value.get('state')=='present' for value in reviewed.values()) else None
-        return build_targets(allowed(raw,entry['unknown_classes'],'chd1282'),raw>=0,
+        return build_targets(canonical_support(raw,entry['unknown_classes'],order=CLASSES),raw>=0,
             entry['processed_spacing'],config['localizer'],reviewed,physical)
 
     with preparation(config,guard,entry,stage) as runtime:

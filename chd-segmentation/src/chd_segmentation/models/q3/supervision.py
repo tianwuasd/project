@@ -9,7 +9,9 @@ from .space import VESSELS,sample
 from .anatomy import anatomy_losses
 
 
-def field_losses(out, support, editable, affine, labels, reference, settings):
+def field_losses(out, support, editable, affine, labels, reference, settings,*,unannotated=()):
+    if set(unannotated)-set(labels[1:]):
+        raise ValueError('缺标辅助监督类别与局部输出不符')
     allowed = torch.as_tensor(support,device=editable.device)
     valid = editable[0,0]
     if (valid & ~allowed.any(0)).any():
@@ -23,6 +25,8 @@ def field_losses(out, support, editable, affine, labels, reference, settings):
         probability = out['probability'][0].float()
         exact = allowed.sum(0)==1
         for channel,name in enumerate(labels[1:],1):
+            if name in unannotated:
+                continue
             reviewed = valid & (exact | ~allowed[channel])
             if reviewed.any():
                 pred = probability[channel][reviewed]
@@ -45,6 +49,8 @@ def field_losses(out, support, editable, affine, labels, reference, settings):
         else:
             losses[key] = value,count
     for k,name in enumerate(VESSELS):
+        if name in unannotated:
+            continue
         channel = labels.index(name)
         mask = known & support[channel]
         usable = interior & (known | ~support[channel])

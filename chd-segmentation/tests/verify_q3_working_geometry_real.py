@@ -134,6 +134,10 @@ def worker(args):
                 result['cases'].append(dict(case_id=row['case_id'],source_region=regions[row['case_id']],
                     processed_shape=list(map(int,shape)),source_units=entry['source_units'],working_affine=source.tolist(),
                     views=views,ras_reference_isolated=True,seconds=perf_counter()-mark))
+                if args.review:
+                    from verify_q3_review_components_real import verify
+                    result['cases'][-1]['review'] = verify(entry,row,guard)
+                    result['models_loaded'] += 2
                 del entry,base,fusion
     result.update(state='passed',seconds=perf_counter()-started,peak_rss_bytes=psutil.Process().memory_info().peak_wset,
                   cuda_initialized=torch.cuda.is_initialized())
@@ -145,6 +149,7 @@ def main():
     for key in ('root','report','data','manifest','tool-root','pretrained'):
         parser.add_argument('--'+key,type=Path,required=True)
     parser.add_argument('--worker',action='store_true')
+    parser.add_argument('--review',action='store_true')
     parser.add_argument('--deadline-epoch',type=float,required=True)
     args = parser.parse_args()
     if not sys.dont_write_bytecode:

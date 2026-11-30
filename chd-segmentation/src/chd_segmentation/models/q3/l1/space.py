@@ -5,6 +5,7 @@ from ..space import patient_affine,source_index_affine
 
 
 VERSION = 'q3-l1-working-affine-v1'
+SUPERVISION = 'imagechd-annotation-aware-fields-v1'
 
 
 def working_source(entry,row):
