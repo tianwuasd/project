@@ -26,15 +26,17 @@ from ..q_route1.adapter import allowed
 from ..q_route1.targets import localizer_loss
 from ..q_route1.losses import segmentation_loss
 from ...data.dataset import sample_window
+from .dataset import native_labels,canonical_labels,project_probabilities,export_blocks,case_rows
 
 
 class DenseAdapter(QAdapter):
     def __init__(self,config,prepared,stage,initialize=True,parent_states=None):
         self.settings = config['q3']
-        self.native,self.legacy = channel_order(prepared['dataset_json'])
-        if prepared['dataset']!='chd1282' or self.native[0]!='background':
-            raise ValueError('方案A需要冻结CHD1282及背景序号0')
-        self.rows = {row['case_id']:row for row in prepared['manifest']['cases']}
+        self.native = native_labels(prepared)
+        self.legacy = [CLASSES.index(name) for name in self.native]
+        if prepared['dataset']=='imagechd' and config.get('localizer',{}).get('mode')!='landmark_l1':
+            raise ValueError('ImageCHD方案A使用L1定位器')
+        self.rows = case_rows(prepared)
         self.reference = {}
         if stage=='local':
             if parent_states is None:
@@ -71,14 +73,10 @@ class DenseAdapter(QAdapter):
         return dict(**super().extra_state(),q3_draws=self.sample_cursor)
 
     def canonical_entry(self,entry):
-        if list(LABELS)==self.native or entry['label'] is None:
+        if tuple(LABELS)==self.native or entry['label'] is None:
             return entry
-        raw = np.asarray(entry['label'])
-        if not ((raw>=-1)&(raw<11)).all():
-            raise ValueError('来源标签编号无效')
-        lookup = np.array([LABELS.index(name) for name in self.native],dtype=np.int16)
-        return dict(entry,label=np.where(raw<0,-1,lookup[raw.clip(0)]),
-            unknown_classes=[int(lookup[i]) for i in entry['unknown_classes']])
+        raw,unknown = canonical_labels(entry['label'],entry['unknown_classes'],self.native)
+        return dict(entry,label=raw,unknown_classes=unknown)
 
     def loss(self,entry,rng,update):
         return super().loss(self.canonical_entry(entry),rng,update)
@@ -221,9 +219,9 @@ class DenseAdapter(QAdapter):
         return out,editable,start,affine
 
     def allowed_native(self,label,unknown):
-        if not ((label>=-1)&(label<11)).all():
+        if not ((label>=-1)&(label<len(self.native))).all():
             raise ValueError('标签超出全心类别范围')
-        support = np.stack([label==i for i in range(11)])
+        support = np.stack([label==i for i in range(len(self.native))])
         for i in unknown:
             support[i] |= label==0
         support[:,label==-1] = True
@@ -242,8 +240,8 @@ class DenseAdapter(QAdapter):
             axes = [np.clip(np.arange(s,s+size),0,n-1) for s,n in zip(start,entry['label'].shape)]
             label = entry['label'][np.ix_(*axes)]
             from .cpu_prepare import label_support
-            allowed = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage)
-            fields = field_losses(out,allowed[[self.native.index(n) for n in LABELS]],edit.to(self.device),affine,
+            allowed = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage,self.native)
+            fields = field_losses(out,allowed,edit.to(self.device),affine,
                                   LABELS,self.reference.get(name,{}),self.settings)
             return consume(self.rows[name]['patient'],fields)
 
@@ -270,7 +268,8 @@ class DenseAdapter(QAdapter):
         if fixed_candidates is not None:
             candidates = fixed_candidates
         # 融合“相对原概率的差值”与规定的加权公式等价，零差值逐位保留原值。
-        fusion = DeltaFusion(probability,self.legacy,workspace)
+        order = list(range(11)) if self.prepared['dataset']=='imagechd' else self.legacy
+        fusion = DeltaFusion(probability,order,workspace)
         branches,edges,rois,fields = [],[],[],[]
         from .resources import CaseEvidenceBudget
         retained = CaseEvidenceBudget(self.settings)
@@ -284,7 +283,11 @@ class DenseAdapter(QAdapter):
             refined = out['probability'][core].cpu()
             changed = out['support'][core].cpu()[0,0]
             # 相同基础值参与重叠区域的权重，整例只归一化一次。
-            delta = (refined-out['base'][core])[:,[LABELS.index(n) for n in self.native]]
+            delta = refined-out['base'][core]
+            if self.prepared['dataset']!='imagechd':
+                delta = delta[:,[LABELS.index(n) for n in self.native]]
+            else:
+                delta = delta[:,[LABELS.index(n) for n in CLASSES]]
             fusion.add(*self.fusion_region(delta,weight*edit[core][0,0],start,candidate))
             if retained.admit(str(i),out):
                 branches.extend(export_value(out['branches']))
@@ -293,7 +296,10 @@ class DenseAdapter(QAdapter):
             rois.append(dict(id=str(i),start=start,affine=affine.tolist(),source=candidate.source,
                 candidate_start=list(candidate.start),task=candidate.task,candidate_score=candidate.score,
                 supported_edit_voxels=int(changed.sum())))
-        result = fusion.finish()[0].numpy()
+        combined = fusion.finish()
+        if self.prepared['dataset']=='imagechd':
+            combined = export_blocks(combined,self.native,workspace)
+        result = combined[0].numpy()
         evidence = aggregate(entry['case_id'],rois,branches,edges,self.settings,fields)
         evidence['omitted_roi_evidence'] = retained.omitted
         if retained.omitted:
@@ -317,6 +323,10 @@ class DenseAdapter(QAdapter):
         evidence['coordinate_source'] = row['patient_geometry']['source'] if row['geometry_policy']=='shared_index_excel' else 'native_header'
         evidence['parents'] = {key:dict(sha256=state['q3_parent_sha256'],seed=state['config']['seed'],
             route=state['config'].get('q3',{}).get('route','q_route1')) for key,state in self.parent_models.items()}
+        if self.prepared['dataset']=='imagechd':
+            evidence['annotation_scope'] = dict(dataset='imagechd',native_labels=list(self.native),
+                unannotated_structures=sorted(set(LABELS)-set(self.native)),
+                reduction_unit=self.prepared['manifest'].get('split_source',{}).get('unit','case'))
         return result,evidence
 
     # 2026-11-29｜GPT-6｜代码助手2｜逐模式的核心逆映射接口。
@@ -353,7 +363,11 @@ class DenseAdapter(QAdapter):
                         valid = (label>=0)&~allowed.all(0)
                         p = prob[(slice(None),*region)]
                         if self.stage=='base':
-                            p = p[self.legacy]
+                            if self.prepared['dataset']=='imagechd':
+                                p = project_probabilities(torch.from_numpy(p[None])[:,[CLASSES.index(n) for n in LABELS]],
+                                                          self.native)[0].numpy()
+                            else:
+                                p = p[self.legacy]
                         lp = np.log(np.maximum(np.where(allowed,p,0).sum(0)[valid],self.settings['epsilon']))
                         total -= lp.sum(dtype=np.float64)
                         count += len(lp)

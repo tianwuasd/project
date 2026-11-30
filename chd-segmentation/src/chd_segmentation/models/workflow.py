@@ -197,8 +197,11 @@ def validated_q_groups(config,prepared):
         seen_cases.update(names)
         seen_patients.update(patients)
     if 'q3' in config:
-        if not frozen or unit!='patient' or [len(groups[k]) for k in 'ABCD']!=[393,197,128,456] or len(seen_patients)!=1174:
+        if prepared['dataset']=='chd1282' and (not frozen or unit!='patient' or
+                [len(groups[k]) for k in 'ABCD']!=[393,197,128,456] or len(seen_patients)!=1174):
             raise ValueError('方案A正式使用冻结的1174位患者及A/B/C/D四组名单')
+        if prepared['dataset'] not in ('chd1282','imagechd'):
+            raise ValueError('方案A的数据集无效')
         hashes = {}
         for key,names in groups.items():
             for name in names:

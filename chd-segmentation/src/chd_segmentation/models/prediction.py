@@ -203,7 +203,8 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                 require_prediction_contract(state,model_config,prepared)
             bundle = adapter(model_config,trained,state['stage'],initialize=False,parent_states=state.get('parent_models'))
             if 'q3' in config:
-                bundle.rows = {row['case_id']:row for row in prepared['manifest']['cases']}
+                from .q3.dataset import case_rows
+                bundle.rows = case_rows(prepared)
             initialization = dict(kind='trained_checkpoint',identity=state['identity'])
         bundle.model.load_state_dict(state['model'],strict=True)
         if not run_path.exists():
@@ -222,6 +223,8 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
         bundle.model.to(config['device']).eval()
         if config['model']=='q_route1':
             bundle.training_guard = memory
+            if 'q3' in config:
+                bundle.guard = memory
     dataset_prepared = selected_prepared(prepared,[row['case_id'] for row in rows])
     label_mode = prompt_mode == 'label-box'
     dataset = None

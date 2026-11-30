@@ -131,8 +131,8 @@ class LandmarkAdapter(DenseAdapter):
                 out,edit,_,affine = self.local_input(entry,coarse,features,candidates[index],index)
             from ..cpu_prepare import label_support
             label = local_labels(entry,candidates[index],self.config['local_size'])
-            support = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage)
-            fields = field_losses(out,support[[self.native.index(n) for n in LABELS]],edit.to(self.device),affine,
+            support = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage,self.native)
+            fields = field_losses(out,support,edit.to(self.device),affine,
                                   LABELS,self.reference.get(entry['case_id'],{}),self.settings)
             return consume(patient,fields)
 
