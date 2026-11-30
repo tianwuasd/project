@@ -33,7 +33,10 @@ def pooled_input(config,guard,entry,stage):
             use_label=False,guard=guard,parallel=runtime)
 
 
-def label_support(config,guard,entry,label,unknown,stage):
+def label_support(config,guard,entry,label,unknown,stage,native=None):
+    if native is not None:
+        from .dataset import canonical_labels
+        label,unknown = canonical_labels(label,unknown,native)
     if not ((label>=-1)&(label<11)).all():
         raise ValueError('标签超出全心类别范围')
     with preparation(config,guard,entry,stage) as runtime:

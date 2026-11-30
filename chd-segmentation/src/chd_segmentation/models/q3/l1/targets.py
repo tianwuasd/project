@@ -50,7 +50,7 @@ def build_targets(support,valid,spacing,settings,independent=None,affine=None):
                     raise ValueError('独立地标超出当前输入视野，须使用相符范围的参考')
             known = valid
             state = 'independent' if state=='present' else state
-        elif pair is None:
+        elif pair is None or task not in settings['enabled_tasks']:
             centers,state,known = np.empty((0,3)),'unknown',np.zeros_like(valid)
         else:
             known = valid.copy()

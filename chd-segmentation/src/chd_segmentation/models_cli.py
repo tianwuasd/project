@@ -21,6 +21,9 @@ def main(argv=None):
         return medsam3_main(actual[1:])
     parser = argparse.ArgumentParser(description='MedSAM2与Q路线一r2模型入口',allow_abbrev=False)
     commands = parser.add_subparsers(dest='command',required=True)
+    configure_l1 = commands.add_parser('configure-q3-l1')
+    for name in ('r2-config','prepared','base-checkpoint','run-dir','output'):
+        configure_l1.add_argument('--'+name,required=True)
     # 2026-11-29｜GPT-6｜代码助手2｜冻结清单内的L1定位评价。
     localizer_eval = commands.add_parser('eval-localizer')
     for name in ('references','predictions','output'):
@@ -78,6 +81,11 @@ def main(argv=None):
     train.add_argument('--patience',type=int)
     train.add_argument('--min-delta',type=float)
     args = parser.parse_args(argv)
+    if args.command=='configure-q3-l1':
+        from .models.q3.l1.configure import configure
+        print(json_dumps(configure(args.r2_config,args.prepared,args.base_checkpoint,args.run_dir,args.output),
+                         ensure_ascii=False,allow_nan=False))
+        return
     if args.command=='eval-localizer':
         from .models.q3.l1.evaluation import run
         result = run(args.references,args.predictions,args.output)

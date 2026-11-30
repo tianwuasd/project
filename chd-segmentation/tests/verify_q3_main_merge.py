@@ -2,7 +2,7 @@
 import argparse
 import ast
 from copy import deepcopy
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 import io
 import json
 import re
@@ -13,19 +13,12 @@ import tomllib
 
 
 PREFIX = 'chd-segmentation/'
+DATE = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
 FILES = (
-    'pyproject.toml','update.py','configs/models/q3_a.yaml','configs/models/q3_a_l1.yaml',
-    'configs/models/q_localizer_l1.yaml','scripts/check_q3_a.py','tests/check_q3_l1_real.py',
-    'tests/verify_q3_main_merge.py','docs/2026-11-29_GPT-6_代码助手2_Q-3-A_L1实施与验收.md',
-    'src/chd_segmentation/artifacts/cache.py','src/chd_segmentation/cli.py',
-    'src/chd_segmentation/models/contracts.py','src/chd_segmentation/models/execution.py',
-    'src/chd_segmentation/models/memory.py','src/chd_segmentation/models/prediction.py',
-    'src/chd_segmentation/models/q_route1/adapter.py','src/chd_segmentation/models/q_route1/geometry.py',
-    'src/chd_segmentation/models/workflow.py','src/chd_segmentation/models_cli.py',
-    'src/chd_segmentation/prediction/blocks.py','src/chd_segmentation/prediction/commit.py',
-    'src/chd_segmentation/prediction/workspace.py','src/chd_segmentation/prediction/metrics.py',
-    'src/chd_segmentation/prediction/evaluation_blocks.py','src/chd_segmentation/prediction/q3_statistics.py',
-    'src/chd_segmentation/preprocessing/inputs.py')
+    'tests/verify_q3_imagechd_real.py','docs/2026-11-30_GPT-6_代码助手2_ImageCHD-L1实施计划.md',
+    'docs/2026-11-30_GPT-6_代码助手2_ImageCHD-L1服务器命令.md',
+    'tests/verify_q3_main_merge.py','src/chd_segmentation/models/prediction.py',
+    'src/chd_segmentation/models/workflow.py','src/chd_segmentation/models_cli.py')
 
 
 def git(*args,input=None):
@@ -71,7 +64,7 @@ def build(base,source):
     root = tree(roots)
     commit = git('-c','user.name=Codex','-c','user.email=codex@local','commit-tree',root,'-p',base,'-m',
         'Integrate Q-3-A L1 with current shared runtime', '-m',
-        f'2026-11-29 | GPT-6 | code assistant2\nSource: {source}\nBase: {base}\n'
+        f'{DATE} | GPT-6 | code assistant2\nSource: {source}\nBase: {base}\n'
         'Preserve current ordinary Q, SAM3 and MedSAM3 implementations. Local component evidence only.').decode().strip()
     return commit
 
@@ -121,7 +114,7 @@ def verify(base,candidate,source):
     assert set(b)==set(a)|{'localizer_model'}
     for name in a:
         value = deepcopy(b[name])
-        if name=='__init__':
+        if name=='__init__' and 'localizer_model' not in a:
             for n in ast.walk(value):
                 if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='localizer_model':
                     n.func = ast.Name(id='Localizer',ctx=ast.Load())
@@ -132,19 +125,22 @@ def verify(base,candidate,source):
     path = 'src/chd_segmentation/prediction/blocks.py'
     a,b = functions(before,path),functions(after,path)
     assert same(a['window_inputs'],b['window_inputs'])
-    value = deepcopy(b['window_probabilities'])
-    value.body = [n for n in value.body if not (
-        isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('sequential','sections') for t in n.targets)
-        or isinstance(n,ast.If) and isinstance(n.test,ast.Name) and n.test.id=='sequential')]
-    for n in value.body:
-        if isinstance(n,ast.For) and isinstance(n.iter,ast.Call) and isinstance(n.iter.func,ast.Name) and n.iter.func.id=='enumerate':
-            n.iter.args[0] = ast.Call(func=ast.Name(id='tiles',ctx=ast.Load()),args=[ast.Name(id='padded',ctx=ast.Load()),
-                ast.Name(id='voxels',ctx=ast.Load())],keywords=[])
-    assert same(a['window_probabilities'],value),'shared_window_changed'
+    values = [deepcopy(v['window_probabilities']) for v in (a,b)]
+    for value in values:
+        value.body = [n for n in value.body if not (
+            isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('sequential','sections') for t in n.targets)
+            or isinstance(n,ast.If) and isinstance(n.test,ast.Name) and n.test.id=='sequential')]
+        for n in value.body:
+            if isinstance(n,ast.For) and isinstance(n.iter,ast.Call) and isinstance(n.iter.func,ast.Name) and n.iter.func.id=='enumerate':
+                n.iter.args[0] = ast.Call(func=ast.Name(id='tiles',ctx=ast.Load()),args=[ast.Name(id='padded',ctx=ast.Load()),
+                    ast.Name(id='voxels',ctx=ast.Load())],keywords=[])
+    assert same(*values),'shared_window_changed'
     path = 'src/chd_segmentation/artifacts/cache.py'
     a,b = functions(before,path),functions(after,path)
     assert all(name in b and same(fn,b[name]) for name,fn in a.items())
-    protected = ('src/chd_segmentation/acceleration/','src/chd_segmentation/models/medsam3/',
+    protected = ('src/chd_segmentation/acceleration/','src/chd_segmentation/models/q_route1/',
+        'src/chd_segmentation/artifacts/store.py','src/chd_segmentation/observability/','src/chd_segmentation/cli.py',
+        'src/chd_segmentation/models/medsam3/',
         'src/chd_segmentation/models/sam3/','src/chd_segmentation/models/q_route1/preparation.py',
         'src/chd_segmentation/models/q_route1/training_retry.py','src/chd_segmentation/models/q_route1/local_inputs.py',
         'src/chd_segmentation/models/q_route1/local_cache.py','src/chd_segmentation/prediction/frozen_windows.py')
@@ -156,7 +152,7 @@ def verify(base,candidate,source):
     for p in changed:
         value = after[p.removeprefix(PREFIX)]
         assert not re.search(rb'[A-Za-z]:[/\\]projects|CHD_[0-9a-f]{16}',value),('private_path_or_case',p)
-    return dict(date='2026-11-29',model='GPT-6',identity='代码助手2',base=base,source=source,candidate=candidate,
+    return dict(date=DATE,model='GPT-6',identity='代码助手2',base=base,source=source,candidate=candidate,
         checked_at_utc=datetime.now(timezone.utc).isoformat(),python_files=len(parsed),changed_files=sorted(changed),
         other_projects_unchanged=True,ordinary_q_methods_preserved=True,shared_window_preserved=True,
         main_acceleration_preserved=True,models_loaded=0,training_updates=0,
