@@ -21,18 +21,23 @@ def raw_capacity(resources, facts, occupied_bytes=0):
 
 
 def host_fraction(resources):
-    maximum = 1. if resources.get('technical_cpu', False) and resources.get('device') == 'cpu' else .8
+    maximum = 1. if resources.get('technical_cpu', False) and resources.get('device') == 'cpu' and not resources.get('memory_burst',False) else .8
     return min(maximum, resources.get('ram_fraction', .8))
+
+
+def burst_safety(resources, facts):
+    return (max(resources.get('reserve_ram_bytes',4*2**30),int(facts['total_bytes']*.02))
+            if resources.get('memory_burst',False) else 0)
 
 
 def memory_ceiling(resources, facts):
     host_limit = int(facts['total_bytes']*host_fraction(resources))
-    if resources.get('memory_policy') == 'host_fraction':
+    if resources.get('memory_policy') == 'host_fraction' or resources.get('memory_burst',False):
         return host_limit
     return min(host_limit, 100_000_000_000, resources.get('memory_limit_bytes', 100_000_000_000))
 
 
 def project_usage(records, resources):
-    host_fraction = resources.get('memory_policy') == 'host_fraction'
+    host_fraction = resources.get('memory_policy') == 'host_fraction' or resources.get('memory_burst',False)
     return sum(max(row.get('ram_bytes', 0), row.get('rss_bytes', 0)) for row in records
                if host_fraction or row.get('memory_policy') != 'host_fraction')

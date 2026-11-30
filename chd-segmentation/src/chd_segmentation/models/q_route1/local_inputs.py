@@ -106,6 +106,11 @@ class LocalWorkspace(ValidationWorkspace):
         if self.guard is not None:
             if self.guard.client.boundary().action=='wait':
                 self.release(force=True,required_bytes=self.claim_bytes)
+            if not self.claim_bytes:
+                # 2026-11-30，模型未提供，先心代码助手1-2：已获准的滑窗累积区继续计算，新增分配仍独立申请。
+                self.guard.client.wait_active()
+                yield
+                return
             with self.guard.admit(self.claim_bytes, label='q_local_block',release=lambda:self.release(force=True,required_bytes=self.claim_bytes)):
                 yield
         else:
@@ -173,7 +178,8 @@ def frozen_plan(shape, patch, settings, available_bytes, window_batch=1):
     else:
         storage,arrays = 'disk',layers
         compute = max(compute_minimum,min(4*settings['block_bytes'],available_bytes//4))
-        wanted = max(minimum,available_bytes-pipeline-compute)
+        # 连续累积区保留两个窗口深度，供写出与下一组重叠窗口交替使用；其余额度留给计算和同行。
+        wanted = max(minimum,min(2*minimum,available_bytes-pipeline-compute))
         depth = min(padded[0],max(patch[0],wanted//plane_bytes))
         slab = depth*plane_bytes
         persistent,phase = 0,slab+pipeline

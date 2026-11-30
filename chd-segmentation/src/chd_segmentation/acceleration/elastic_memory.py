@@ -7,7 +7,7 @@ from filelock import FileLock
 from ..artifacts.store import read_json, write_json
 from ..observability.events import event
 from .memory import alive
-from .limits import memory_ceiling, project_usage, reserve_margin
+from .limits import memory_ceiling, project_usage, reserve_margin, burst_safety
 from .host import host_capacity
 
 
@@ -50,17 +50,25 @@ def grow_memory(session, spare):
         rows = [row for row in read_json(root / 'active.json') if alive(row)]
         own = next(row for row in rows if row['pid'] == session.owner['pid'] and row['birth'] == session.owner['birth'])
         peers = [row for row in rows if row is not own]
-        limit = memory_ceiling(r, host_capacity())
+        facts = host_capacity()
+        limit = memory_ceiling(r, facts)
         rss = h.state['task_rss']
         peer_used = project_usage(peers, r)
         peer_pending = sum(max(0, row['ram_bytes'] - row.get('rss_bytes', 0)) for row in peers)
-        budget = min(limit - peer_used, rss + spare - peer_pending)
+        nominal = r.get('memory_limit_bytes',100_000_000_000)
+        safety = burst_safety(r,facts)
+        host_budget = rss+spare-peer_pending
+        if r.get('memory_burst',False):
+            host_budget = min(host_budget,max(nominal-peer_used,host_budget-safety))
+        budget = min(limit - peer_used,host_budget)
         plan = reserve_margin(required,budget,r.get('memory_margin_fraction', .5))
         target = plan['memory_bytes']
         fields = dict(required_bytes=required, requested_bytes=plan['requested_memory_bytes'], available_budget_bytes=budget,
                       requested_memory_margin_fraction=plan['requested_memory_margin_fraction'],
                       memory_margin_fraction=plan['memory_margin_fraction'],margin_bytes=plan['margin_bytes'],
-                      previous_bytes=session.capacity, waiting=list(waiting.values()))
+                      previous_bytes=session.capacity, waiting=list(waiting.values()),
+                      nominal_limit_bytes=nominal,memory_burst=bool(r.get('memory_burst',False)),
+                      host_safety_bytes=safety,host_headroom_bytes=spare)
         if not plan['admitted']:
             if monotonic() - getattr(session, 'memory_wait_log', -float('inf')) >= 15:
                 event(session.request.run_dir, 'memory_capacity_waiting', **fields)

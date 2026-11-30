@@ -21,7 +21,7 @@ from .memory import identity, alive, system_headroom
 from .timing import TimingBook
 from .accounting import reconcile
 from .admission import select_admission, minimum_host_bytes
-from .limits import host_fraction, memory_ceiling, project_usage, raw_capacity
+from .limits import host_fraction, memory_ceiling, project_usage, raw_capacity, burst_safety
 
 
 def attach(handle):
@@ -114,6 +114,9 @@ class ResourceSession:
                 cpu_available = max(0, int(facts['cores']*r.get('cpu_fraction', .8))-
                                     sum(row.get('cpu_slots', 0) for row in peers)-preparation_slots)
                 budget = min(limit-project,current+headroom-pending)
+                if r.get('memory_burst',False):
+                    budget = min(budget,max(r.get('memory_limit_bytes',100_000_000_000)-project,
+                                           current+headroom-pending-burst_safety(r,facts)))
                 peak_path = root/'gpu-peaks.json'
                 peaks = read_json(peak_path) if observed is not None and peak_path.is_file() else {}
                 decision = select_admission(self.request,demand,self.planner if initial else None,
@@ -132,6 +135,7 @@ class ResourceSession:
                         'model_cpu_claims':cpu_claims,
                         'uuids': [g['uuid'] for g in gpus], 'memory_limit_bytes': limit,
                         'memory_policy': r.get('memory_policy', 'project_limit'),
+                        'memory_burst': bool(r.get('memory_burst',False)),
                         'layout': applied_layout, 'reader_slots': selected.reader_slots,
                         'workspace_capacity': selected.workspace_bytes if selected.reader_slots else 0,
                         'plan_generation': generation,'world':world,'shares':shares,'precision':r.get('precision')}]
@@ -233,6 +237,9 @@ class ResourceSession:
                     host=facts, project_bytes=project,
                     system_headroom_bytes=spare,pending_bytes=pending,
                     limited_project_bytes=limited_project,project_limit_bytes=limit,
+                    memory_burst=bool(r.get('memory_burst',False)),
+                    nominal_limit_bytes=r.get('memory_limit_bytes',100_000_000_000),
+                    burst_safety_bytes=burst_safety(r,facts),
                     memory_scopes=[dict(scope=row['scope'] if row['scope'] in ('physical','windows_job','windows_process') else 'cgroup',
                         **{key:value for key,value in row.items() if key!='scope'}) for row in scopes[:16]],
                     headroom=max(0, min(self.capacity-rss, spare-pending+max(0,self.capacity-rss))),

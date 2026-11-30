@@ -88,6 +88,9 @@ def admitted(config,prepared,stage,topology=None):
     common['run_dir'] = str(Path(config['run_dir'])/'admission'/stage)
     common['technical'] = prepared['technical']
     common['model_stage'] = stage
+    if config['model']=='q_route1' and not config.get('q3') and stage=='local' and common['resources']['memory_limit_bytes']==100_000_000_000:
+        # 2026-11-30，模型未提供，先心代码助手1-2：普通Q的常规额度允许按主机余量扩展，保留显式更低限额。
+        common['resources']['memory_burst'] = True
     if stage=='prediction':
         common['training']['batch'] = 1
         common['training']['precision'] = 'fp32'

@@ -37,6 +37,9 @@ def available(state, *, protect_pool=False):
 def expandable(state, *, protect_pool=True, protect_waiters=False):
     extra = max(0,min(state['project_limit_bytes']-state['limited_project_bytes'],
                       state['system_headroom_bytes']-state['pending_bytes']))
+    if state.get('memory_burst',False):
+        extra = min(extra,max(0,state['nominal_limit_bytes']-state['limited_project_bytes'],
+                              extra-state['burst_safety_bytes']))
     waiting = (sum(row['bytes'] for row in state.get('waiting',{}).values() if row['kind']=='ordinary')
                if protect_waiters else 0)
     return max(0,available(state,protect_pool=protect_pool)+extra-waiting)
