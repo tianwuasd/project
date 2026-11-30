@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from . import __version__
-from .artifacts.store import read_json
+from .artifacts.store import read_json,json_dumps
 from .config import load_config
 from .observability.events import event, log_directory, stage
 
@@ -175,7 +175,7 @@ def main(argv=None):
             from .preprocessing.prepare import load_prepared
         result = evaluate(args.predictions, load_prepared(args.prepared), args.output, config,
                           q3_reference=args.q3_reference,q3_cases=args.q3_case,surface_reference=args.q3_surface_reference)
-    print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), flush=True)
+    print(json_dumps(result, ensure_ascii=False, indent=2, allow_nan=False), flush=True)
 
 
 if __name__ == "__main__":

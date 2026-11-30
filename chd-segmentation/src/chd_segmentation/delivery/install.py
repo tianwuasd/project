@@ -8,7 +8,7 @@ from uuid import uuid4
 from filelock import FileLock
 import yaml
 
-from ..artifacts.store import digest, file_digest, read_json, write_json
+from ..artifacts.store import digest, file_digest, read_json, write_json,json_dumps
 from ..datasets.q_split import build_q_split, create_q_bundle
 from ..datasets.transfer import bind_inputs, manifest_identity
 from .assets import verify_assets
@@ -196,7 +196,7 @@ def install(root, code, source, assets, check=False, dataset_roots=None):
     if check:
         return preview
     if missing:
-        raise FileNotFoundError(json.dumps(preview, ensure_ascii=False))
+        raise FileNotFoundError(json_dumps(preview, ensure_ascii=False))
     created = []
     course.mkdir(parents=True, exist_ok=True)
     with FileLock(course/'.model-install.lock', timeout=0):

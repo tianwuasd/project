@@ -28,6 +28,7 @@ class BuildLock(FileLock):
 
 
 def disk_plan(shape, patch=32):
+    shape = tuple(map(int,shape))
     padded = tuple(max(int(patch), math.ceil(int(n)/32)*32) for n in shape)
     voxels = math.prod(padded)
     # 2026-11-29，模型未提供，先心代码助手1-2：分别核算累积数组和定位数组，临时块单独申请。

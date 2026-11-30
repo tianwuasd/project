@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 import yaml
+from .artifacts.store import json_dumps
 
 
 def wait_seconds(value):
@@ -80,16 +81,16 @@ def main(argv=None):
     if args.command=='eval-localizer':
         from .models.q3.l1.evaluation import run
         result = run(args.references,args.predictions,args.output)
-        print(json.dumps(dict(cases=result['case_denominator']),ensure_ascii=False))
+        print(json_dumps(dict(cases=result['case_denominator']),ensure_ascii=False))
         return
     if args.command=='split-q1282':
         from .datasets.q_split import create_q_bundle
-        print(json.dumps(create_q_bundle(args.source,args.output,args.seed),ensure_ascii=False,allow_nan=False))
+        print(json_dumps(create_q_bundle(args.source,args.output,args.seed),ensure_ascii=False,allow_nan=False))
         return
     if args.command=='preprocess':
         from .models.offline import preprocess_model
         result = preprocess_model(args.config,args.prepare_config,args.prepared,args.root,args.output)
-        print(json.dumps(dict(identity=result['identity'],data=result['storage']['root'],
+        print(json_dumps(dict(identity=result['identity'],data=result['storage']['root'],
             cases=len(result['storage']['cases']),complete=True),ensure_ascii=False,allow_nan=False))
         return
     from .models.workflow import options,train as train_model,predict as predict_model
@@ -132,7 +133,7 @@ def main(argv=None):
     with Stage(None,'model_command',heartbeat_seconds=config['logging']['heartbeat_seconds'],
                model=config['model'],operation=args.command):
         result = execute(args,config,train_model,predict_model)
-    print(json.dumps(result,ensure_ascii=False,allow_nan=False))
+    print(json_dumps(result,ensure_ascii=False,allow_nan=False))
 
 
 def execute(args,config,train_model,predict_model):

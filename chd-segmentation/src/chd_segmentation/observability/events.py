@@ -10,12 +10,12 @@ import traceback
 
 from filelock import FileLock
 
-from ..artifacts.store import require_output
+from ..artifacts.store import require_output,json_dumps
 
 
 def event(directory, kind, console=True, **fields):
     record = {"time_utc": datetime.now(timezone.utc).isoformat(), "pid": os.getpid(), "event": kind, **fields}
-    line = json.dumps(record,
+    line = json_dumps(record,
                       ensure_ascii=False, allow_nan=False) + "\n"
     if directory is not None:
         path = Path(directory) / "events.jsonl"

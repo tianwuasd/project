@@ -17,6 +17,7 @@ from packaging.version import Version
 from .assets import MED_COMMIT, MED_SHA, MED_URL, clone_official, download_file
 from .install import install, validate_asset_destination
 from .network import subprocess_environment
+from ..artifacts.store import json_dumps
 
 
 def dependency_status(code, target):
@@ -36,7 +37,7 @@ def prepare_dependencies(code, root, target, proxy, allowed):
         raise ValueError('MedSAM2固定TensorDict需要PyTorch>=2.11，保留当前环境：'+state['torch'])
     if state['missing']:
         if not allowed:
-            raise ValueError('缺少MedSAM2依赖；安装命令需明确指定--install-dependencies：'+json.dumps(state, ensure_ascii=False))
+            raise ValueError('缺少MedSAM2依赖；安装命令需明确指定--install-dependencies：'+json_dumps(state, ensure_ascii=False))
         if target.exists() and any(target.iterdir()):
             raise FileExistsError('既有额外依赖不完整或版本不同，保留原目录：'+str(target))
         temp = root/'course/chd-segmentation/installation-work'/uuid4().hex
@@ -102,23 +103,23 @@ def main():
     preview['environment'] = dependencies
     preview['network'] = dict(mode='explicit_proxy' if args.proxy else 'direct', inherited_proxy=False)
     if args.command == 'check':
-        print(json.dumps(preview, ensure_ascii=False, indent=2))
+        print(json_dumps(preview, ensure_ascii=False, indent=2))
         return 0 if not preview['missing'] and not dependencies['missing'] and dependencies['torch_compatible'] else 2
     blocked = [row for row in preview['missing'] if row['preparation'] not in ('official_download', 'official_git', 'linux_environment')]
     if blocked or not dependencies['torch_compatible'] or dependencies['missing'] and not args.install_dependencies:
-        print(json.dumps(preview, ensure_ascii=False, indent=2))
+        print(json_dumps(preview, ensure_ascii=False, indent=2))
         return 2
     course = root/'course/chd-segmentation'
     course.mkdir(parents=True, exist_ok=True)
     with FileLock(course/'.model-assets.lock', timeout=0):
-        print(json.dumps(dict(stage='model_dependencies', action='verify_or_install'), ensure_ascii=False), flush=True)
+        print(json_dumps(dict(stage='model_dependencies', action='verify_or_install'), ensure_ascii=False), flush=True)
         prepare_dependencies(code, root, assets['dependencies'], args.proxy, args.install_dependencies)
-        print(json.dumps(dict(stage='MedSAM2_source', commit=MED_COMMIT), ensure_ascii=False), flush=True)
+        print(json_dumps(dict(stage='MedSAM2_source', commit=MED_COMMIT), ensure_ascii=False), flush=True)
         clone_official(assets['official'], args.proxy)
-        print(json.dumps(dict(stage='MedSAM2_weight', bytes=156040129, sha256=MED_SHA), ensure_ascii=False), flush=True)
+        print(json_dumps(dict(stage='MedSAM2_weight', bytes=156040129, sha256=MED_SHA), ensure_ascii=False), flush=True)
         download_file(MED_URL, assets['medsam2'], 156040129, MED_SHA, args.proxy)
         result = install(root, code, source, assets, dataset_roots=roots)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print(json_dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 

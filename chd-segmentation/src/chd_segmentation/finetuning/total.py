@@ -16,7 +16,7 @@ import psutil
 import yaml
 
 from chd_segmentation.acceleration import ResourceDemand, ResourceSession, RuntimeRequest
-from chd_segmentation.artifacts.store import file_digest, operation_lock, read_json, require_output, write_json
+from chd_segmentation.artifacts.store import file_digest, operation_lock, read_json, require_output, write_json,json_dumps
 from chd_segmentation.datasets.manifest import LABELS
 from chd_segmentation.observability.events import event
 from .total_inputs import RAW_EXPORT, export_case
@@ -666,7 +666,7 @@ def main(argv=None):
     if args.action == "check":
         require_environment()
         initialization(config)
-        print(json.dumps(dict(status(config), source_check="passed"), ensure_ascii=False, indent=2))
+        print(json_dumps(dict(status(config), source_check="passed"), ensure_ascii=False, indent=2))
     elif args.action == "prepare":
         prepare(config, args.config.resolve())
     elif args.action == "train":
@@ -678,7 +678,7 @@ def main(argv=None):
     elif args.action == "_predict":
         predict_child(config, args.role, args.checkpoint)
     else:
-        print(json.dumps(status(config), ensure_ascii=False, indent=2))
+        print(json_dumps(status(config), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

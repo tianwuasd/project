@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from filelock import FileLock
+import numpy as np
 from .cache import discard_file_pages
 
 
@@ -36,12 +37,31 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def json_data(value):
+    # 2026-11-30，模型未提供，先心代码助手1-2：JSON边界统一保留数值类型及整数精度。
+    if isinstance(value,np.integer):
+        return int(value)
+    if isinstance(value,np.floating):
+        return float(value)
+    if isinstance(value,np.bool_):
+        return bool(value)
+    if isinstance(value,dict):
+        return {json_data(key):json_data(item) for key,item in value.items()}
+    if isinstance(value,(list,tuple)):
+        return [json_data(item) for item in value]
+    return value
+
+
+def json_dumps(value, **options):
+    return json.dumps(json_data(value),**options)
+
+
 def write_json(path, value, *, durable=True):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_name(path.name + ".pending")
     with pending.open("w", encoding="utf-8", newline="\n") as stream:
-        json.dump(value, stream, ensure_ascii=False, indent=2, allow_nan=False)
+        json.dump(json_data(value), stream, ensure_ascii=False, indent=2, allow_nan=False)
         stream.flush()
         if durable:
             os.fsync(stream.fileno())
