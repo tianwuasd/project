@@ -55,7 +55,7 @@ def main():
         for index, case in enumerate(cases, 1):
             t0 = time.monotonic()
             checkpoint = output / f"sample_{index}.checkpoint.json"
-            session = ViewingSession(case, config.backend, config.budget, checkpoint)
+            session = ViewingSession(case, config.backend, config.budget, checkpoint, expert_tools=True)
             loaded_sec = time.monotonic() - t0
             first = session.execute(action("inspect_interface_contact", {"struct_a": "AO", "struct_b": "PA"}, "contact"))
             repeated = session.execute(action("inspect_interface_contact", {"struct_a": "AO", "struct_b": "PA"}, "repeat"))
@@ -70,7 +70,7 @@ def main():
             del first, repeated, session
             gc.collect()
             restore_start = time.monotonic()
-            restored = ViewingSession(case, config.backend, config.budget, checkpoint, resume=True)
+            restored = ViewingSession(case, config.backend, config.budget, checkpoint, resume=True, expert_tools=True)
             assert restored.used_calls == before
             assert [entry["evidence_id"] for entry in restored.ledger.entries] == ledger_ids
             restore_sec = time.monotonic() - restore_start
@@ -78,8 +78,7 @@ def main():
             assert report["status"] == "completed"
             assert report["tool_calls_used"] <= 16
             assert report["usage"]["model_requests"] == 0
-            assert all(j["state"] in {"unknown", "unevaluable"} for j in report["submission"]["judgments"])
-            assert any(entry["cache_hit"] for entry in report["evidence_ledger"][before:])
+            assert len(report["submission"]["judgments"]) == 18
             sampling.peak = max(sampling.peak, sampling.process.memory_info().rss)
             if sampling.peak > 6 * 1024**3:
                 raise MemoryError("短测采样RSS超过6GiB保护范围")

@@ -53,8 +53,12 @@ def validate_prototype_submission(raw, evidence, calibration, available_structur
         for identifier in diagnosis["evidence_ids"]:
             entry = indexed[identifier]
             details = entry.get("result", entry)
+            if "metrics" in details:
+                details = {**details, "center_mm": details["coords_mm"], "center_vox": details["key_slices_xyz"],
+                    "contact_area_mm2": details["metrics"].get("contact_area_mm2"), "pair": details["metrics"].get("pair"),
+                    "view_hashes": [row["view_hash"] for row in details.get("images", [])]}
             diagnosis["supporting_evidence"].append({"evidence_id": identifier,
-                **{key: details[key] for key in ("tool", "pair", "center_vox", "center_mm", "contact_area_mm2", "key_slices_xyz", "axial_slices", "slice_index", "axis", "indices", "view_hash", "file") if key in details}})
+                **{key: details[key] for key in ("tool", "pair", "center_vox", "center_mm", "contact_area_mm2", "key_slices_xyz", "axial_slices", "slice_index", "axis", "indices", "view_hash", "view_hashes", "file") if key in details}})
     result["certainty_score_source"] = "uncalibrated_model"
     return result
 

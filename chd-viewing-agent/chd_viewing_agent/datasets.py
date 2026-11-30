@@ -30,12 +30,15 @@ def load_cases(manifest_path: Path, groups_path: Path) -> list[CaseInput]:
             "image": (manifest_path.parent / case.image).resolve(strict=True),
             "mask": (manifest_path.parent / case.mask).resolve(strict=True),
             "metadata": metadata,
+            "coronary_mask": None if case.coronary_mask is None else (manifest_path.parent / case.coronary_mask).resolve(strict=True),
         }))
     return result
 
 
 def case_fingerprint(case: CaseInput) -> str:
     paths = [case.image, case.mask]
+    if case.coronary_mask is not None:
+        paths.append(case.coronary_mask)
     if case.metadata.spacing_excel is not None:
         paths.append(case.metadata.spacing_excel)
     files = [(str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in paths]

@@ -11,6 +11,7 @@ from scipy import ndimage
 from .geometry import nib_inverse
 from .volume import CaseVolume
 from .metadata import direction_labels
+from .rules.registry import load_thresholds
 
 COLORS = ((0, 0, 0), (235, 64, 52), (52, 152, 235), (245, 166, 35), (46, 204, 113),
           (255, 80, 180), (0, 210, 211), (180, 180, 90), (155, 89, 182), (142, 68, 173), (255, 230, 0))
@@ -156,7 +157,7 @@ def render_local_zoom_strip(vol: CaseVolume, center_vox: list[float], struct_a: 
                 "hu_means": means if vol.intensity["hu_verified"] else {name: None for name in means},
                 "original_intensity_means": means,
                 "relative_contrast_diff": None if difference is None else difference / vol.intensity["reference_std"],
-                "continuity_hint": "high_blood_pool_continuity" if difference is not None and difference / vol.intensity["reference_std"] < .8 else "moderate_or_boundary_contrast",
+                "continuity_hint": "high_blood_pool_continuity" if difference is not None and difference / vol.intensity["reference_std"] < load_thresholds()["continuity_relative_diff"] else "moderate_or_boundary_contrast",
                 "layout": "top_raw_bottom_contour", "z_offsets": [-4, -2, 0, 2, 4],
                 "window_width": window_width, "window_level": window_level,
                 "roi_bbox_vox": [[s.start, s.stop] for s in box],

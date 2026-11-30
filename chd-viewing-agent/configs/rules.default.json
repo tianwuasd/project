@@ -1,0 +1,16 @@
+{
+  "record": {"date": "2026-11-30", "model": "GPT-6", "identity": "先心agent项目助手1", "topic": "用户指定的几何研究规则"},
+  "thresholds_version": "2026-11-30.1",
+  "certainty_score_source": "uncalibrated_rule",
+  "contact_mm2": {"VSD": 20.0, "ASD": 20.0, "PDA": 15.0, "APVC_ABNORMAL": 12.0},
+  "pda_relative_z": 0.62, "continuity_relative_diff": 0.8,
+  "sa_surface_fraction": 0.35, "sv_volume_ratio": 0.15,
+  "dorv_rv_fraction": 0.5, "tof_override_min": 0.2, "tof_override_max": 0.5,
+  "tof_pa_ao_volume_ratio": null, "tof_pa_ao_diameter_ratio": null,
+  "pua_gap_mm": 3.0, "ps_diameter_ratio": 0.55,
+  "arch_diameter_ratio": 0.6, "min_component_voxels": 20,
+  "svc_upper_fraction": 0.6,
+  "scores": {"high": 0.85, "medium": 0.7, "low": 0.45},
+  "certainty_levels": {"high": 0.8, "medium": 0.55},
+  "legacy_scores": {"septal_base": 0.72, "continuity_bonus": 0.15, "boundary_bonus": 0.05, "area_bonus_max": 0.08, "area_scale": 500.0, "max": 0.95, "single_atrium": 0.78, "pda": 0.72, "apvc_base": 0.78, "apvc_bonus_max": 0.15, "apvc_area_scale": 300.0, "normal": 0.85, "normal_with_unevaluable": 0.68}
+}

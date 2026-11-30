@@ -24,7 +24,7 @@ def declared_judgments(report):
         return report["submission"]["judgments"]
     positive = {row["code"]: row for row in final["diagnoses"] if row["code"] != "NO_ABNORMALITY"}
     unavailable = {row if isinstance(row, str) else row["code"] for row in final.get("unevaluable_diseases", [])}
-    implemented = set(final.get("implemented_rule_codes", SPECS))
+    implemented = set(final.get("evaluated_rule_codes", final.get("implemented_rule_codes", SPECS)))
     return [{"code": code, "state": "unevaluable" if code in unavailable else "unknown" if code not in implemented else "supported" if code in positive else "refuted",
         "probability": positive.get(code, {}).get("certainty_score") if code in implemented else None,
         "certainty_level": positive.get(code, {}).get("certainty_level", "unspecified") if code in implemented else "unspecified"} for code in SPECS]

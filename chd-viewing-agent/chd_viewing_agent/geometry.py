@@ -135,3 +135,31 @@ def orthogonal_section(vol: CaseVolume, structure: str, center_vox: list[float],
 def nib_inverse(vol, world):
     inverse = np.linalg.inv(vol.matrix)
     return np.einsum("ij,j...->i...", inverse[:3, :3], world) + inverse[:3, 3, None, None]
+
+
+def measure_chamber_balance(vol: CaseVolume):
+    from .rules.primitives import chamber_balance
+    return chamber_balance(vol)
+
+
+def measure_outflow_topology(vol: CaseVolume, pa_path_vox: list[list[float]] | None = None, root_bbox_vox: list[list[int]] | None = None, landmark_source: str = "", ao_path_vox: list[list[float]] | None = None, pa_reference_range: list[int] | None = None):
+    from .rules.primitives import outflow_topology
+    return outflow_topology(vol, pa_path_vox, root_bbox_vox, landmark_source, ao_path_vox, pa_reference_range)
+
+
+def analyze_aortic_arch(vol: CaseVolume, path_vox: list[list[float]] | None = None, arch_range: list[int] | None = None,
+        isthmus_range: list[int] | None = None, reference_range: list[int] | None = None, arch_apex_vox: list[float] | None = None,
+        midline_ras_x: float | None = None, interruption_endpoints: list[list[float]] | None = None, landmark_source: str = "", min_voxels: int | None = None):
+    from .rules.primitives import aortic_arch
+    return aortic_arch(vol, path_vox, arch_range, isthmus_range, reference_range, arch_apex_vox, midline_ras_x, interruption_endpoints, landmark_source, min_voxels)
+
+
+def count_superior_venous_trunks(vol: CaseVolume, upper_fraction: float | None = None, min_voxels: int | None = None):
+    from .rules.primitives import superior_trunks
+    return superior_trunks(vol, upper_fraction, min_voxels)
+
+
+def coronary_root_check(vol: CaseVolume, origin_vox: dict[str, list[float]] | None = None, sinus_identity: dict[str, str] | None = None,
+        proximal_course: dict[str, str] | None = None, observation_source: str = "", evidence_ids: list[str] | None = None):
+    from .rules.primitives import coronary_root
+    return coronary_root(vol, origin_vox, sinus_identity, proximal_course, observation_source, evidence_ids)

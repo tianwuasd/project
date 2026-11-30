@@ -13,7 +13,7 @@ from .contracts import Budget, CaseInput, DATASET_LABELS
 from .datasets import case_fingerprint
 from .metadata import assess_orientation, calibrate_intensity, orientation_hints, resolve_spacing
 
-TOOL_VERSION = "chd-view-tools-0.3.0"
+TOOL_VERSION = "chd-view-tools-0.4.0"
 
 
 class Resources:
@@ -110,6 +110,7 @@ class CaseVolume:
                 "spacing_mm": None if self.spacing is None else self.spacing.tolist(),
                 "affine": None if self.matrix is None else self.matrix.tolist(),
                 "voxel_origin_in_source": self.origin.tolist(), "source_shape": list(self.source_shape),
+                "local_shape": list(self.ct.shape),
                 "coverage": "partial_roi" if self.case.roi_vox else "whole_input_volume",
                 "hu_verified": self.intensity["hu_verified"], "mask_source": self.case.mask_source,
                 "data_calibration_summary": {**self.calibration, **self.intensity}}

@@ -23,28 +23,33 @@ class CaseHost:
         self.deadline = time.monotonic() + timeout
         self.inventory = None
         self.calls = 0
+        self.latest_progress = None
 
     def read_errors(self):
         for line in self.process.stderr:
             self.stderr = (self.stderr + line)[-8192:]
 
     def read(self, job):
-        pending = self.reader.submit(self.process.stdout.readline, 16 * 1024**2 + 1)
-        while not pending.done() and not job.cancelled.wait(0.05) and time.monotonic() < self.deadline:
-            pass
-        if not pending.done():
-            self.close()
-            if job.cancelled.is_set():
-                raise InterruptedError("已取消病例工具并释放缓存")
-            raise TimeoutError("病例工具时间预算耗尽，已释放缓存")
-        line = pending.result()
-        if not line:
-            self.close()
-            raise RuntimeError("病例工具进程已结束：" + self.stderr)
-        if len(line) > 16 * 1024**2:
-            self.close()
-            raise ValueError("病例工具输出超过16MiB")
-        return json.loads(line)
+        while True:
+            pending = self.reader.submit(self.process.stdout.readline, 16 * 1024**2 + 1)
+            while not pending.done() and not job.cancelled.wait(0.05) and time.monotonic() < self.deadline:
+                pass
+            if not pending.done():
+                self.close()
+                if job.cancelled.is_set():
+                    raise InterruptedError("已取消病例工具并释放缓存")
+                raise TimeoutError("病例工具时间预算耗尽，已释放缓存")
+            line = pending.result()
+            if not line:
+                self.close()
+                raise RuntimeError("病例工具进程已结束：" + self.stderr)
+            if len(line) > 16 * 1024**2:
+                self.close()
+                raise ValueError("病例工具输出超过16MiB")
+            value = json.loads(line)
+            if value.get("protocol") != "chd-progress-v1":
+                return value
+            self.latest_progress = value["event"]
 
     def execute(self, tool, arguments, job):
         if self.inventory is None:
@@ -52,6 +57,8 @@ class CaseHost:
             if self.inventory.get("protocol") != "chd-host-json-v1":
                 self.close()
                 raise ValueError("病例宿主协议不匹配")
+            self.latest_progress = {"phase": "全心概览", "rounds": 1, "tool_calls": 1, "model_calls": 0,
+                "observation": self.inventory.get("observation")}
         if self.process.poll() is not None:
             raise RuntimeError("病例缓存进程已结束，请释放缓存后重新打开")
         self.calls += 1

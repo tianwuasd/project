@@ -24,3 +24,6 @@ chd-view-gui = "chd_viewing_agent.gui:main"
 
 [tool.setuptools.packages.find]
 include = ["chd_viewing_agent*"]
+
+[tool.setuptools.data-files]
+"share/chd-viewing-agent/configs" = ["configs/rules.default.json", "configs/reading.schema.json", "configs/reading.action.schema.json"]

@@ -15,7 +15,7 @@ from .runtime import ViewingSession
 from .toolbox import images_in, tool_schemas, without_images
 
 
-def build_server(config_path, dataset, case_key, checkpoint=None, resume=False):
+def build_server(config_path, dataset, case_key, checkpoint=None, resume=False, expert_tools=False):
     config = read_config(config_path)
     case = select_case(config, dataset, case_key)
     session = None
@@ -23,9 +23,9 @@ def build_server(config_path, dataset, case_key, checkpoint=None, resume=False):
 
     @server.list_tools()
     async def list_tools():
-        schemas = tool_schemas()
+        schemas = tool_schemas(expert_tools)
         if session is not None and session.status == "finalizing":
-            schemas = [item for item in schemas if item["function"]["name"] == "submit_diagnosis"]
+            schemas = [item for item in schemas if item["function"]["name"] == "finish_diagnosis"]
         return [Tool(name=item["function"]["name"], description=item["function"]["description"],
                      inputSchema=item["function"]["parameters"]) for item in schemas]
 
@@ -33,11 +33,11 @@ def build_server(config_path, dataset, case_key, checkpoint=None, resume=False):
     async def call_tool(name: str, arguments: dict):
         nonlocal session
         if session is None:
-            if name != "get_volume_overview":
-                raise ValueError("首次调用必须为get_volume_overview")
+            if name != "look_whole_heart":
+                raise ValueError("首次调用必须为look_whole_heart")
             if arguments:
                 raise ValueError("全心清点不接收参数")
-            session = ViewingSession(case, config.backend, config.budget, checkpoint, resume, control_mode="host")
+            session = ViewingSession(case, config.backend, config.budget, checkpoint, resume, control_mode="host", expert_tools=expert_tools)
             result = session.overview_response()
         else:
             result = session.execute(AgentAction(tool_name=name, arguments=arguments, call_id=f"mcp_{session.used_calls}"))
@@ -62,8 +62,9 @@ def main():
     parser.add_argument("--case-id", required=True)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--expert-tools", action="store_true")
     args = parser.parse_args()
-    asyncio.run(serve(build_server(args.config, args.dataset, args.case_id, args.checkpoint, args.resume)))
+    asyncio.run(serve(build_server(args.config, args.dataset, args.case_id, args.checkpoint, args.resume, args.expert_tools)))
 
 
 if __name__ == "__main__":

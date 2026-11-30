@@ -39,6 +39,7 @@ def run_with_cleanup(job, command, cwd, timeout, temporary, owned, report):
         if any(path.is_symlink() or path.resolve().parent != temporary or not path.is_file() for path in existing):
             raise ValueError("本批清理目标归属发生变化")
         deleted_bytes = sum(path.stat().st_size for path in existing)
+        job.preview_records = {path.name: __import__("base64").b64encode(path.read_bytes()).decode("ascii") for path in existing if path.suffix.lower() == ".png"}
         for path in existing:
             path.unlink()
         if temporary.exists() and not any(temporary.iterdir()):
@@ -71,8 +72,14 @@ class ReadingPanel(ttk.Frame):
         self.question.pack(fill="x")
         self.phase = tk.StringVar(value="尚未开始")
         ttk.Label(self, textvariable=self.phase).pack(anchor="w", pady=8)
-        self.results = scrolledtext.ScrolledText(self, wrap="word", font=("Microsoft YaHei UI", 10), state="disabled")
-        self.results.pack(fill="both", expand=True)
+        from .ui.tabs.reading_tab import ReadingDashboard
+        panes = ttk.Panedwindow(self, orient="horizontal"); panes.pack(fill="both", expand=True)
+        self.dashboard = ReadingDashboard(panes); panes.add(self.dashboard, weight=1)
+        right = ttk.Notebook(panes); panes.add(right, weight=1)
+        self.summary = scrolledtext.ScrolledText(right, wrap="word", state="disabled")
+        right.add(self.summary, text="结构化诊断摘要")
+        self.results = scrolledtext.ScrolledText(right, wrap="word", font=("Microsoft YaHei UI", 10), state="disabled")
+        right.add(self.results, text="完整报告")
         if config_path:
             self.load()
 
@@ -94,6 +101,7 @@ class ReadingPanel(ttk.Frame):
                 case["metadata"]["spacing_excel"] = str((source.parent / case["metadata"]["spacing_excel"]).resolve(strict=True))
         self.question.delete("1.0", "end")
         self.question.insert("1.0", self.data["question"])
+        self.dashboard.reset(len(self.data["cases"]))
         self.phase.set(f"已选择{len(self.data['cases'])}例；每例模型上限{self.data.get('budget', {}).get('max_model_calls', 16)}次（含最终请求），视图上限{self.data.get('max_views_per_case', 32)}张；先全心概览再局部核查")
 
     def start(self):
@@ -120,7 +128,9 @@ class ReadingPanel(ttk.Frame):
 
         def done(result):
             self.show_report()
+            self.dashboard.accept_final_preview(self.owner.job.preview_records)
             self.phase.set("本批结束；本批白名单临时内容已清理，保留结果报告")
+            self.dashboard.cleaned()
 
         self.owner.start("真实影像分析", execute, done)
         self.owner.root.after(1000, self.refresh)
@@ -137,6 +147,12 @@ class ReadingPanel(ttk.Frame):
             if text.endswith("\n"):
                 state = json.loads(text)
                 self.phase.set(f"病例 {state.get('current', 0)}/{len(self.data['cases'])} · {state['phase']} · 模型请求 {state['model_calls']} · {state.get('elapsed_sec', 0):.0f}秒")
+                self.dashboard.update_progress(state, self.data["temporary"])
+                summaries = [{"ordinal": row["ordinal"], "final_report": row.get("final_report", {})} for row in state.get("cases", [])]
+                self.owner.replace_text(self.summary, json.dumps(summaries, ensure_ascii=False, indent=2))
         self.show_report()
         if self.owner.pending is not None:
             self.owner.root.after(1000, self.refresh)
+        elif self.owner.job is not None and hasattr(self.owner.job, "cleanup_result"):
+            self.dashboard.accept_final_preview(self.owner.job.preview_records)
+            self.dashboard.cleaned()

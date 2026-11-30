@@ -1,66 +1,86 @@
-# 2026-11-29 | GPT-6 / 先心agent项目助手1 | CLI、MCP与后端共用工具
+# 2026-11-30 | GPT-6 / 先心agent项目助手1 | 默认五项高层工具及显式专家原子工具
 import inspect
 from typing import get_type_hints
-
 from pydantic import ConfigDict, create_model
 
-from .geometry import centerline, components, contact, orthogonal_section
-from .rendering import get_volume_overview, render_cpr, render_local_zoom_strip, render_slice_view
+from .inspection import look_whole_heart, check_connection, check_vessel, view_slice, canonical_pair
+from .geometry import contact, components, centerline, orthogonal_section, measure_chamber_balance, measure_outflow_topology, analyze_aortic_arch, count_superior_venous_trunks, coronary_root_check
+from .rendering import get_volume_overview, render_slice_view, render_local_zoom_strip, render_cpr
 
 TOOLS = {
-    "get_volume_overview": (get_volume_overview, "全心结构、五层轴位全景及物理比例冠位/矢状位图，先执行此工具"),
-    "render_slice_view": (render_slice_view, "指定原生体素平面与层号的物理比例原图，可开关轮廓"),
-    "inspect_interface_contact": (contact, "6邻域掩膜接触面；不能单独用于PDA或其他疾病判断"),
-    "render_local_zoom_strip": (render_local_zoom_strip, "异常点五层局部图，上排原图、下排轮廓，返回相对血池对比度"),
-    "components": (components, "结构掩膜6连通分量数；疾病需要全路径原图核实"),
-    "centerline": (centerline, "指定结构与两个端点的局部骨架最短路径"),
-    "orthogonal_section": (orthogonal_section, "指定中心与切向量的毫米正交管腔面积和等效口径"),
-    "render_cpr": (render_cpr, "沿已提供局部路径采样CPR原图、轮廓和独立掩膜"),
+    "look_whole_heart": (look_whole_heart, "先浏览全心统计、自动调窗的五层轴位/冠位/矢状位图及排序线索hints，无参数"),
+    "check_connection": (check_connection, "一键检查结构连接：接触/最近邻、位置及五层局部原图轮廓，自动复用缓存"),
+    "check_vessel": (check_vessel, "一键检查血管分量、主轴正交最窄/参考管径及关键图；弓段和侧别来源分别说明"),
+    "view_slice": (view_slice, "按层号或结构名查看指定平面自适应物理比例切片，可开关轮廓"),
+}
+EXPERT_TOOLS = {
+    "get_volume_overview": (get_volume_overview, "专家原子工具：全心概览"),
+    "render_slice_view": (render_slice_view, "专家原子工具：显式渲染单层"),
+    "inspect_interface_contact": (contact, "专家原子工具：掩膜接触，不能单独证明疾病"),
+    "render_local_zoom_strip": (render_local_zoom_strip, "专家原子工具：局部五层原图和轮廓"),
+    "components": (components, "专家原子工具：6连通分量"),
+    "centerline": (centerline, "专家原子工具：指定端点骨架路径"),
+    "orthogonal_section": (orthogonal_section, "专家原子工具：指定中心和切向量正交截面"),
+    "render_cpr": (render_cpr, "专家原子工具：指定路径CPR"),
+    "measure_chamber_balance": (measure_chamber_balance, "专家原子工具：心腔比例与房室矩阵"),
+    "measure_outflow_topology": (measure_outflow_topology, "专家原子工具：起源接触与指定路径管径"),
+    "analyze_aortic_arch": (analyze_aortic_arch, "专家原子工具：显式弓段定位"),
+    "count_superior_venous_trunks": (count_superior_venous_trunks, "专家原子工具：SVC主干"),
+    "coronary_root_check": (coronary_root_check, "专家原子工具：专项冠脉输入及观察"),
 }
 
 
-def argument_model(name):
-    function = TOOLS[name][0]
+def available_tools(expert_tools=False):
+    return {**TOOLS, **EXPERT_TOOLS} if expert_tools else TOOLS
+
+
+def argument_model(name, expert_tools=False):
+    functions = available_tools(expert_tools)
+    if name not in functions:
+        raise ValueError("工具不在当前协议中；底层原子工具需要显式--expert-tools")
+    function = functions[name][0]
     hints = get_type_hints(function)
     fields = {n: (hints[n], ... if p.default is inspect.Parameter.empty else p.default)
-              for n, p in inspect.signature(function).parameters.items() if n != "vol"}
+        for n, p in inspect.signature(function).parameters.items() if n != "vol"}
     return create_model(name + "Arguments", __config__=ConfigDict(extra="forbid", allow_inf_nan=False), **fields)
 
 
-def tool_schemas():
-    result = [{"type": "function", "function": {"name": name, "description": description,
-               "parameters": argument_model(name).model_json_schema()}} for name, (_, description) in TOOLS.items()]
-    from .ledger import Submission
-
-    result.append({"type": "function", "function": {"name": "submit_diagnosis",
-                  "description": "提交最终诊断：overall_status、diagnoses（NO_ABNORMALITY或18类异常）、证据与确定性；兼容judgments四态格式",
-                  "parameters": Submission.model_json_schema()}})
-    result.append({"type": "function", "function": {"name": "stop_inspection", "description": "完成最少轮次后主动结束探索；随后仅根据已有证据提交最终判断",
-        "parameters": {"type": "object", "additionalProperties": False, "properties": {"reason": {"type": "string", "enum": ["no_more_useful_info"]}}, "required": ["reason"]}}})
-    return result
+def tool_schemas(expert_tools=False):
+    from .diagnosis import PrototypeSubmission
+    schemas = [{"type": "function", "function": {"name": name, "description": description,
+        "parameters": argument_model(name, expert_tools).model_json_schema()}} for name, (_, description) in available_tools(expert_tools).items()]
+    schemas.append({"type": "function", "function": {"name": "finish_diagnosis", "description": "完成核查、无新信息或预算结束时直接提交NO_ABNORMALITY或18类异常，附真实EV与未校准确定性", "parameters": PrototypeSubmission.model_json_schema()}})
+    return schemas
 
 
-def dispatch(vol, name, arguments):
-    function = TOOLS[name][0]
-    args = argument_model(name).model_validate(arguments).model_dump()
+def dispatch(vol, name, arguments, expert_tools=False):
+    args = argument_model(name, expert_tools).model_validate(arguments).model_dump()
+    if name in {"check_connection", "inspect_interface_contact"}:
+        args["struct_a"], args["struct_b"] = canonical_pair(args["struct_a"], args["struct_b"])
+    function = available_tools(expert_tools)[name][0]
     return vol.cached(name, args, lambda: function(vol, **args))
 
 
 def images_in(result):
+    for record in image_records(result):
+        yield record["image_base64"]
+
+
+def image_records(result):
     if isinstance(result, dict):
+        if "image_base64" in result:
+            yield result
         for key, value in result.items():
-            if key == "image_base64":
-                yield value
-            else:
-                yield from images_in(value)
+            if key != "image_base64":
+                yield from image_records(value)
     elif isinstance(result, list):
         for item in result:
-            yield from images_in(item)
+            yield from image_records(item)
 
 
 def without_images(result):
     if isinstance(result, dict):
-        return {k: without_images(v) for k, v in result.items() if k != "image_base64"}
+        return {key: without_images(value) for key, value in result.items() if key != "image_base64"}
     if isinstance(result, list):
-        return [without_images(v) for v in result]
+        return [without_images(value) for value in result]
     return result

@@ -23,7 +23,9 @@ from chd_viewing_agent.prototype_rules import CONTACT_THRESHOLDS_MM2
 class ContractChecks(unittest.TestCase):
     def test_real_tool_contracts(self):
         schemas = tool_schemas()
-        self.assertEqual(len(schemas), 10)
+        self.assertEqual(len(schemas), 5)
+        self.assertEqual({row["function"]["name"] for row in schemas}, {"look_whole_heart", "check_connection", "check_vessel", "view_slice", "finish_diagnosis"})
+        self.assertGreater(len(tool_schemas(True)), 5)
         self.assertEqual(len(textbook()), 18)
         for tool in schemas:
             self.assertEqual(json.loads(json.dumps(tool)), tool)
@@ -36,9 +38,11 @@ class ContractChecks(unittest.TestCase):
         with self.assertRaises(ValidationError):
             Budget(ram_gb=101)
         with self.assertRaises(ValidationError):
-            argument_model("inspect_interface_contact").model_validate({"struct_a": "AO", "struct_b": "PA", "truth": "PDA"})
+            argument_model("check_connection").model_validate({"struct_a": "AO", "struct_b": "PA", "truth": "PDA"})
         with self.assertRaises(ValidationError):
-            argument_model("render_slice_view").model_validate({"plane": "axial", "slice_index": 2, "window_width": float("nan")})
+            argument_model("render_slice_view", True).model_validate({"plane": "axial", "slice_index": 2, "window_width": float("nan")})
+        with self.assertRaises(ValueError):
+            argument_model("inspect_interface_contact")
 
     def test_real_openai_payload(self):
         backend = RemoteBackend(BackendConfig(backend_type="openai_compat", model="configured-local-model"), Budget())
@@ -46,11 +50,11 @@ class ContractChecks(unittest.TestCase):
         url, _, payload = backend.request_spec()
         self.assertTrue(url.endswith("/chat/completions"))
         self.assertFalse(payload["parallel_tool_calls"])
-        self.assertEqual(len(payload["tools"]), 10)
+        self.assertEqual(len(payload["tools"]), 5)
         self.assertEqual(backend.request_count, 0)
         backend.prepare_finalization({"termination_reason": "max_rounds_reached"})
         _, _, final_payload = backend.request_spec()
-        self.assertEqual([tool["function"]["name"] for tool in final_payload["tools"]], ["submit_diagnosis"])
+        self.assertEqual([tool["function"]["name"] for tool in final_payload["tools"]], ["finish_diagnosis"])
         self.assertEqual(backend.request_count, 0)
 
     def test_stopping_and_indeterminate_report(self):
@@ -84,6 +88,20 @@ class ContractChecks(unittest.TestCase):
         self.assertTrue(unmet_requirements("RAA", {"patient_orientation_verified": False}))
         self.assertEqual(CONTACT_THRESHOLDS_MM2, {"VSD": 20., "ASD": 20., "PDA": 15., "APVC_ABNORMAL": 12.})
         self.assertIn("diagnoses", PrototypeSubmission.model_json_schema()["properties"])
+        from chd_viewing_agent.rules.registry import RuleEngine
+        engine = RuleEngine()
+        self.assertEqual(len(engine.rules), 18)
+        self.assertEqual(len({rule.code for rule in engine.rules} | {"VSD", "ASD", "PDA", "APVC"}), 18)
+        self.assertEqual(engine.thresholds["sa_surface_fraction"], .35)
+        self.assertEqual(engine.thresholds["ps_diameter_ratio"], .55)
+        from chd_viewing_agent.backends import create_backend
+        codex = create_backend(BackendConfig(backend_type="codex"), Budget())
+        with self.assertRaises(PermissionError):
+            codex.next_action()
+        self.assertEqual(codex.request_count, 0)
+        from chd_viewing_agent.workspace_cleanup import observation_image_limit
+        self.assertEqual(observation_image_limit(32), 3 + 2*31)
+        self.assertEqual(observation_image_limit(32, True), 3*32)
 
 
 if __name__ == "__main__":

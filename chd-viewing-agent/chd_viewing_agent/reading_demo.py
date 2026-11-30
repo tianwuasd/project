@@ -200,7 +200,8 @@ def run(config: ReadingConfig):
     started = time.monotonic()
     connection = SlicerConnection(config.slicer_url)
     slicer_process = psutil.Process(connection.status()["pid"]) if config.show_slicer else None
-    schema = Path(__file__).resolve().parent.parent / "configs" / "reading.schema.json"
+    from .rules.registry import config_path
+    schema = config_path("reading.schema.json")
     action_schema = schema.with_name("reading.action.schema.json")
     system = SYSTEM_PROMPT + "本宿主直接提供PNG和脱敏元数据。axis0/1/2为原生数组轴。探索阶段以inspect_slices/requests提出程序动作，最多三个axis/index中心；只输出动作与所见。不要执行CLI命令、读取文件或检索病例。最终阶段以submit_diagnosis输出整体状态、诊断列表、证据和确定性，requests为空；严格符合当前阶段JSON schema。"
     profile = WorkbenchProfile(workspace=temporary, budget=config.budget, system_prompt=system)
@@ -239,6 +240,7 @@ def run(config: ReadingConfig):
 
     def save():
         state["elapsed_sec"] = time.monotonic() - started
+        state["calibration_status"] = state.get("active_case", {}).get("calibration", {})
         progress.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         report.write_text(report_text(state), encoding="utf-8")
         if report.stat().st_size > config.report_limit_kb * 1024:

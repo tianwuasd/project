@@ -58,9 +58,14 @@ class CaseInput(Contract):
     local_spacing_mm: tuple[float, float, float] | None = None
     roi_vox: tuple[tuple[int, int], tuple[int, int], tuple[int, int]] | None = None
     metadata: MetadataInput = MetadataInput()
+    coronary_mask: Path | None = None
+    coronary_mask_source: Literal["ground_truth", "prediction", "manual"] | None = None
+    coronary_labels: dict[str, int] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def geometry_contract(self):
+        if self.coronary_mask is not None and (self.coronary_mask_source is None or not self.coronary_labels or any(name not in {"LCA", "RCA"} or value <= 0 for name, value in self.coronary_labels.items()) or len(set(self.coronary_labels.values())) != len(self.coronary_labels)):
+            raise ValueError("冠脉专项掩膜需要来源及不重复的LCA/RCA正整数标签")
         if self.metadata.spacing_excel is not None and self.metadata.excel_layout != ("imagechd" if self.dataset == "imagechd" else "dicom2nii"):
             raise ValueError("间距表布局与数据集不一致")
         if self.geometry != "voxel" and self.geometry_provenance == "unverified":
@@ -96,7 +101,9 @@ class Budget(Contract):
 
 
 class BackendConfig(Contract):
-    backend_type: Literal["deterministic", "openai_compat", "anthropic", "gemini", "cli_agent"] = "deterministic"
+    backend_type: Literal["deterministic", "openai_compat", "anthropic", "gemini", "cli_agent", "codex"] = "deterministic"
+    codex_workspace: Path | None = None
+    codex_executable: str = "codex"
     base_url: str = "http://127.0.0.1:11434/v1"
     model: str = ""
     api_key_env: str = "CHD_BACKEND_API_KEY"
@@ -152,4 +159,5 @@ def read_config(path: str | Path) -> Config:
     return config.model_copy(update={
         "cases": (source.parent / config.cases).resolve(strict=True),
         "groups": (source.parent / config.groups).resolve(strict=True),
+        "backend": config.backend.model_copy(update={"codex_workspace": None if config.backend.codex_workspace is None else (source.parent / config.backend.codex_workspace).resolve(strict=True)}),
     })

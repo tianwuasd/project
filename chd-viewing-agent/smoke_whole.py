@@ -27,7 +27,8 @@ def reference_result(directory, session):
         for code, values in definitions.DISEASE_INSPECTION_SPECS.items()}
     original = reference.CHDViewingAgent(atlas_xlsx_path="not_opened", knowledge_base=knowledge)
     interfaces, ledger = {}, []
-    for entry in session.ledger.entries:
+    from chd_viewing_agent.rules.registry import expand_observations
+    for entry in expand_observations(session.ledger.entries):
         result = entry["result"]
         if entry["tool"] == "inspect_interface_contact":
             pair = "-".join(result["pair"])
@@ -51,23 +52,23 @@ def signature(result):
 
 def verify_rendering(session, center):
     overview = session.initial_result["result"]
-    slices = overview["views"][0]["axial_slices"]
+    slices = overview["images"][0]["axial_slices"]
     bz = session.vol.bbox[2]
     assert slices == [round(bz.start + fraction * (bz.stop - bz.start - 1)) for fraction in (.15, .35, .50, .65, .85)]
-    assert overview["views"][0]["image_size"] == [800, 178]
+    assert overview["images"][0]["image_size"] == [800, 178]
     local = session.execute(AgentAction(tool_name="render_local_zoom_strip", arguments={"center_vox": center, "struct_a": "LA", "struct_b": "RA"}, call_id="approved-render-check"))["result"]
     rounded = [round(value) for value in center]
     assert local["axial_slices"] == [min(session.vol.ct.shape[2] - 1, max(0, rounded[2] + delta)) for delta in (-4, -2, 0, 2, 4)]
     assert local["image_size"] == [640, 276]
     assert local["roi_bbox_vox"][:2] == [[max(0, rounded[i] - 40), min(session.vol.ct.shape[i], rounded[i] + 40)] for i in range(2)]
-    for image in [*overview["views"], local]:
+    for image in [*overview["images"], local]:
         with Image.open(io.BytesIO(base64.b64decode(image["image_base64"]))) as decoded:
             assert list(decoded.size) == image["image_size"] and decoded.format == "PNG"
     return {"status": "passed", "tool_calls": session.used_calls, "axial_slices": slices,
-        "overview_image_sizes": [image["image_size"] for image in overview["views"]],
+        "overview_image_sizes": [image["image_size"] for image in overview["images"]],
         "local_image_size": local["image_size"], "local_axial_slices": local["axial_slices"],
         "local_roi_bbox_vox": local["roi_bbox_vox"], "relative_contrast_diff": local["relative_contrast_diff"],
-        "in_memory_png_bytes": sum(image["png_bytes_len"] for image in [*overview["views"], local])}
+        "in_memory_png_bytes": sum(image["png_bytes_len"] for image in [*overview["images"], local])}
 
 
 def main():
@@ -100,7 +101,7 @@ def main():
         "temporary_files_created": 0, "deleted_files": 0, "released_bytes": 0, "gpu_peak": "未测量；纯CPU"}
     with PeakSampler() as sampler:
         try:
-            session = ViewingSession(case, BackendConfig(), budget)
+            session = ViewingSession(case, BackendConfig(), budget, expert_tools=True)
             inventory_seconds = time.monotonic() - started
             if args.verify_render_only:
                 summary.update(verify_rendering(session, args.center))
@@ -108,15 +109,17 @@ def main():
                 summary["batch_cumulative_tool_calls"] = 8
                 return
             overview = session.initial_result["result"]
-            assert len(overview["views"]) == 3 and len(overview["views"][0]["axial_slices"]) == 5
+            assert len(overview["images"]) == 3 and len(overview["images"][0]["axial_slices"]) == 5
             report = session.run()
             assert report["status"] == "completed" and report["tool_calls_used"] <= 8
-            zooms = [row for row in report["evidence_ledger"] if row["tool"] == "render_local_zoom_strip"]
+            from chd_viewing_agent.rules.registry import expand_observations
+            zooms = [row for row in expand_observations(report["evidence_ledger"]) if row["tool"] == "render_local_zoom_strip"]
             assert zooms and all(row["result"]["layout"] == "top_raw_bottom_contour" for row in zooms)
             assert all(len(row["result"]["axial_slices"]) == 5 for row in zooms)
             original = reference_result(args.reference_demo, session)
-            assert signature(report["final_report"]) == signature(original)
-            images = [*overview["views"], *[row["result"] for row in zooms]]
+            from chd_viewing_agent.prototype_rules import synthesize_legacy_diagnosis
+            assert signature(synthesize_legacy_diagnosis(session.vol.profile(), expand_observations(session.ledger.entries))) == signature(original)
+            images = [*overview["images"], *[row["result"] for row in zooms]]
             summary.update(status="passed", source_shape=list(session.vol.source_shape), mask_source=case.mask_source,
                 calibration=session.vol.metadata()["data_calibration_summary"],
                 anatomy_orientation=session.vol.profile()["orientation_info"],

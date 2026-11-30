@@ -47,6 +47,18 @@ def parser():
     result.add_argument("--no-gain-patience", type=int)
     result.add_argument("--max-tool-calls", type=int)
     result.add_argument("--max-model-calls", type=int)
+    result.add_argument("--expert-tools", action="store_true")
+    result.add_argument("--prompt", default="")
+    result.add_argument("--backend-type", choices=["deterministic", "codex", "openai_compat", "anthropic", "gemini", "cli_agent"])
+    result.add_argument("--model")
+    result.add_argument("--base-url")
+    result.add_argument("--api-key-env")
+    result.add_argument("--codex-workspace", type=Path)
+    result.add_argument("--codex-executable")
+    result.add_argument("--timeout-sec", type=float)
+    result.add_argument("--allow-external-data", action="store_true", default=None)
+    result.add_argument("--ram-gb", type=float)
+    result.add_argument("--max-seconds", type=float)
     sub = result.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="依赖可用性检查，不读取病例")
     sub.add_parser("schemas", help="输出统一工具协议，不读取病例")
@@ -97,7 +109,7 @@ def main():
     if args.command == "schemas":
         from .toolbox import tool_schemas
 
-        emit(tool_schemas())
+        emit(tool_schemas(args.expert_tools))
         return
     if args.command == "compare":
         from .evaluation import compare_same_budget
@@ -107,6 +119,11 @@ def main():
     if args.config is None or not args.dataset or not args.case_key:
         raise ValueError("病例操作需要--config、--dataset和--case-id")
     config = read_config(args.config)
+    backend_overrides = {name: getattr(args, name) for name in ("model", "base_url", "api_key_env", "codex_workspace", "codex_executable", "timeout_sec", "allow_external_data") if getattr(args, name) is not None}
+    if args.backend_type:
+        backend_overrides["backend_type"] = args.backend_type
+    if backend_overrides:
+        config = config.model_copy(update={"backend": BackendConfig.model_validate({**config.backend.model_dump(), **backend_overrides})})
     case = select_case(config, args.dataset, args.case_key)
     if args.spacing_excel is not None:
         from .contracts import MetadataInput
@@ -115,7 +132,7 @@ def main():
                   "metadata_key": args.metadata_key or case.metadata.metadata_key, "axis_mapping_provenance": args.axis_mapping_source or case.metadata.axis_mapping_provenance,
                   "excel_layout": "imagechd" if case.dataset == "imagechd" else "dicom2nii"}
         case = case.model_copy(update={"metadata": MetadataInput.model_validate(values)})
-    overrides = {name: getattr(args, name) for name in ("min_rounds", "max_rounds", "no_gain_patience", "max_tool_calls", "max_model_calls") if getattr(args, name) is not None}
+    overrides = {name: getattr(args, name) for name in ("min_rounds", "max_rounds", "no_gain_patience", "max_tool_calls", "max_model_calls", "ram_gb", "max_seconds") if getattr(args, name) is not None}
     if overrides:
         config = config.model_copy(update={"budget": Budget.model_validate({**config.budget.model_dump(), **overrides})})
     if args.command == "header":
@@ -165,7 +182,8 @@ def main():
     session = ViewingSession(case, config.backend, config.budget, args.checkpoint, args.resume,
                              memory if args.memory else None, "backend" if args.command in {"run", "faithfulness"} else "host",
                              args.condition if args.command == "faithfulness" else None,
-                             json.loads(args.boxes.read_text(encoding="utf-8")) if args.command == "faithfulness" and args.boxes else None)
+                             json.loads(args.boxes.read_text(encoding="utf-8")) if args.command == "faithfulness" and args.boxes else None,
+                             expert_tools=args.expert_tools, user_prompt=args.prompt)
     if args.command == "static":
         from .learning import static_feature_baseline
 
@@ -175,26 +193,39 @@ def main():
         emit(session.run())
         return
     if args.command == "host":
-        emit({"protocol": "chd-host-json-v1", "inventory": session.ledger.entries[0], "tools": __import__("chd_viewing_agent.toolbox", fromlist=["tool_schemas"]).tool_schemas()})
+        emit({"protocol": "chd-host-json-v1", "inventory": session.ledger.entries[0], "observation": session.initial_result, "tools": __import__("chd_viewing_agent.toolbox", fromlist=["tool_schemas"]).tool_schemas(args.expert_tools)})
         for line in sys.stdin:
             action = AgentAction.model_validate_json(line)
-            emit(session.execute(action))
+            if action.tool_name == "run_agent":
+                if action.arguments:
+                    raise ValueError("宿主运行控制不接收工具参数")
+                session.on_event = lambda event: emit({"protocol": "chd-progress-v1", "event": event})
+                report = session.run()
+                report["display_views"] = session.last_views()
+                emit(report)
+            else:
+                emit(session.overview_response() if action.tool_name == "look_whole_heart" and session.used_calls == 1 else session.execute(action))
             session.save()
             if session.final is not None:
                 break
         return
-    names = {"overview": "get_volume_overview", "slice": "render_slice_view", "contact": "inspect_interface_contact", "zoom": "render_local_zoom_strip"}
+    names = {"overview": "look_whole_heart", "slice": "render_slice_view" if args.expert_tools else "view_slice", "contact": "inspect_interface_contact" if args.expert_tools else "check_connection", "zoom": "render_local_zoom_strip"}
     if args.command == "tool":
         name, arguments = args.name, json.loads(args.arguments)
     else:
         name = names[args.command]
         arguments = {}
         if args.command == "slice":
-            arguments = {"plane": args.plane, "slice_index": args.index, "window_width": args.ww, "window_level": args.wl, "overlay": not args.no_overlay}
+            if args.expert_tools:
+                arguments = {"plane": args.plane, "slice_index": args.index, "window_width": args.ww, "window_level": args.wl, "overlay": not args.no_overlay}
+            else:
+                if args.ww is not None or args.wl is not None:
+                    raise ValueError("手动窗宽窗位需要--expert-tools；默认自动调窗")
+                arguments = {"plane": args.plane, "target": args.index, "overlay": not args.no_overlay}
         elif args.command in {"contact", "zoom"}:
             arguments = {"struct_a": args.a, "struct_b": args.b}
             if args.command == "zoom":
                 arguments["center_vox"] = args.center
-    result = session.overview_response() if name == "get_volume_overview" else session.execute(AgentAction(tool_name=name, arguments=arguments, call_id="host_cli"))
+    result = session.overview_response() if name == "look_whole_heart" else session.execute(AgentAction(tool_name=name, arguments=arguments, call_id="host_cli"))
     session.save()
     emit(result if getattr(args, "include_images", False) else without_images(result))

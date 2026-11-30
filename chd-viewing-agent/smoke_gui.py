@@ -23,6 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description="默认零文件零模型；--live需要单独短测许可")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--directory", type=Path)
+    parser.add_argument("--worker-python", default=sys.executable, help="具备数值依赖的现有病例解释器")
     args = parser.parse_args()
     started = time.monotonic()
     profile = WorkbenchProfile(workspace=Path(__file__).resolve().parent, budget=Budget(max_seconds=150))
@@ -40,15 +41,18 @@ def main():
     root.withdraw()
     app = Workbench(root, profile)
     root.update_idletasks()
-    assert len(app.notebook.tabs()) == 5
-    assert app.profile.assistant == "codex"
-    for name in ("openai_compat", "anthropic", "gemini", "cli_agent", "codex"):
-        app.preset.set(name)
-        app.apply_preset()
-        assert app.profile.assistant == name
-        app.apply_editor()
-        app.apply_settings()
-    assert not app.messages and not app.results
+    assert not hasattr(app, "notebook") and not hasattr(app, "tool_arguments")
+    assert app.backend.get() == "codex"
+    assert app.last_report is None and app.pending is None
+    from chd_viewing_agent.ui.app import PRESETS, BACKENDS
+    for name in PRESETS:
+        app.preset.set(name); app.apply_preset()
+        assert app.prompt.get("1.0", "end").strip() == PRESETS[name]
+    for name in BACKENDS:
+        app.backend.set(name)
+        assert app.backend.get() == name
+    assert len(app.evidence_tree.tree.get_children()) == 0
+    assert app.canvas.current is None
     app.close()
     text = ProcessJob().run([sys.executable, "-B", "-c", "print('中文协议')"], "", profile.workspace, 5)
     assert text.strip() == "中文协议"
@@ -58,7 +62,7 @@ def main():
     checks.assertRaises(InterruptedError, job.run, [sys.executable, "-B", "-c", "import time; time.sleep(10)"], "", profile.workspace, 5)
     timer.join()
     result = {"date": datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(), "model": "GPT-6", "identity": "先心agent项目助手1", "topic": "桌面短测",
-              "python": sys.executable, "formats": ["JSON", "YAML", "TOML"], "desktop_tabs": 5,
+              "python": sys.executable, "formats": ["JSON", "YAML", "TOML"], "core_screens": 1, "prompt_presets": 3, "backends": 5,
               "unicode_subprocess": "passed", "cancel_owned_process": "passed",
               "clinical_cases": 0, "training_updates": 0, "model_calls": 0, "files_created": 0,
               "gpu_peak": "未测量；本次未加载本机模型", "ram_peak": "未测量", "stages_sec": {"config_and_widgets": time.monotonic() - started}}
