@@ -51,9 +51,11 @@ def targets(entry,row,config,guard,stage,references):
 
     def produce(_):
         raw = np.asarray(entry['label'])
+        reviewed = references.get(entry['case_id'])
+        physical = patient_affine(entry,(0,0,0),row) if reviewed and any(
+            value.get('state')=='present' for value in reviewed.values()) else None
         return build_targets(allowed(raw,entry['unknown_classes'],'chd1282'),raw>=0,
-            entry['processed_spacing'],config['localizer'],references.get(entry['case_id']),
-            patient_affine(entry,(0,0,0),row))
+            entry['processed_spacing'],config['localizer'],reviewed,physical)
 
     with preparation(config,guard,entry,stage) as runtime:
         if runtime is None:

@@ -8,6 +8,20 @@ from ..q_route1.candidates import Candidate
 # 2026-11-29｜GPT-6｜代码助手2｜L1候选类型与科学配方隔离。
 class Q3TrainingCache:
     def __init__(self,config,prepared,stage,parents=None):
+        self.compressed = config.get('localizer',{}).get('mode')=='landmark_l1'
+        if self.compressed:
+            from .cache import PreparedCache
+            cpu = dict(protocol='q3-l1-cpu-v1',labels=prepared['dataset_json'],plan=prepared['plan'],
+                       input_source=config['input_source'])
+            target = dict(cpu,localizer=config['localizer'],
+                geometry={r['case_id']:r.get('patient_geometry') for r in prepared['manifest']['cases']})
+            self.cache = PreparedCache(config,prepared,'targets',target)
+            self.pool_cache = PreparedCache(config,prepared,'image-fov-pool2',dict(cpu,pool_stride=2))
+            self.frozen_cache = PreparedCache(config,prepared,'frozen',dict(cpu,settings=config['q3'],
+                localizer=config['localizer'],geometry=target['geometry'],parents=parents,
+                precision=config['precision'],device=config['device']))
+            self.candidate_type = Candidate
+            return
         from ..q_route1.training_cache import TrainingCache
         identity = dict(route='Q3-A',settings=config['q3'],labels=prepared['dataset_json'],
             input_source=config['input_source'],precision=config['precision'],device=config['device'],
@@ -31,14 +45,17 @@ class Q3TrainingCache:
     def candidates(self,entry,workspace,produce):
         shape = entry['image'].shape[1:]
         pooled = math.prod(math.ceil(n/32)*8 for n in shape)
+        cache = self.frozen_cache if self.compressed else self.cache
         # 同时覆盖缓存读取结果及序列化缓冲，不复用病例工作区的预留。
         amount = 2*(44*math.prod(shape)+4*pooled+2**20)
-        caching = self.cache.settings['enabled'] and 0<amount<=self.cache.limit
-        reservation = workspace.guard.admit(amount,label='q3_frozen_cache') if caching else nullcontext(True)
+        caching = cache.settings['enabled'] and 0<amount<=cache.limit
+        host = (2*math.prod(math.ceil(n/16) for n in shape)*64*4+
+                2*cache.settings['compression_chunk_bytes']+2**20) if self.compressed else amount
+        reservation = workspace.guard.admit(host,label='q3_frozen_cache') if caching else nullcontext(True)
         with reservation as ticket:
             if ticket is None:
                 raise InterruptedError('冻结上游缓存等待已取消')
-            if caching:
+            if caching and not self.compressed:
                 workspace.check_disk(amount)
 
             def packed():
@@ -46,6 +63,7 @@ class Q3TrainingCache:
                 return dict(coarse=coarse.detach().cpu(),features=features.detach().cpu(),
                     original=[asdict(value) for value in original],selected=[asdict(value) for value in selected])
 
-            value = self.cache.get(entry,packed,amount)
+            cache.guard = workspace.guard
+            value = cache.get(entry,packed,amount)
             yield (value['coarse'],value['features'],
                 [self.candidate_type(**row) for row in value['original']],[self.candidate_type(**row) for row in value['selected']])

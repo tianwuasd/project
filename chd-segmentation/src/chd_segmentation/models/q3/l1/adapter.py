@@ -44,15 +44,14 @@ class LandmarkAdapter(DenseAdapter):
 
     def locator_targets(self,entry):
         amount = math.prod(grid(entry['label'].shape))*108+2**20
+        self.q3_cache.cache.guard = self.guard
         return self.q3_cache.cache.get(entry,lambda:targets(entry,self.rows[entry['case_id']],self.config,
             self.guard,self.stage,self.landmark_references),amount)
 
     def _locate(self,model,entry):
         produce = lambda:pooled(entry,self.config,self.guard,self.stage)
-        if self.stage=='localizer':
-            image,valid = self.q3_cache.pool_cache.get(entry,produce,math.prod(grid(entry['image'].shape[1:]))*8+2**20)
-        else:
-            image,valid = produce()
+        self.q3_cache.pool_cache.guard = self.guard
+        image,valid = self.q3_cache.pool_cache.get(entry,produce,math.prod(grid(entry['image'].shape[1:]))*8+2**20)
         return model.forward_pooled(image.to(self.device),valid.to(self.device))
 
     def locator_counts(self,entry):

@@ -50,6 +50,7 @@ def options(path,overrides=None):
                     save_every_seconds=300.,distributed_backend=None,training_cache={},resume_budget=False,cpu_preparation={})
     if isinstance(raw,dict) and 'q3' in raw:
         defaults['q3'] = None
+        defaults['prepared_cache'] = {}
     if isinstance(raw,dict) and 'localizer' in raw:
         defaults['localizer'] = None
     if not isinstance(raw, dict) or set(raw)-set(defaults):
@@ -118,6 +119,10 @@ def options(path,overrides=None):
     if 'q3' in config:
         from .q3.config import configure
         configure(config,root)
+        from .q3.cache import cache_options
+        config['prepared_cache'] = cache_options(config['prepared_cache'])
+        if config['prepared_cache']['root'] is not None:
+            config['prepared_cache']['root'] = str((root/config['prepared_cache']['root']).resolve())
     # 2026-11-29｜GPT-6｜代码助手2｜L1限定Q-3-A科学模式。
     if 'localizer' in config:
         if config['localizer']=={'mode':'legacy'}:
@@ -288,7 +293,7 @@ def save_state(path, state):
 
 def model_identity(config,prepared,stage,initialization_sha256=None,code=None):
     scientific = {key:value for key,value in config.items() if key not in
-                  ('run_dir','threads','dependency_root','official_root','execution','work_root','device','logging','distributed_backend')}
+                  ('run_dir','threads','dependency_root','official_root','execution','work_root','device','logging','distributed_backend','prepared_cache')}
     return digest(dict(config=scientific, dataset=prepared['dataset'], stage=stage))
 
 
@@ -322,16 +327,32 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
     if stop_after is not None and not 1<=stop_after<=config['updates']:
         raise ValueError('stop-after超出预算')
     root.parent.mkdir(parents=True,exist_ok=True)
-    with FileLock(root.parent/(stage+'.lock'),timeout=0), model_storage_lease(config,selected_prepared(prepared,consumed),stage):
+    cache_context = nullcontext()
+    preparing = False
+    if config.get('localizer',{}).get('mode')=='landmark_l1':
+        from .q3.prepare import enabled as prepare_enabled
+        preparing = prepare_enabled(config,stage)
+    if preparing:
+        from .q3.cache import cache_lease
+        cache_context = cache_lease(config,prepared)
+    with FileLock(root.parent/(stage+'.lock'),timeout=0), model_storage_lease(config,selected_prepared(prepared,consumed),stage),cache_context:
         if not resume:
             from .startup import check_start
             check_start(root,config['model'],prepared['identity'],stage)
         if resume and not (root/'latest.pt').is_file():
             raise FileNotFoundError('阶段缺少完整检查点')
+        if preparing:
+            from .q3.prepare import run as prepare_cpu
+            for current in (('localizer','local') if stage=='localizer' else (stage,)):
+                prepare_cpu(config,prepared,current)
         topology = read_json(root/'execution-topology.json') if resume else None
         with admitted(config,prepared,stage,topology) as (common,allocation):
-            return run_workers(dict(config=config,prepared=prepared,stage=stage,
+            result = run_workers(dict(config=config,prepared=prepared,stage=stage,
                 resume=resume,stop_after=stop_after),common,allocation)
+        if preparing:
+            from .q3.prepare import complete
+            result['prepared_cleanup'] = complete(config,prepared,stage,result)
+        return result
 
 
 @settle_attempts

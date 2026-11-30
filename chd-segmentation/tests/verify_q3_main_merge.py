@@ -15,6 +15,10 @@ import tomllib
 PREFIX = 'chd-segmentation/'
 DATE = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
 FILES = (
+    'docs/2026-11-30_GPT-6_代码助手2_CPU压缩准备实施计划.md',
+    'docs/2026-11-30_GPT-6_代码助手2_CPU压缩准备与训练.md',
+    'tests/verify_q3_prepared_component.py','tests/check_windows_inventory.py','tests/run_q3_case_entry.py',
+    'src/chd_segmentation/models/contracts.py',
     'tests/verify_q3_imagechd_real.py','docs/2026-11-30_GPT-6_代码助手2_ImageCHD-L1实施计划.md',
     'docs/2026-11-30_GPT-6_代码助手2_ImageCHD-L1服务器命令.md',
     'tests/verify_q3_main_merge.py','src/chd_segmentation/models/prediction.py',

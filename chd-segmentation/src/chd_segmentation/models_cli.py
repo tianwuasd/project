@@ -21,6 +21,10 @@ def main(argv=None):
         return medsam3_main(actual[1:])
     parser = argparse.ArgumentParser(description='MedSAM2与Q路线一r2模型入口',allow_abbrev=False)
     commands = parser.add_subparsers(dest='command',required=True)
+    prepare_q3 = commands.add_parser('prepare-q3',help='不申请GPU，生成可复用的Q3压缩CPU准备数据')
+    for name in ('config','prepared'):
+        prepare_q3.add_argument('--'+name,required=True)
+    prepare_q3.add_argument('--stage',choices=('localizer','local','all'),required=True)
     configure_l1 = commands.add_parser('configure-q3-l1')
     for name in ('r2-config','prepared','base-checkpoint','run-dir','output'):
         configure_l1.add_argument('--'+name,required=True)
@@ -81,6 +85,11 @@ def main(argv=None):
     train.add_argument('--patience',type=int)
     train.add_argument('--min-delta',type=float)
     args = parser.parse_args(argv)
+    if args.command=='prepare-q3':
+        from .models.workflow import options
+        from .models.q3.prepare import prepare
+        print(json_dumps(prepare(options(args.config),args.prepared,args.stage),ensure_ascii=False,allow_nan=False))
+        return
     if args.command=='configure-q3-l1':
         from .models.q3.l1.configure import configure
         print(json_dumps(configure(args.r2_config,args.prepared,args.base_checkpoint,args.run_dir,args.output),

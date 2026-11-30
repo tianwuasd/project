@@ -51,7 +51,9 @@ def worker(args):
     result = dict(state='running',phase=args.worker,cases=[],updates=0,models_loaded=0)
     with ResourceSession(request) as session,SessionGuard(session.handle) as guard,guard.admit(512*2**20,label='imagechd-components') as ready:
         assert ready is not None
-        entries = []
+        guard.config = dict(resources=resources,work_root=str(args.root),run_dir=str(args.root/'run'),
+                            logging=dict(heartbeat_seconds=15,case_details=True))
+        entries,raw_entries = [],[]
         for name in ('ct_1003','ct_1126'):
             row = next(v for v in manifest['cases'] if v['case_id']==name)
             image_file,label_file = [args.data/(name+'_'+kind+'.nii.gz') for kind in ('image','label')]
@@ -84,6 +86,11 @@ def worker(args):
             pooled = F.avg_pool3d(inputs,2,2)
             valid = torch.ones_like(pooled)
             entries.append((pooled,valid,target))
+            raw_entries.append(dict(case_id=name,image=image[None],label=raw,unknown_classes=row['unknown_classes'],
+                processed_spacing=list(reversed(row['spacing_xyz'])),spacing_xyz=row['spacing_xyz'],
+                source_shape_xyz=list(shape),source_affine=header.affine.tolist(),source_units=header.header.get_xyzt_units()[0],
+                roi_xyz=[[s.start,s.stop] for s in roi],source_plan=dict(transpose_forward=[0,1,2]),
+                properties=dict(shape_after_cropping_and_before_resampling=[32]*3,bbox_used_for_cropping=[[0,32]]*3)))
             result['cases'].append(dict(case_id=name,roi=[[s.start,s.stop] for s in roi],shape=list(raw.shape),
                 unknown_classes=row['unknown_classes'],unavailable_states=[target['states'][k] for k in (2,3,5)],
                 supervised_voxels=int(target['mask'].sum()),offsets=int(target['offset_mask'].sum())))
@@ -100,20 +107,8 @@ def worker(args):
             torch.set_rng_state(saved['rng'])
             assert torch.equal(torch.get_rng_state(),saved['rng'])
             result['restored_model_optimizer_rng'] = True
-        model.train()
-        update_started = perf_counter()
-        optimizer.zero_grad(set_to_none=True)
-        output = model.forward_pooled(*entries[0][:2])
-        terms = losses(output['logits'],output['offset'],entries[0][2])
-        assert terms
-        loss = sum(value/count for value,count in terms.values())
-        assert torch.isfinite(loss)
-        loss.backward()
-        assert model.heatmap_head.weight.grad is not None and model.heatmap_head.weight.grad.norm()>0
-        optimizer.step()
-        result.update(updates=1,update_seconds=perf_counter()-update_started,loss=float(loss.detach()))
-        save_state(args.root/('component.pt' if args.worker=='first' else 'restored.pt'),
-            dict(model=model.state_dict(),optimizer=optimizer.state_dict(),rng=torch.get_rng_state()))
+        if args.compressed and args.worker=='first':
+            save_state(args.root/'frozen-component.pt',dict(model=model.state_dict()))
         model.eval()
         with torch.no_grad():
             located = model.forward_pooled(*entries[1][:2])
@@ -135,6 +130,24 @@ def worker(args):
                 torch.testing.assert_close(export_blocks(values,native,workspace),projected)
             result.update(candidate_json=True,candidates=len(candidates),local_context_and_probability_head=True,
                           source_of_probabilities='真实L1上下文经未训练局部组件，未加载r2基座',native_projection=True)
+        if args.compressed:
+            from verify_q3_prepared_component import verify
+            result['compressed'] = verify(args,guard,raw_entries,entries,manifest,native,settings,located,probability,candidates)
+        if not (args.worker=='resume' and args.resume_check_only):
+            model.train()
+            update_started = perf_counter()
+            optimizer.zero_grad(set_to_none=True)
+            output = model.forward_pooled(*entries[0][:2])
+            terms = losses(output['logits'],output['offset'],entries[0][2])
+            assert terms
+            loss = sum(value/count for value,count in terms.values())
+            assert torch.isfinite(loss)
+            loss.backward()
+            assert model.heatmap_head.weight.grad is not None and model.heatmap_head.weight.grad.norm()>0
+            optimizer.step()
+            result.update(updates=1,update_seconds=perf_counter()-update_started,loss=float(loss.detach()))
+        save_state(args.root/('component.pt' if args.worker=='first' else 'restored.pt'),
+            dict(model=model.state_dict(),optimizer=optimizer.state_dict(),rng=torch.get_rng_state()))
         result.update(state='passed',seconds=perf_counter()-began,peak_rss_bytes=psutil.Process().memory_info().peak_wset,
             cuda_initialized=torch.cuda.is_initialized())
         dump(args.root/(args.worker+'.progress.json'),result)
@@ -145,12 +158,16 @@ def main():
     for name in ('root','report','data','manifest','tool-root'):
         parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--worker',choices=('first','resume'))
+    parser.add_argument('--compressed',action='store_true')
+    parser.add_argument('--resume-check-only',action='store_true')
+    parser.add_argument('--deadline-epoch',type=float)
     args = parser.parse_args()
     if args.worker:
         worker(args)
         return
     root = args.root.resolve()
-    if root.name!='q3-a-imagechd-20261130' or root.parent.name!='chd-segmentation-assistant2' or root.exists():
+    expected_root = 'q3-a-cpu-prepared-20261130' if args.compressed else 'q3-a-imagechd-20261130'
+    if root.name!=expected_root or root.parent.name!='chd-segmentation-assistant2' or root.exists():
         raise ValueError('验收目录与已批准范围不符或已经存在')
     if args.report.exists():
         raise FileExistsError(args.report)
@@ -165,7 +182,7 @@ def main():
         environment[name] = str(directory)
     from run_q3_case_entry import run_entry
     from check_windows_inventory import inventory
-    began,deadline = perf_counter(),time()+900
+    began,deadline = perf_counter(),args.deadline_epoch if args.deadline_epoch is not None else time()+900
     result = dict(date='2026-11-30',model='GPT-6',identity='代码助手2',state='failed',steps=[])
     try:
         for phase in ('first','resume'):
