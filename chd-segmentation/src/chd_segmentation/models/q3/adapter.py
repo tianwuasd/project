@@ -204,6 +204,9 @@ class DenseAdapter(QAdapter):
     def case_scope(self,entry,workspace,stage,copies=1):
         return admit_case(entry,workspace,self.device,self.spec['patch'],self.config['local_size'],stage,self.settings,copies)
 
+    def case_affine(self,entry,start):
+        return patient_affine(entry,start,self.rows[entry['case_id']])
+
     def local_input(self,entry,probability,features,candidate,index,correction=None):
         size = self.config['local_size']
         start = tuple(int(np.floor(c-(size-1)/2+.5)) for c in candidate.center)
@@ -211,7 +214,7 @@ class DenseAdapter(QAdapter):
         inputs,editable = crop_local_input(image,probability,start,size)
         inputs[:,1:12] = inputs[:,[1+CLASSES.index(label) for label in LABELS]]
         context = sample_context(features,candidate.center,samples=size//8)
-        affine = patient_affine(entry,start,self.rows[entry['case_id']])
+        affine = self.case_affine(entry,start)
         with torch.autocast(self.device.type,enabled=False):
             out = self.model(inputs.to(self.device),context.to(self.device),editable.to(self.device),affine,str(index),
                              features.mean((2,3,4)).to(self.device),correction)
@@ -308,7 +311,7 @@ class DenseAdapter(QAdapter):
                 if finding['status']=='negative' or finding['rule']=='14-APVC-case':
                     finding.update(status='insufficient_evidence',reason='incomplete_case_evidence')
         with workspace.boundary():
-            atlas = attach_receivers(edges,probability,patient_affine(entry,(0,0,0),self.rows[entry['case_id']]),self.settings)
+            atlas = attach_receivers(edges,probability,self.case_affine(entry,(0,0,0)),self.settings)
         evidence['receiver_atlas'] = atlas
         if correction is not None:
             ids = correction['branch_ids']+correction['edge_ids']
@@ -316,8 +319,8 @@ class DenseAdapter(QAdapter):
             evidence['intervention'] = dict(reference_source=correction['reference_source'],source_ids=ids,applied=applied,
                 conflict=None if applied else 'no_image_supported_candidate')
         evidence['original_candidates'] = [dict(source=c.source,
-            affine=patient_affine(entry,tuple(int(np.floor(x-(size-1)/2+.5)) for x in c.center),
-                                  self.rows[entry['case_id']]).tolist()) for c in original[:self.config['max_candidates']]]
+            affine=self.case_affine(entry,tuple(int(np.floor(x-(size-1)/2+.5)) for x in c.center)).tolist())
+            for c in original[:self.config['max_candidates']]]
         evidence['core_interval'] = [margin,size-margin]
         row = self.rows[entry['case_id']]
         evidence['coordinate_source'] = row['patient_geometry']['source'] if row['geometry_policy']=='shared_index_excel' else 'native_header'

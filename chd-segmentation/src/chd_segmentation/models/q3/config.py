@@ -103,6 +103,12 @@ def checkpoint_contract(config,prepared,stage):
     # 2026-11-29｜GPT-6｜代码助手2｜新定位配方独立检查点身份。
     if 'localizer' in config:
         contract['localizer'] = config['localizer']
+    if stage=='local':
+        from .l1.space import coordinate_contract
+        coordinates = coordinate_contract(config,prepared)
+        if coordinates:
+            contract['coordinates'] = coordinates
+            contract['units'] = coordinates['space']
     return contract
 
 
@@ -124,6 +130,9 @@ def check_parent_source(parent,local):
 
 def require_prediction_contract(state,config,prepared):
     contract = state['q3_contract']
+    from .l1.space import coordinate_contract
+    if contract.get('coordinates',{})!=coordinate_contract(config,prepared):
+        raise ValueError('局部检查点的预处理坐标合同不同')
     if contract.get('localizer')!=config.get('localizer'):
         raise ValueError('局部检查点的定位器科学身份不符')
     if state['stage']!='local' or contract['route']!='Q3-A' or contract['stage']!='local' or (

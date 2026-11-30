@@ -4,7 +4,7 @@ import torch
 from torch.nn import functional as F
 
 from ...q_route1.geometry import crop_local_input,sample_context
-from ..space import patient_affine
+from .space import local_affine
 
 
 def transform(source_size,network_size=128):
@@ -39,7 +39,7 @@ def local_inputs(entry,probability,features,candidate,row,network_size=128):
         editable[:,:,:,-margin:] = False
         editable[:,:,:,:,:margin] = False
         editable[:,:,:,:,-margin:] = False
-    affine = patient_affine(entry,start,row)@transform(source_size,network_size)
+    affine = local_affine(entry,start,row)@transform(source_size,network_size)
     scale = source_size/network_size
     center = tuple(s+(source_size-1)/2 for s in start)
     context = sample_context(features,center,feature_origin=.5,feature_stride=16,samples=network_size//8,

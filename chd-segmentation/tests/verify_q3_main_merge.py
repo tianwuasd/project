@@ -15,6 +15,8 @@ import tomllib
 PREFIX = 'chd-segmentation/'
 DATE = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
 FILES = (
+    'docs/2026-11-30_GPT-6_代码助手2_统一预处理坐标适配.md',
+    'tests/verify_q3_working_geometry_real.py',
     'docs/2026-11-30_GPT-6_代码助手2_CPU压缩准备实施计划.md',
     'docs/2026-11-30_GPT-6_代码助手2_CPU压缩准备与训练.md',
     'tests/verify_q3_prepared_component.py','tests/check_windows_inventory.py','tests/run_q3_case_entry.py',
@@ -112,6 +114,14 @@ def verify(base,candidate,source):
                 if full not in modules:
                     missing.append((path,full))
     assert not missing,missing
+    path = 'src/chd_segmentation/models/q3/space.py'
+    a,b = functions(before,path),functions(after,path)
+    assert same(a['source_affine_mm'],b['source_affine_mm'])
+    if 'source_index_affine' not in a:
+        assert [ast.dump(n,include_attributes=False) for n in a['patient_affine'].body[:-3]]==[
+            ast.dump(n,include_attributes=False) for n in b['source_index_affine'].body[:-1]]
+        assert [ast.dump(n,include_attributes=False) for n in a['patient_affine'].body[-2:]]==[
+            ast.dump(n,include_attributes=False) for n in b['patient_affine'].body[-2:]]
     # 普通Q的主体与main相同，仅将两个定位器构造点接至可覆盖工厂。
     path = 'src/chd_segmentation/models/q_route1/adapter.py'
     a,b = functions(before,path,'QAdapter'),functions(after,path,'QAdapter')

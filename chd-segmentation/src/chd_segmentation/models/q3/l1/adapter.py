@@ -5,7 +5,7 @@ import torch
 
 from ..adapter import DenseAdapter
 from ..resources import admit_case,budget
-from ..space import LABELS,patient_affine,to_mm
+from ..space import LABELS,to_mm
 from ..supervision import field_losses
 from ...q_route1.events import CLASSES
 from .config import overrides,NAMES,VERSION
@@ -14,10 +14,13 @@ from .candidates import LandmarkCandidate,select
 from .geometry import local_inputs,local_labels,fusion_region,transform
 from .inputs import pooled,targets,grid
 from .targets import losses
+from .space import local_affine,coordinate_contract
 
 
 class LandmarkAdapter(DenseAdapter):
     def __init__(self,config,prepared,stage,initialize=True,parent_states=None):
+        if stage=='local' and coordinate_contract(config,prepared) and config['q3']['reference_file']:
+            raise ValueError('ImageCHD工作坐标的局部训练不能直接消费独立RAS毫米参考')
         if stage=='local':
             if parent_states is None:
                 from ...workflow import load_state
@@ -41,6 +44,9 @@ class LandmarkAdapter(DenseAdapter):
 
     def localizer_model(self):
         return LocalizerL1()
+
+    def case_affine(self,entry,start):
+        return local_affine(entry,start,self.rows[entry['case_id']])
 
     def locator_targets(self,entry):
         amount = math.prod(grid(entry['label'].shape))*108+2**20
@@ -183,9 +189,12 @@ class LandmarkAdapter(DenseAdapter):
                        scale=value.crop_size/128,low_confidence=value.low_confidence)
         original = values[2][:self.config['max_candidates']]
         evidence['original_candidates'] = [dict(source=c.source,task=c.task,score=c.score,
-            center_index=list(c.center),center_mm=to_mm(np.asarray(c.center),patient_affine(entry,(0,0,0),
-                self.rows[entry['case_id']])).tolist(),crop_size=c.crop_size,
-            affine=(patient_affine(entry,c.start,self.rows[entry['case_id']])@transform(c.crop_size)).tolist()) for c in original]
+            center_index=list(c.center),center_mm=to_mm(np.asarray(c.center),self.case_affine(entry,(0,0,0))).tolist(),crop_size=c.crop_size,
+            affine=(self.case_affine(entry,c.start)@transform(c.crop_size)).tolist()) for c in original]
+        coordinates = coordinate_contract(self.config,self.prepared)
+        if coordinates:
+            evidence.update(space=coordinates['space'],coordinate_source=coordinates['source'],coordinates=coordinates,
+                            source_units=entry['source_units'])
         evidence['localizer'] = dict(mode='landmark_l1',version=VERSION,pool_stride=2,feature_origin=.5,feature_stride=16,
             enabled_tasks=self.landmark_settings['enabled_tasks'],disabled_tasks=sorted(set(range(6))-set(self.landmark_settings['enabled_tasks'])),
             low_confidence_tasks=sorted({k for c in original for k in c.uncertain_tasks}),

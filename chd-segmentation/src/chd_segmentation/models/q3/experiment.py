@@ -19,6 +19,8 @@ def candidates_for(experiment,baseline,entry,row,budget):
 
 
 def resolve_correction(request,evidence,settings):
+    if evidence.get('coordinates',{}).get('space')=='author_local_mm':
+        raise ValueError('作者工作坐标预测不能直接应用独立RAS毫米机制参考')
     corrected = dict(request,branch_ids=[],edge_ids=[],edge_changes={},zone_points=[],zone_radii=[])
     if request['kind']=='manual_candidate_upper_bound':
         return None

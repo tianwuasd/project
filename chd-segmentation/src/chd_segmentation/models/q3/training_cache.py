@@ -20,6 +20,10 @@ class Q3TrainingCache:
             self.frozen_cache = PreparedCache(config,prepared,'frozen',dict(cpu,settings=config['q3'],
                 localizer=config['localizer'],geometry=target['geometry'],parents=parents,
                 precision=config['precision'],device=config['device']))
+            from .l1.space import coordinate_contract
+            coordinates = coordinate_contract(config,prepared)
+            if coordinates:
+                self.frozen_cache.identity = dict(self.frozen_cache.identity,coordinates=coordinates)
             self.candidate_type = Candidate
             return
         from ..q_route1.training_cache import TrainingCache

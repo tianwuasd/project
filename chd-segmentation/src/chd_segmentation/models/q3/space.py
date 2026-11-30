@@ -17,7 +17,7 @@ def channel_order(dataset_json):
     return order, [CLASSES.index(name) for name in order]
 
 
-def patient_affine(entry, start, row):
+def source_index_affine(entry, start):
     plan = entry['source_plan']
     props = entry['properties']
     forward = np.asarray(plan['transpose_forward'])
@@ -32,7 +32,11 @@ def patient_affine(entry, start, row):
     local = np.eye(4)
     local[:3,:3] = permute @ np.diag(scale)
     local[:3,3] = roi + permute @ (crop + (np.asarray(start)+.5)*scale-.5)
-    matrix = source_affine_mm(entry,row) @ local
+    return local
+
+
+def patient_affine(entry, start, row):
+    matrix = source_affine_mm(entry,row) @ source_index_affine(entry,start)
     if not np.isfinite(matrix).all() or abs(np.linalg.det(matrix[:3,:3]))<1e-12:
         raise ValueError('局部至患者毫米的仿射无效')
     return matrix

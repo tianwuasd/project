@@ -41,6 +41,8 @@ def evaluate(references,predictions,threshold_mm=10.):
     rows = []
     for name,case in references['cases'].items():
         evidence = predictions.get(name,{})
+        if evidence.get('coordinates',{}).get('space')=='author_local_mm':
+            raise ValueError('作者工作坐标预测不能直接与RAS毫米地标参考比较')
         if evidence and evidence.get('localizer',{}).get('mode')!='landmark_l1':
             raise ValueError('L1评价收到其他定位器的预测')
         for task,channel in enumerate(NAMES):
