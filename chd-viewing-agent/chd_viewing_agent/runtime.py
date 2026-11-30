@@ -13,17 +13,7 @@ from .ledger import Ledger, read_checkpoint, write_checkpoint
 from .toolbox import dispatch, images_in, tool_schemas, without_images
 from .volume import CaseVolume
 from .stopping import InformationGainTracker
-
-SYSTEM_PROMPT = (
-    "你是先心CT研究阅片助手。先完成结构和覆盖范围清点，逐项按18类核查条件检查原图。"
-    "掩膜接触、相近HU、连通分量数、体积比均只作为候选。PDA需峡部至肺动脉分叉的独立管腔及两个开口。"
-    "缺少可识别结构、完整覆盖、可信毫米尺度或原始HU时使用unknown或unevaluable。"
-    "supported/refuted必须引用已收到的原图EV编号、描述真实可识别解剖并声明核查范围。"
-    "refuted仅限完整可评价范围的反证，未检查不能成为阴性。最终调用submit_diagnosis，逐项提交18类四态。"
-    "不推测身份、病名文件名或未提供的真值。病例记忆仅来自冻结训练集。"
-    "工具原图与候选几何分别处理。完成最少轮次后可以stop_inspection(reason=no_more_useful_info)。"
-    "最终只允许submit_diagnosis；信心分数是未经校准的自报值。"
-)
+from .prompts import SYSTEM_PROMPT
 
 
 def code_fingerprint():
@@ -58,6 +48,7 @@ class ViewingSession:
         self.tracker = InformationGainTracker(budget)
         self.termination_reason = None
         self.failure = None
+        self.rule_diagnosis = None
         if resume:
             if self.checkpoint is None:
                 raise ValueError("恢复运行需要指定checkpoint")
@@ -73,6 +64,7 @@ class ViewingSession:
             self.prior_seconds = saved["elapsed_sec"]
             self.tracker = InformationGainTracker(budget, saved["stopping_state"])
             self.termination_reason = saved["termination_reason"]
+            self.rule_diagnosis = saved.get("rule_diagnosis")
             for name, value in saved["backend_state"].items():
                 setattr(self.backend, name, value)
             if isinstance(self.backend, RemoteBackend):
@@ -119,6 +111,10 @@ class ViewingSession:
             raise RuntimeError("诊断已提交，当前会话不再接收工具调用")
         if action.tool_name == "submit_diagnosis":
             self.final = self.ledger.validate_submission(action.arguments, self.vol)
+            if self.backend_config.backend_type == "deterministic" and self.identity["control_mode"] == "backend":
+                from .prototype_rules import synthesize_rule_diagnosis
+
+                self.rule_diagnosis = synthesize_rule_diagnosis(self.vol.profile(), self.ledger.entries)
             self.termination_reason = self.termination_reason or "agent_submitted"
             self.status = "completed"
             self.save()
@@ -155,7 +151,8 @@ class ViewingSession:
         self.status = prior_status
         entry = self.ledger.append(action, result, hit, key, time.monotonic() - started)
         hashes = [view["view_hash"] for view in result.get("views", [result]) if "view_hash" in view]
-        entry["info_gain"] = self.tracker.observe(json.dumps(hashes) if hashes else key, hit)
+        entry["info_gain"] = self.tracker.observe(json.dumps(hashes) if hashes else key, hit,
+            advance_round=getattr(self.backend, "round_complete", True))
         self.save()
         self.event("tool_completed", tool=action.tool_name, evidence_id=entry["evidence_id"], cache_hit=hit)
         return {"evidence": entry, "result": result, "remaining_tool_calls": self.budget.max_tool_calls - self.used_calls}
@@ -163,12 +160,13 @@ class ViewingSession:
     def save(self):
         if self.checkpoint is None:
             return
-        names = ("history", "tools", "system", "request_count", "request_limit", "input_tokens", "output_tokens", "usage_complete", "last_call") if isinstance(self.backend, RemoteBackend) else ("initial", "queue", "counter")
+        names = ("history", "tools", "system", "request_count", "request_limit", "input_tokens", "output_tokens", "usage_complete", "last_call") if isinstance(self.backend, RemoteBackend) else ("initial", "queue", "counter", "contacts", "zoom_queue", "round_complete", "stopped")
         state = {name: getattr(self.backend, name) for name in names if hasattr(self.backend, name)}
         write_checkpoint(self.checkpoint, {"schema_version": 1, "identity": self.identity,
             "ledger": self.ledger.entries, "used_calls": self.used_calls, "elapsed_sec": self.elapsed(),
             "final": self.final, "status": self.status, "pending_request": self.pending_request, "backend_state": state,
-            "stopping_state": self.tracker.state, "termination_reason": self.termination_reason, "failure": self.failure})
+            "stopping_state": self.tracker.state, "termination_reason": self.termination_reason, "failure": self.failure,
+            "rule_diagnosis": self.rule_diagnosis})
 
     def run(self):
         try:
@@ -205,6 +203,8 @@ class ViewingSession:
         return self.report()
 
     def report(self):
+        evidence_report = None if self.final is None else diagnosis_summary(self.final["judgments"], self.termination_reason, self.vol.metadata()["data_calibration_summary"], self.ledger.entries)
+        selected = self.rule_diagnosis if self.rule_diagnosis is not None else self.final.get("prototype_submission") if self.final else None
         return {"schema_version": 1, "research_ids": ["Q-3-agent-01", "Q-3-agent-02"],
                 "dataset": self.vol.case.dataset, "split": self.vol.case.split,
                 "case_fingerprint": self.vol.fingerprint, "mask_source": self.vol.case.mask_source,
@@ -217,5 +217,6 @@ class ViewingSession:
                 "intervention": self.intervention, "termination_reason": self.termination_reason,
                 "stopping": self.tracker.state, "failure": self.failure,
                 "minimum_rounds_completed": self.tracker.state["rounds"] >= self.budget.min_rounds,
-                "final_report": None if self.final is None else diagnosis_summary(self.final["judgments"], self.termination_reason, self.vol.metadata()["data_calibration_summary"], self.ledger.entries),
+                "final_report": {**selected, "termination_reason": self.termination_reason} if selected is not None else evidence_report,
+                "evidence_based_report": evidence_report,
                 "usage": self.backend.usage() if isinstance(self.backend, RemoteBackend) else {"model_requests": 0}}

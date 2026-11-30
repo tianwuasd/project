@@ -15,6 +15,9 @@ from chd_viewing_agent.toolbox import argument_model, tool_schemas
 from chd_viewing_agent.diagnosis import diagnosis_summary
 from chd_viewing_agent.knowledge import baseline_judgments
 from chd_viewing_agent.stopping import InformationGainTracker
+from chd_viewing_agent.knowledge import DISEASE_REQUIREMENTS, unmet_requirements
+from chd_viewing_agent.diagnosis import PrototypeSubmission
+from chd_viewing_agent.prototype_rules import CONTACT_THRESHOLDS_MM2
 
 
 class ContractChecks(unittest.TestCase):
@@ -71,6 +74,16 @@ class ContractChecks(unittest.TestCase):
             ast.parse(path.read_text(encoding="utf-8"), filename=path.name)
         deps = check_dependencies()["dependencies"]
         self.assertTrue(all(value for name, value in deps.items() if "optional" not in name))
+
+    def test_prototype_policy_and_budget(self):
+        self.assertEqual(Budget().max_tool_calls, 32)
+        self.assertEqual(Budget().max_rounds, 12)
+        self.assertEqual([code for code, policy in DISEASE_REQUIREMENTS.items() if policy["needs_orientation"]], ["RAA"])
+        self.assertFalse(any(row["needs_absolute_hu"] for row in DISEASE_REQUIREMENTS.values()))
+        self.assertFalse(unmet_requirements("ASD", {"hu_verified": False, "patient_orientation_verified": False}))
+        self.assertTrue(unmet_requirements("RAA", {"patient_orientation_verified": False}))
+        self.assertEqual(CONTACT_THRESHOLDS_MM2, {"VSD": 20., "ASD": 20., "PDA": 15., "APVC_ABNORMAL": 12.})
+        self.assertIn("diagnoses", PrototypeSubmission.model_json_schema()["properties"])
 
 
 if __name__ == "__main__":

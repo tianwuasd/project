@@ -4,10 +4,13 @@ class InformationGainTracker:
         self.budget = budget
         self.state = state or {"rounds": 0, "no_gain_rounds": 0, "seen": [], "gains": []}
 
-    def observe(self, key, cache_hit=False, state_changed=False):
+    def observe(self, key, cache_hit=False, state_changed=False, advance_round=True):
         gain = int(not cache_hit and (key not in self.state["seen"] or state_changed))
-        self.state["rounds"] += 1
-        self.state["no_gain_rounds"] = 0 if gain else self.state["no_gain_rounds"] + 1
+        self.state["pending_round_gain"] = self.state.get("pending_round_gain", 0) + gain
+        if advance_round:
+            self.state["rounds"] += 1
+            self.state["no_gain_rounds"] = 0 if self.state["pending_round_gain"] else self.state["no_gain_rounds"] + 1
+            self.state["pending_round_gain"] = 0
         if key not in self.state["seen"]:
             self.state["seen"].append(key)
         self.state["gains"].append(gain)

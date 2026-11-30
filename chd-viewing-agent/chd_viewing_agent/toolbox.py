@@ -8,10 +8,10 @@ from .geometry import centerline, components, contact, orthogonal_section
 from .rendering import get_volume_overview, render_cpr, render_local_zoom_strip, render_slice_view
 
 TOOLS = {
-    "get_volume_overview": (get_volume_overview, "全心结构可评价性清点及三原生正交切片，先执行此工具"),
-    "render_slice_view": (render_slice_view, "指定原生体素平面/层号/窗宽窗位的原图、轮廓和独立掩膜"),
+    "get_volume_overview": (get_volume_overview, "全心结构、五层轴位全景及物理比例冠位/矢状位图，先执行此工具"),
+    "render_slice_view": (render_slice_view, "指定原生体素平面与层号的物理比例原图，可开关轮廓"),
     "inspect_interface_contact": (contact, "6邻域掩膜接触面；不能单独用于PDA或其他疾病判断"),
-    "render_local_zoom_strip": (render_local_zoom_strip, "异常点连续5层原图、轮廓、独立掩膜与局部HU"),
+    "render_local_zoom_strip": (render_local_zoom_strip, "异常点五层局部图，上排原图、下排轮廓，返回相对血池对比度"),
     "components": (components, "结构掩膜6连通分量数；疾病需要全路径原图核实"),
     "centerline": (centerline, "指定结构与两个端点的局部骨架最短路径"),
     "orthogonal_section": (orthogonal_section, "指定中心与切向量的毫米正交管腔面积和等效口径"),
@@ -33,7 +33,7 @@ def tool_schemas():
     from .ledger import Submission
 
     result.append({"type": "function", "function": {"name": "submit_diagnosis",
-                  "description": "提交18类四态结论，supported/refuted需要原图证据和完整结构可评价性",
+                  "description": "提交最终诊断：overall_status、diagnoses（NO_ABNORMALITY或18类异常）、证据与确定性；兼容judgments四态格式",
                   "parameters": Submission.model_json_schema()}})
     result.append({"type": "function", "function": {"name": "stop_inspection", "description": "完成最少轮次后主动结束探索；随后仅根据已有证据提交最终判断",
         "parameters": {"type": "object", "additionalProperties": False, "properties": {"reason": {"type": "string", "enum": ["no_more_useful_info"]}}, "required": ["reason"]}}})

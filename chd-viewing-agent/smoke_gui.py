@@ -2,10 +2,12 @@
 import argparse
 import json
 from pathlib import Path
+from datetime import datetime
 import sys
 import time
 import threading
 import tkinter as tk
+from zoneinfo import ZoneInfo
 from unittest import TestCase
 
 from pydantic import ValidationError
@@ -55,7 +57,7 @@ def main():
     timer.start()
     checks.assertRaises(InterruptedError, job.run, [sys.executable, "-B", "-c", "import time; time.sleep(10)"], "", profile.workspace, 5)
     timer.join()
-    result = {"date": "2026-11-29", "model": "GPT-6", "identity": "先心agent项目助手1", "topic": "桌面短测",
+    result = {"date": datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat(), "model": "GPT-6", "identity": "先心agent项目助手1", "topic": "桌面短测",
               "python": sys.executable, "formats": ["JSON", "YAML", "TOML"], "desktop_tabs": 5,
               "unicode_subprocess": "passed", "cancel_owned_process": "passed",
               "clinical_cases": 0, "training_updates": 0, "model_calls": 0, "files_created": 0,

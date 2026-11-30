@@ -9,13 +9,13 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from .config_io import dumps_config, load_config_file
 
 
-def register_cleanup_paths(temporary, config_path, count, max_views_per_case=6):
+def register_cleanup_paths(temporary, config_path, count, max_views_per_case=32):
     temporary, config_path = Path(temporary), Path(config_path)
     if temporary.is_symlink():
         raise ValueError("本批目录不能是符号链接")
     temporary = temporary.resolve(strict=True)
     config_path = config_path.resolve(strict=True)
-    if config_path.parent != temporary or not 1 <= count <= 6 or not 3 <= max_views_per_case <= 16:
+    if config_path.parent != temporary or not 1 <= count <= 6 or not 3 <= max_views_per_case <= 32:
         raise ValueError("本批路径或病例数量无效")
     if {p.name for p in temporary.iterdir()} != {config_path.name}:
         raise ValueError("本批启动前目录中已有其他内容")
@@ -94,7 +94,7 @@ class ReadingPanel(ttk.Frame):
                 case["metadata"]["spacing_excel"] = str((source.parent / case["metadata"]["spacing_excel"]).resolve(strict=True))
         self.question.delete("1.0", "end")
         self.question.insert("1.0", self.data["question"])
-        self.phase.set(f"已选择{len(self.data['cases'])}例；每例模型上限{self.data.get('budget', {}).get('max_model_calls', 8)}次（含最终请求），视图上限{self.data.get('max_views_per_case', 6)}张；间距、方向与HU分别核实")
+        self.phase.set(f"已选择{len(self.data['cases'])}例；每例模型上限{self.data.get('budget', {}).get('max_model_calls', 16)}次（含最终请求），视图上限{self.data.get('max_views_per_case', 32)}张；先全心概览再局部核查")
 
     def start(self):
         self.owner.ensure_idle()
@@ -113,7 +113,7 @@ class ReadingPanel(ttk.Frame):
         source.write_text(dumps_config(self.data, source.suffix), encoding="utf-8")
         root = Path(__file__).resolve().parent.parent
         command = [self.owner.profile.worker_python, "-B", "-m", "chd_viewing_agent.reading_demo", "--config", self.config_path.get()]
-        temporary, owned = register_cleanup_paths(self.data["temporary"], self.config_path.get(), len(self.data["cases"]), self.data.get("max_views_per_case", 6))
+        temporary, owned = register_cleanup_paths(self.data["temporary"], self.config_path.get(), len(self.data["cases"]), self.data.get("max_views_per_case", 32))
 
         def execute(job):
             return run_with_cleanup(job, command, root, self.data.get("max_seconds", 1800) + 30, temporary, owned, report)

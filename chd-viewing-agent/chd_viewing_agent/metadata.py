@@ -88,25 +88,31 @@ def calibrate_intensity(array, hu_verified=False, hu_provenance="", mask=None):
     sample = np.asarray(array[tuple(slice(None, None, stride) for _ in array.shape)], dtype=np.float32)
     if not sample.size or not np.isfinite(sample).all():
         raise ValueError("强度采样为空或含非有限数值")
-    low, high = float(sample.min()), float(sample.max())
+    low, high = (float(array.min()), float(array.max())) if mask is not None else (float(sample.min()), float(sample.max()))
     verified = bool(hu_verified and hu_provenance.strip())
     mode = "verified_HU" if verified else "normalized_0_1_like" if low >= 0 and high <= 1 else "unsigned_12bit_like" if low >= 0 and high <= 4095 and high > 2000 else "hu_like_uncalibrated" if low <= -500 else "uncalibrated_intensity"
     selected = sample.ravel()
     if mask is not None:
-        sampled_mask = mask[tuple(slice(None, None, stride) for _ in mask.shape)]
-        selected = sample[sampled_mask > 0]
+        selected = array[mask > 0]
     elif selected.size:
         selected = selected[selected > np.percentile(selected, 30)]
     if not selected.size:
         raise ValueError("缺少可用于自适应显示的强度样本")
-    lo, hi = (-200., 600.) if verified else tuple(float(v) for v in np.percentile(selected, (5, 99)))
+    if verified:
+        lo, hi = -200., 600.
+    elif mode == "normalized_0_1_like":
+        lo, hi = max(0., float(np.percentile(selected, 2)) - .15), min(1., float(np.percentile(selected, 99)) + .05)
+    elif mode == "unsigned_12bit_like":
+        lo, hi = float(np.percentile(selected, 2)) - 250., float(np.percentile(selected, 99)) + 150.
+    else:
+        lo, hi = tuple(float(v) for v in np.percentile(selected, (2, 99)))
     if hi <= lo:
         lo, hi = low, high
     if hi <= lo:
         raise ValueError("当前强度域无法形成有效显示窗口")
-    return {"intensity_mode": mode, "hu_verified": verified, "range_is_sampled": True,
+    return {"intensity_mode": mode, "hu_verified": verified, "range_is_sampled": mask is None,
             "sampled_range": [low, high], "window": [lo, hi],
-            "reference_std": max(float(selected.std()), float(np.finfo(np.float32).eps)),
+            "reference_std": max(float(selected.std()), 1e-4),
             "calibration_basis": "verified_conversion_source" if verified else "sampled_range_hint_only"}
 
 
@@ -119,6 +125,30 @@ def orientation_hints(structures):
             hints.append({"pair": [a, b], "axis": axis, "delta_vox": delta})
     return {"centroid_consistency_hints": hints, "can_verify_patient_orientation": False,
             "caveat": "先心异构和转位可改变结构相对位置；质心符号不确定患者方向"}
+
+
+def assess_orientation(structures, spacing, header_axcodes):
+    def delta(a, b, axis):
+        if not all(structures.get(name, {}).get("present") for name in (a, b)):
+            return None
+        scale = spacing[axis] if spacing is not None else 1.
+        return round((structures[a]["centroid_vox"][axis] - structures[b]["centroid_vox"][axis]) * scale, 2)
+
+    dk, rv_la, pv_lv = delta("SVC", "IVC", 2), delta("RV", "LA", 1), delta("PV", "LV", 1)
+    rv_lv, ra_la = delta("RV", "LV", 0), delta("RA", "LA", 0)
+    ivotes = [value for value in (rv_lv, ra_la) if value is not None]
+    jvotes = ([rv_la] if rv_la is not None else []) + ([-pv_lv] if pv_lv is not None else [])
+    k_up = dk is None or dk > 0
+    if ivotes and jvotes and all(v > 0 for v in ivotes + jvotes) and k_up:
+        status = "verified_ras"
+    elif ivotes and jvotes and all(v < 0 for v in ivotes + jvotes) and k_up:
+        status = "verified_lps"
+    else:
+        status = "ambiguous"
+    return {"header_axcodes": list(header_axcodes), "orientation_status": status,
+        "deltas_mm" if spacing is not None else "deltas_vox": {"SVC_minus_IVC_dk": dk, "RV_minus_LA_dj": rv_la,
+            "RV_minus_LV_di": rv_lv, "RA_minus_LA_di": ra_la, "PV_minus_LV_dj": pv_lv},
+        "method": "prototype_anatomical_centroid_votes", "patient_world_affine_verified": False}
 
 
 def direction_labels(axis_codes, horizontal_axis, vertical_axis, vertical_reversed=False):

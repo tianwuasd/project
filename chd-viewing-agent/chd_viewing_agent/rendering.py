@@ -1,4 +1,4 @@
-# 2026-11-29 | GPT-6 / 先心agent项目助手1 | 原图、轮廓与独立掩膜视图
+# 2026-11-30 | GPT-6 / 先心agent项目助手1 | 指定demo的全心与局部视图
 import base64
 import hashlib
 import io
@@ -16,6 +16,34 @@ COLORS = ((0, 0, 0), (235, 64, 52), (52, 152, 235), (245, 166, 35), (46, 204, 11
           (255, 80, 180), (0, 210, 211), (180, 180, 90), (155, 89, 182), (142, 68, 173), (255, 230, 0))
 PLANES = {"axial": 2, "coronal": 1, "sagittal": 0}
 WINDOWS = {"vessel": (800, 200), "soft": (400, 40), "lung": (1500, -600)}
+STRUCTURE_COLORS = dict(zip(("LV", "RV", "LA", "RA", "AO", "PA", "Myo", "SVC", "IVC", "PV"), COLORS[1:]))
+
+
+def prototype_rgb(vol, ct, mask, width, level, overlay):
+    low, high = level - width / 2, level + width / 2
+    gray = np.uint8((np.clip(ct, low, high) - low) / max(high - low, 1e-6) * 255)
+    rgb = np.repeat(gray[:, :, None], 3, axis=2)
+    if overlay:
+        for name, label_id in vol.names.items():
+            region = mask == label_id
+            if not region.any():
+                continue
+            eroded = region.copy()
+            eroded[1:, :] &= region[:-1, :]
+            eroded[:-1, :] &= region[1:, :]
+            eroded[:, 1:] &= region[:, :-1]
+            eroded[:, :-1] &= region[:, 1:]
+            rgb[region & ~eroded] = STRUCTURE_COLORS[name]
+    return rgb
+
+
+def prototype_resize(image, plane, spacing, max_side):
+    spacing = np.ones(3) if spacing is None else spacing
+    axis = PLANES[plane]
+    remaining = [i for i in range(3) if i != axis]
+    physical = np.asarray(image.size) * np.asarray(spacing)[remaining]
+    target = tuple(max(32, round(float(value))) for value in physical * max_side / physical.max())
+    return image.resize(target, Image.Resampling.BILINEAR)
 
 
 def point_inside(vol, point):
@@ -31,7 +59,7 @@ def encode(image, meta, vol):
             "image_base64": base64.b64encode(raw).decode("ascii"), "view_hash": hashlib.sha256(raw).hexdigest(),
             "state": "supported", "scope": "rendered_native_voxel_view",
                 "raw_image": True, "diagnosis_state": "unknown",
-                "structure_palette": {name: list(COLORS[label_id]) for name, label_id in vol.names.items()},
+                "structure_palette": {name: list(STRUCTURE_COLORS[name]) for name in vol.names},
             "hu_window_interpretation": vol.intensity["intensity_mode"],
             "plane_convention": "原生体素轴；axial/coronal/sagittal为兼容名称，患者方向以affine为准"}
 
@@ -72,7 +100,7 @@ def panels(ct, mask, width, level, max_side, spacing=None, crosshair=None):
 def display_window(vol, window_width, window_level):
     if (window_width is None) != (window_level is None):
         raise ValueError("自定义窗口需要同时指定窗宽与窗位")
-    if window_width is None:
+    if window_width is None or not vol.intensity["hu_verified"]:
         low, high = vol.intensity["window"]
         return high - low, (low + high) / 2
     return window_width, window_level
@@ -80,50 +108,44 @@ def display_window(vol, window_width, window_level):
 
 def render_slice_view(vol: CaseVolume, plane: str, slice_index: int, window_width: float | None = None, window_level: float | None = None, overlay: bool = True, max_side: int = 384):
     window_width, window_level = display_window(vol, window_width, window_level)
+    if window_width <= 0 or not 64 <= max_side <= 1024:
+        raise ValueError("窗宽必须为正数，单图边长范围64至1024")
     axis = PLANES[plane]
     if slice_index < 0 or slice_index >= vol.ct.shape[axis]:
         raise ValueError("层号超出扫描范围")
     ct, label = [np.rot90(np.take(arr, slice_index, axis=axis)) for arr in (vol.ct, vol.label)]
-    axes = [i for i in range(3) if i != axis][::-1]
-    spacing = None if vol.spacing is None else vol.spacing[axes]
-    canvas = panels(ct, label, window_width, window_level, max_side, spacing)
+    canvas = prototype_resize(Image.fromarray(prototype_rgb(vol, ct, label, window_width, window_level, overlay)), plane, vol.spacing, max_side)
     axes_native = [i for i in range(3) if i != axis]
     labels = direction_labels(nib.aff2axcodes(vol.matrix) if vol.case.geometry == "verified_nifti_ras" else None, axes_native[0], axes_native[1], True)
     draw = ImageDraw.Draw(canvas)
     draw.text((2, canvas.height // 2), labels["left"], fill="white")
-    draw.text((canvas.width // 3 - 12, canvas.height // 2), labels["right"], fill="white")
-    draw.text((canvas.width // 6, 18), labels["top"], fill="white")
-    if not overlay:
-        tile_width = canvas.width // 3
-        canvas = canvas.crop((0, 0, tile_width, canvas.height))
-    ImageDraw.Draw(canvas).text((2, canvas.height - 16), f"{plane} index={slice_index} W/L={window_width:g}/{window_level:g}", fill="white")
+    draw.text((canvas.width - 12, canvas.height // 2), labels["right"], fill="white")
+    draw.rectangle((0, 0, canvas.width, 16), fill="black")
+    draw.text((4, 2), f"{plane} idx={slice_index} [{window_level-window_width/2:.2f},{window_level+window_width/2:.2f}]", fill="white")
     return encode(canvas, {"tool": "render_slice_view", "plane": plane, "voxel_axis": axis,
                           "slice_index": slice_index, "window_width": window_width, "window_level": window_level,
-                          "has_mask_panels": overlay, "patient_direction_labels": labels}, vol)
+                          "has_mask_panels": False, "overlay": overlay, "patient_direction_labels": labels}, vol)
 
 
-def render_local_zoom_strip(vol: CaseVolume, center_vox: list[float], struct_a: str, struct_b: str, half_size_vox: int = 32, window_width: float | None = None, window_level: float | None = None):
+def render_local_zoom_strip(vol: CaseVolume, center_vox: list[float], struct_a: str, struct_b: str, half_size_vox: int = 40, window_width: float | None = None, window_level: float | None = None):
     window_width, window_level = display_window(vol, window_width, window_level)
     point_inside(vol, center_vox)
     if half_size_vox < 1 or half_size_vox > 128:
         raise ValueError("局部半宽范围1至128体素")
     center = np.rint(center_vox).astype(int).tolist()
-    box = [slice(max(0, c - half_size_vox), min(vol.ct.shape[i], c + half_size_vox + 1)) for i, c in enumerate(center)]
-    indices = sorted(set(int(np.clip(center[2] + dz, 0, vol.ct.shape[2] - 1)) for dz in (-4, -2, 0, 2, 4)))
-    tiles = []
-    for index in indices:
+    box = [slice(max(0, c - half_size_vox), min(vol.ct.shape[i], c + half_size_vox)) for i, c in enumerate(center)]
+    indices = [int(np.clip(center[2] + dz, 0, vol.ct.shape[2] - 1)) for dz in (-4, -2, 0, 2, 4)]
+    canvas = Image.new("RGB", (len(indices) * 128, 276))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((4, 3), f"Zoom {struct_a}-{struct_b} top=raw bottom=contour", fill="white")
+    for column, index in enumerate(indices):
         ct = np.rot90(vol.ct[box[0], box[1], index])
         mask = np.rot90(vol.label[box[0], box[1], index])
-        tiles.append(panels(ct, mask, window_width, window_level, 160,
-                            None if vol.spacing is None else vol.spacing[[1, 0]],
-                            [ct.shape[0] - 1 - (center[1] - box[1].start), center[0] - box[0].start]))
-    canvas = Image.new("RGB", (max(t.width for t in tiles), sum(t.height for t in tiles)))
-    y = 0
-    for index, tile in zip(indices, tiles):
-        canvas.paste(tile, (0, y))
-        ImageDraw.Draw(canvas).text((2, y + tile.height - 16), f"native z={index}", fill="white")
-        y += tile.height
-    crop = tuple(box)
+        for row in range(2):
+            tile = Image.fromarray(prototype_rgb(vol, ct, mask, window_width, window_level, bool(row))).resize((128, 128), Image.Resampling.BILINEAR)
+            canvas.paste(tile, (column * 128, 20 + row * 128))
+        draw.text((column * 128 + 4, 22), f"z={index}", fill="yellow")
+    crop = tuple(slice(max(0, c - 16), min(vol.ct.shape[i], c + 16)) for i, c in enumerate(center))
     means = {}
     for name in (struct_a, struct_b):
         values = vol.ct[crop][vol.label[crop] == vol.names[name]] if name in vol.names else np.empty(0)
@@ -134,6 +156,8 @@ def render_local_zoom_strip(vol: CaseVolume, center_vox: list[float], struct_a: 
                 "hu_means": means if vol.intensity["hu_verified"] else {name: None for name in means},
                 "original_intensity_means": means,
                 "relative_contrast_diff": None if difference is None else difference / vol.intensity["reference_std"],
+                "continuity_hint": "high_blood_pool_continuity" if difference is not None and difference / vol.intensity["reference_std"] < .8 else "moderate_or_boundary_contrast",
+                "layout": "top_raw_bottom_contour", "z_offsets": [-4, -2, 0, 2, 4],
                 "window_width": window_width, "window_level": window_level,
                 "roi_bbox_vox": [[s.start, s.stop] for s in box],
                 "interpretation": "相近HU与掩膜相贴均不能单独证明连续管腔"}, vol)
@@ -170,7 +194,23 @@ def render_cpr(vol: CaseVolume, path_vox: list[list[float]], width_mm: float = 2
 
 
 def get_volume_overview(vol: CaseVolume):
-    center = [(s.start + s.stop - 1) // 2 for s in vol.bbox]
-    views = [render_slice_view(vol, plane, center[axis]) for plane, axis in PLANES.items()]
+    center = [(s.start + s.stop) // 2 for s in vol.bbox]
+    bz = vol.bbox[2]
+    indices = [int(round(bz.start + fraction * (bz.stop - bz.start - 1))) for fraction in (.15, .35, .50, .65, .85)]
+    width, level = display_window(vol, None, None)
+    canvas = Image.new("RGB", (800, 178))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((4, 2), f"Whole-Heart Axial Coverage z={indices}", fill="white")
+    for column, index in enumerate(indices):
+        ct = np.rot90(vol.ct[vol.bbox[0], vol.bbox[1], index])
+        mask = np.rot90(vol.label[vol.bbox[0], vol.bbox[1], index])
+        tile = Image.fromarray(prototype_rgb(vol, ct, mask, width, level, True)).resize((160, 160), Image.Resampling.BILINEAR)
+        canvas.paste(tile, (column * 160, 18))
+        draw.text((column * 160 + 4, 20), f"z={index}", fill="yellow")
+    strip = encode(canvas, {"tool": "get_volume_overview", "view": "whole_heart_axial_strip", "voxel_axis": 2,
+        "axial_slices": indices, "heart_z_fraction_range": [.15, .85], "window_width": width,
+        "window_level": level, "overview_is_sampled": True}, vol)
+    views = [strip, render_slice_view(vol, "coronal", center[1]), render_slice_view(vol, "sagittal", center[0])]
     return {"tool": "get_volume_overview", "state": "supported", "scope": "mask_inventory",
-            "profile": vol.profile(), "views": views, "center_slices_xyz": center, **vol.metadata()}
+            "profile": vol.profile(), "views": views, "center_slices_xyz": center,
+            "whole_heart_bbox_vox": [[s.start, s.stop] for s in vol.bbox], **vol.metadata()}

@@ -36,12 +36,14 @@ def contact(vol: CaseVolume, struct_a: str, struct_b: str):
             axes = [x for x in range(3) if x != axis]
             area += count * np.linalg.norm(np.cross(vol.matrix[:3, axes[0]], vol.matrix[:3, axes[1]]))
     center = weighted / total if total else None
+    relative_z = None if center is None else float((center[2] - vol.bbox[2].start) / max(1, vol.bbox[2].stop - vol.bbox[2].start))
     return {"state": "supported" if total else "refuted", "scope": "mask_adjacency",
             "pair": [struct_a, struct_b], "contact_faces": total,
             "contact_area_mm2": None if vol.matrix is None else float(area),
             "center_vox": None if center is None else center.tolist(),
             "center_mm": None if center is None else vol.coordinates(center),
             "key_slices_xyz": None if center is None else np.rint(center).astype(int).tolist(),
+            "relative_z_in_heart": relative_z,
             "diagnosis_state": "unknown", "reason": "体素邻接结果；交通管腔及疾病仍需原图与开口核查", **vol.metadata()}
 
 

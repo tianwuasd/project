@@ -1,9 +1,9 @@
 # CHD Viewing Agent
 
-日期：2026-11-29（Asia/Shanghai）。模型：GPT-6；身份：先心agent项目助手1。
+日期：2026-11-30（Asia/Shanghai）。模型：GPT-6；身份：先心agent项目助手1。
 研究编号：**Q-3-agent-01**（主动检查）、**Q-3-agent-02**（概念学习），沿用2026-11-29五阶段医师式闭环。
 
-本工程提供先心CT研究工具、可追溯证据账本、多后端工具调用及独立评价。确定性模式按照解剖清单获取几何证据，疾病状态保留`unknown`或`unevaluable`。模型模式的解剖解释需研究人员复核。
+本工程提供先心CT研究工具、可追溯证据账本、多后端工具调用及独立评价。默认先浏览全心，再按异常界面选择局部核查，最多12轮、32次工具请求，连续2轮无新增证据时结束探索，最终提交诊断及证据。确定性模式复用指定原型的VSD、ASD、PDA、APVC四项几何规则；模型模式可判断18类词表。规则分数与模型信心均未校准，结果需研究人员复核。
 
 ## 安装与检查
 
@@ -43,9 +43,9 @@ Slicer须由使用者启动带本机接口的程序。界面读取当前场景�
 
 无文件、无模型调用的界面检查：`python -B smoke_gui.py`。真实登录短测只在获得明确许可后运行`smoke_gui.py --live --directory <已批准私有目录>`，固定两次普通文字请求、三份格式配置及一份验收记录；配置文件完成后删除。真实Tk、三种配置格式、Codex文字请求及本机Slicer载入已经实际执行；GUI常驻病例工具整例运行、其他厂商真实调用和正式临床模型性能分别保留未验收状态。
 
-影像问答仅在明确授权后使用私有批次配置，接受1至6例输入，病例包含`image`及可选的`metadata`、空间和HU核实字段。参考`configs/reading.example.json`，独立指定`temporary`、`report`、`question`和`allow_openai_images=true`；示例默认不授权传输。批次配置可用JSON/YAML/TOML。运行入口为`python -B gui.py --profile <私有界面配置> --reading-config <私有批次配置>`，点击“开始所选病例看片”；明确需要自动开始时添加`--start-reading`。执行器必须具备数值依赖。灰度拼图使用匿名顺序编号，首轮为三原生轴各九层，后续由模型在每轮选择最多三个中心附近的连续五层。重复视图复用，不生成新文件；请求仍计入工具预算。仅发送PNG与脱敏视图元数据，不读取标签或诊断表。
+影像问答仅在明确授权后使用私有批次配置，接受1至6例输入，病例包含`image`及可选的`metadata`、空间和HU核实字段。参考`configs/reading.example.json`，独立指定`temporary`、`report`、`question`和`allow_openai_images=true`；示例默认不授权传输。批次配置可用JSON/YAML/TOML。运行入口为`python -B gui.py --profile <私有界面配置> --reading-config <私有批次配置>`，点击“开始所选病例看片”；明确需要自动开始时添加`--start-reading`。执行器必须具备数值依赖。灰度拼图使用匿名顺序编号，首轮为Z轴15%、35%、50%、65%、85%五层与另外两轴中心图；后续由模型在每轮选择最多三个中心，查看偏移−4、−2、0、2、4的五层。重复视图复用，不生成新文件；请求仍计入工具预算。仅发送PNG与脱敏视图元数据，不读取标签或诊断表。
 
-`budget.max_model_calls`包含全部探索及最终收口请求，默认8次；`max_views_per_case`默认6张，最多16张；`min_rounds/max_rounds/no_gain_patience`默认2/8/2。所有上限均需纳入对应批次授权。达到轮次、视图、工具上限或连续无新增证据后，使用总预算内预留的一次模型请求生成18类四态、诊断候选、证据及未校准信心，禁止额外追加请求。模型在最少轮次前未选择新视图时，继续在预算内请求，预算不足则明确记录未完成最少轮次。`indeterminate`不会自动转换为正常。调用或协议失败保留失败原因和已有观察，立即停止；不保证失败调用生成有效诊断。
+`budget.max_model_calls`包含全部探索及最终提交请求，默认16次；`max_views_per_case`默认32张、最多32张；`min_rounds/max_rounds/no_gain_patience`默认2/12/2。所有上限均需纳入对应批次授权。达到轮次、视图、工具上限或连续无新增证据后，使用总预算内预留的一次模型请求生成`NO_ABNORMALITY`或18类词表中的异常组合，每项附真实证据、确定性等级、0至1分数和理由。缺少所需结构类别时单列`unevaluable_diseases`。最终合同见`configs/reading.schema.json`。调用或协议失败保留失败原因和已有观察，立即停止；失败请求不能保证生成有效诊断。
 
 影像调用禁用CLI命令、MCP应用、插件、浏览、图像读取工具和子agent等能力，直接通过`--image`附图；同时记录完整的已完成事件类型。待办事件和非致命通知属于文字运行元数据，保留通知内容；命令、文件修改、MCP、协作及网页检索等非文字事件触发停止。具体能力受所用CLI版本影响，必须核实实际事件。结构化输出取最终一条Agent消息，避免把过程文字混入JSON。Slicer本机HTTP接口直接返回执行结果的JSON值，使用真实接口协议解析。
 
@@ -84,7 +84,7 @@ XY优先使用Excel间距，随后采用具备来源的`manifest_spacing_mm`或�
 
 可用CLI覆盖间距来源：`--spacing-excel <私有表> --metadata-key <表内键> --axis-mapping-source <核实说明>`。轮次可用`--min-rounds`、`--max-rounds`及`--no-gain-patience`覆盖；均放在子命令之前。
 
-强度范围只标记`normalized_0_1_like`、`unsigned_12bit_like`、`hu_like_uncalibrated`等提示，标注为有界采样，禁止据此减1024或宣布HU校准。开启`hu_verified`还须提供`metadata.hu_provenance`，记录真实转换核实来源。未校准图像使用缓存的自适应窗口及相对对比度；已核实HU使用标准窗口。三方向切片按物理间距保持纵横比；Z为估计值时同样保留说明。
+强度范围只标记`normalized_0_1_like`、`unsigned_12bit_like`、`hu_like_uncalibrated`等提示，返回实际采样范围及来源。掩膜工具复用完整体积范围和前景强度统计；原始CT影像问答使用有界采样。归一化和12-bit自适应窗口按原型公式计算；开启`hu_verified`还须提供`metadata.hu_provenance`，记录真实转换核实来源，灰度范围本身不能证明HU校准。未校准图像使用自适应窗口及相对对比度；已核实HU使用标准窗口。三方向切片按物理间距保持纵横比；Z为估计值时同样保留说明。
 
 ## 运行与宿主工具
 
@@ -100,7 +100,7 @@ python -B run.py --config private/config.local.json --dataset imagechd --case-id
 
 `demo/viewing_cli.py`、`demo/run_demo.py`、`demo/run_viewing_eval.py`共用同一入口。`--config`取代原型中的机器默认路径；阶段1的`knowledge`、阶段2冻结训练记忆、阶段3–4的`run`、阶段5的`evaluate --learn`分别显式调用。
 
-`tool NAME --arguments JSON --include-images`返回真实PNG的Base64及元数据。普通CLI默认只输出元数据。`host`提供常驻JSON行协议，保持同病例体积及工具缓存：每行输入`AgentAction`，每行输出真实工具结果及图像。宿主应首先读取库存与工具协议，然后提交工具调用；`submit_diagnosis`完成18类四态判断。
+`tool NAME --arguments JSON --include-images`返回真实PNG的Base64及元数据。普通CLI默认只输出元数据。`host`提供常驻JSON行协议，保持同病例体积及工具缓存：每行输入`AgentAction`，每行输出真实工具结果及图像。宿主首先浏览全心及工具协议，然后主动选择局部工具；`submit_diagnosis`接受最终诊断合同，并兼容已有18类四态`judgments`格式。
 
 ```json
 {"tool_name":"inspect_interface_contact","arguments":{"struct_a":"AO","struct_b":"PA"},"call_id":"inspection-1"}
@@ -120,7 +120,7 @@ MCP首次工具必须为`get_volume_overview`。同一服务绑定一个明确�
 
 |配置值|条件|
 |---|---|
-|`deterministic`|CPU固定清单；接触结果只表达掩膜邻接|
+|`deterministic`|CPU全心概览、关键界面初筛、按接触面积排序局部核查及四项原型规则；结果标注`deterministic_geometry_rules`|
 |`openai_compat`|配置完整`/v1`根地址及模型；支持Ollama/vLLM/LM Studio等图像与工具兼容服务|
 |`anthropic`|根地址、模型、密钥环境变量；Messages `tool_use/tool_result`|
 |`gemini`|版本根地址、模型、密钥环境变量；保留完整模型响应与函数调用上下文|
@@ -132,13 +132,13 @@ MCP首次工具必须为`get_volume_overview`。同一服务绑定一个明确�
 
 ## 证据、预算与恢复
 
-日期：2026-11-29；模型：GPT-6；身份：先心agent项目助手1。本轮新增轮次、连续无新增证据与最终收口状态，均写入检查点；新证据计数使用视图摘要或工具参数，表示观察去重，不能作为已经验证的临床信息增益。`stop_inspection`在最少轮次后接受`no_more_useful_info`。最终阶段仅开放`submit_diagnosis`，HTTP重试与CLI请求计入同一总模型预算；最终请求不会突破该上限。模型或规则信心保持未校准标记。18类全部具有完整反证时才输出`no_abnormality`，其余没有阳性证据的情况输出`indeterminate`。
+日期：2026-11-30；模型：GPT-6；身份：先心agent项目助手1。默认12轮、32工具、连续2轮无新增证据早停，轮次、已观察界面、待核查局部队列及最终提交状态均写入检查点。确定性初筛的多次工具请求计为同一规划轮，实际请求逐次计数。新证据计数使用视图摘要或工具参数，表示观察去重，不能作为已经验证的临床信息增益。`stop_inspection`在最少轮次后接受`no_more_useful_info`。最终阶段仅开放`submit_diagnosis`，HTTP重试与CLI请求计入同一总模型预算；最终请求不会突破该上限。主结果`final_report`按原型输出异常组合或`NO_ABNORMALITY`，每项包含证据和未校准确定性；兼容四态结果另保留于`evidence_based_report`。
 
-每项证据包含EV编号、工具版本、参数、坐标来源、切片/窗宽窗位、视图摘要、四态及剩余预算。疾病肯定/否定必须引用原图，满足所需结构、HU、毫米尺度与完整范围；PDA另需局部管腔观察及峡部/分叉/两个开口标志。标志和观察来自阅片者或模型，仍需人工复核。结构缺如、相贴及接触面积均不能单独证明疾病。RAA侧别需要可信患者方向。
+每项证据包含EV编号、工具版本、参数、坐标来源、切片/显示窗、视图摘要及剩余预算。18类分别声明`needs_orientation`与`needs_absolute_hu`，当前仅RAA要求患者方向，18类形态定义均不统一要求绝对HU。全心五层拼图为800×178；冠位及矢状位按间距调整比例；局部图为640×276，上排原图、下排轮廓。VSD/ASD/PDA/APVC规则阈值分别为20/20/15/12mm²，PDA相对高度0.62，局部相对对比度0.8，评分公式保持原型原值。规则输出标注`uncalibrated_rule`，模型输出标注`uncalibrated_model`。接触面积反映掩膜邻接，临床连接仍需原图开口和完整路径核实；规则分数不能当作诊断准确率。完整提示词见`chd_viewing_agent/prompts.py`，迁移对应关系见`docs/2026-11-30_GPT-6_先心agent项目助手1_全心阅片迁移.md`。
 
 全心清点计入工具预算，重复调用也计入请求预算并标记缓存命中，失败工具同样消耗请求次数，模型请求含限流重试另行计数。单病例共享CT/掩膜及有界LRU结果缓存。RAM同时遵守任务上限、项目100GiB上限和整机80%使用上限：每次检查按真实总内存/可用内存预留至少20%整机容量，再扣除拟申请工作集。检查为软件采样保护，无法保证两个检查点之间的瞬时峰值。CPU工具无GPU需求；loopback模型可配置gpu_uuid/gpu_min_free_mb等待可用显存，cancel_file或Ctrl+C可取消，日志标记waiting_gpu，检查不预留GPU。外部模型服务的显存分配由其部署端管理。
 
-内存受限时可在病例清单显式提供`roi_vox`，例如三个半开区间。NIfTI代理只读取对应局部区域，工具返回`voxel_origin_in_source`及`coverage=partial_roi`；局部体素坐标加偏移可还原源图体素坐标。局部输入的完整病例疾病状态保留unknown/unevaluable。
+内存受限时可在病例清单显式提供`roi_vox`，例如三个半开区间。NIfTI代理只读取对应局部区域，工具返回`voxel_origin_in_source`及`coverage=partial_roi`；局部体素坐标加偏移可还原源图体素坐标。最终结论需要说明实际覆盖范围；局部未见异常不能证明完整病例正常。
 
 显式添加`--checkpoint private/session.local.json`保存原子恢复文件，`--resume`核对病例指纹、代码摘要、预算、后端及记忆上下文。恢复保留工具计数、证据编号、累计时间和非图像工具缓存。进程恢复需要重新读取当前病例体积，结果图像按需重建。网络请求未确认时拒绝自动恢复，避免自动重复计费。恢复文件含私有证据和模型上下文，禁止公开。
 
@@ -164,7 +164,9 @@ python -B run.py --config private/config.local.json --dataset imagechd --case-id
 
 另已在同一数值解释器实际完成一例原始CT局部的Codex登录联调：读取Excel间距、自适应物理比例渲染、模型连续三轮选择追加视图、实际EV证据返回，达到6次视图上限后，第四次模型请求按仅允许submit_diagnosis的最终合同生成18类报告。此为宿主JSON动作接口；未读取标签或诊断真值，局部18类均为unevaluable，整体indeterminate。约123秒，读取与CLI进程树可观测RSS采样约223MiB；软件采样不包含全部瞬时峰值和服务端资源。6张PNG、配置和进度共8文件已清理。测试后仅补充保存每轮请求和工具结果的审计字段，没有再次调用模型。其他厂商、MCP、整例诊断性能和本轮Slicer显示修改仍未做真实联调。
 
-50%提速和8秒为未完成同口径实测的目标。完整临床诊断性能、真实VLM/厂商API/宿主联调、GPU平台和全量队列的验收状态分别记录。未核实数据集重叠前不称独立外部验证。
+2026-11-30完成一例完整体积的CPU工具验证：主流程6次工具请求、4轮、18.078秒，采样RSS峰值约654MiB，同一份真实工具证据输入原型与正式工程，诊断代码、等级、分数和亚型一致。同批余下2次工具请求复核最终图像布局，7.546秒，确认800×178概览、345×384物理比例冠位/矢状位及640×276局部图、五层偏移和裁剪边界。累计8次工具请求、25.624秒，图像只在内存中生成，零临时文件。使用现有GT掩膜辅助，未读取疾病真值，未调用模型；该结果验证工具流程与公式迁移，不代表诊断准确率。
+
+50%提速和8秒为未完成同口径实测的目标。完整临床诊断性能、本次迁移后的真实VLM/厂商API/MCP、GPU平台和全量队列仍未验收。未核实数据集重叠前不称独立外部验证。
 
 ## 获取与更新
 

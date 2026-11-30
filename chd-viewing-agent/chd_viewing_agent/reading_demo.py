@@ -22,6 +22,7 @@ from .diagnosis import ExplorationAssessment, diagnosis_summary, validate_visual
 from .knowledge import textbook
 from .metadata import calibrate_intensity, direction_labels, resolve_spacing
 from .stopping import InformationGainTracker
+from .prompts import SYSTEM_PROMPT
 from .workbench import SlicerConnection, WorkbenchProfile
 
 
@@ -49,8 +50,8 @@ class ReadingConfig(Contract):
     max_seconds: float = 1800
     continue_zero_call_failure: bool = False
     continue_remaining_budget: bool = False
-    budget: Budget = Budget(ram_gb=6, max_seconds=120, max_model_calls=8, max_tool_calls=16)
-    max_views_per_case: int = Field(default=6, ge=3, le=16)
+    budget: Budget = Budget(ram_gb=6, max_seconds=120, max_model_calls=16, max_tool_calls=32)
+    max_views_per_case: int = Field(default=32, ge=3, le=32)
     max_requests_per_round: int = Field(default=3, ge=1, le=3)
     show_slicer: bool = True
     report_limit_kb: int = Field(default=300, ge=10, le=300)
@@ -74,7 +75,10 @@ def create_sheet(array, axis, indices, window, destination, config, calibration=
     resource_check(config, 24 * 1024**2)
     if destination.exists():
         raise FileExistsError(destination)
-    sheet = Image.new("L", (1536, 1608), 0)
+    columns = len(indices) if len(indices) <= 5 else 3
+    rows = int(np.ceil(len(indices) / columns))
+    tile_side = 160 if len(indices) == 5 else 384 if len(indices) == 1 else 512
+    sheet = Image.new("L", (columns * tile_side, rows * (tile_side + 24)), 0)
     draw = ImageDraw.Draw(sheet)
     low, high = window
     for ordinal, index in enumerate(indices):
@@ -86,17 +90,19 @@ def create_sheet(array, axis, indices, window, destination, config, calibration=
         spacing = None if calibration is None else calibration.get("spacing_mm")
         axes = [i for i in range(3) if i != axis]
         physical = np.asarray([tile.width, tile.height]) * (np.asarray(spacing)[axes] if spacing else 1)
-        target = tuple(max(1, round(v)) for v in physical * 512 / physical.max())
+        target = tuple(max(1, round(v)) for v in physical * tile_side / physical.max())
         tile = tile.resize(target, Image.Resampling.BILINEAR)
-        x, y = (ordinal % 3) * 512, (ordinal // 3) * 536
-        sheet.paste(tile, (x + (512 - tile.width) // 2, y + 24 + (512 - tile.height) // 2))
+        x, y = (ordinal % columns) * tile_side, (ordinal // columns) * (tile_side + 24)
+        sheet.paste(tile, (x + (tile_side - tile.width) // 2, y + 24 + (tile_side - tile.height) // 2))
         mode = "unverified" if calibration is None else calibration["intensity_mode"]
         draw.text((x + 6, y + 4), f"axis={axis} index={int(index)} | {mode}", fill=255)
         labels = direction_labels(None if calibration is None else calibration.get("axis_codes"), axes[0], axes[1])
-        draw.text((x + 2, y + 270), labels["left"], fill=255)
-        draw.text((x + 500, y + 270), labels["right"], fill=255)
-        draw.text((x + 256, y + 24), labels["top"], fill=255)
-        draw.text((x + 256, y + 520), labels["bottom"], fill=255)
+        draw.text((x + 2, y + 24 + tile_side // 2), labels["left"], fill=255)
+        draw.text((x + tile_side - 12, y + 24 + tile_side // 2), labels["right"], fill=255)
+        draw.text((x + tile_side // 2, y + 24), labels["top"], fill=255)
+        draw.text((x + tile_side // 2, y + tile_side + 8), labels["bottom"], fill=255)
+    if sum(p.stat().st_size for p in config.temporary.iterdir() if p.is_file()) + 3 * 1024**2 > 150 * 1024**2:
+        raise MemoryError("本批临时文件容量不足以新增图像")
     sheet.save(destination, format="PNG")
     if destination.stat().st_size > 3 * 1024**2:
         raise ValueError("灰度拼图超过已批准的单文件范围")
@@ -196,13 +202,7 @@ def run(config: ReadingConfig):
     slicer_process = psutil.Process(connection.status()["pid"]) if config.show_slicer else None
     schema = Path(__file__).resolve().parent.parent / "configs" / "reading.schema.json"
     action_schema = schema.with_name("reading.action.schema.json")
-    system = ("你是先心CT研究阅片助手，实际观察附图。只使用附图和本次文字，不读取文件，不使用工具，不检索病例。"
-              "axis0/1/2为原生数组轴；间距、方向和HU分别依据metadata中的核实状态。质心关系和灰度范围不能确定患者方向或HU。"
-              "不要依据心腔相对大小、血管相贴单独确诊。VSD/ASD需直接间隔开口证据，PDA需独立管腔及两端开口，异常回流需连续路径。"
-              "抽样未见异常不能判定正常。给出具体观察、诊断意见、鉴别与不足；证据不够则unknown或unevaluable。"
-              "可以在requests请求至多三个axis/index中心，供追加相邻连续切片；充分检查后可声明no_more_useful_info。"
-              "探索阶段仅输出inspect_slices或stop_inspection动作及所见，不重复生成最终报告。最终阶段仅允许submit_diagnosis，逐项提交18类judgments，引用EV编号并区分候选与确诊。HU或毫米尺度未核实的候选保留unknown，抽样未见异常不能refuted。"
-              "certainty_score为未经校准的模型自报信心。最终阶段requests必须为空。输出严格符合JSON schema的中文内容。")
+    system = SYSTEM_PROMPT + "本宿主直接提供PNG和脱敏元数据。axis0/1/2为原生数组轴。探索阶段以inspect_slices/requests提出程序动作，最多三个axis/index中心；只输出动作与所见。不要执行CLI命令、读取文件或检索病例。最终阶段以submit_diagnosis输出整体状态、诊断列表、证据和确定性，requests为空；严格符合当前阶段JSON schema。"
     profile = WorkbenchProfile(workspace=temporary, budget=config.budget, system_prompt=system)
     active_job = None
     next_resource_sample = 0
@@ -284,7 +284,7 @@ def run(config: ReadingConfig):
         window = tuple(calibration["window"])
         evidence, paths = [], []
         for axis in range(3):
-            indices = np.linspace(max(0, int(array.shape[axis] * .05)), min(array.shape[axis] - 1, int(array.shape[axis] * .95)), 9).astype(int)
+            indices = np.asarray([round(fraction * (array.shape[axis] - 1)) for fraction in (.15, .35, .50, .65, .85)]) if axis == 2 else np.asarray([array.shape[axis] // 2])
             path = temporary / f"case{ordinal:02d}_overview_axis{axis}.png"
             evidence.append({"evidence_id": f"EV_{len(evidence) + 1:04d}", **create_sheet(array, axis, indices, window, path, config, calibration)})
             evidence[-1]["source_indices"] = [int(index) + origin[axis] for index in indices]
@@ -348,7 +348,7 @@ def run(config: ReadingConfig):
                 axis, center = request["axis"], request["index"]
                 if not 0 <= center < array.shape[axis]:
                     raise ValueError("模型追加视图请求越界")
-                indices = sorted(set(int(np.clip(center + delta, 0, array.shape[axis] - 1)) for delta in (-2, -1, 0, 1, 2)))
+                indices = [int(np.clip(center + delta, 0, array.shape[axis] - 1)) for delta in (-4, -2, 0, 2, 4)]
                 key = json.dumps([axis, indices, window])
                 repeated = key in executed
                 if case_tools >= config.budget.max_tool_calls:
@@ -373,7 +373,7 @@ def run(config: ReadingConfig):
                     "evidence_id": matching["evidence_id"], "view_hash": matching["view_hash"], "cache_hit": repeated})
             tracker.observe(json.dumps(sorted(new_keys)) if new_keys else "repeated_views", cache_hit=not new_keys)
             save()
-        final_report = diagnosis_summary(assessment["judgments"], termination, calibration, evidence)
+        final_report = {**assessment["prototype_submission"], "termination_reason": termination} if "prototype_submission" in assessment else diagnosis_summary(assessment["judgments"], termination, calibration, evidence)
         state["cases"].append({"ordinal": ordinal, "assessment": assessment, "evidence": evidence, "calls": calls, "display": display,
                                "coverage": "sampled_slices", "mask_used": False, "calibration": calibration,
                                "final_report": final_report, "stopping": tracker.state, "tool_results": tool_results,

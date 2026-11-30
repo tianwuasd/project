@@ -1,8 +1,62 @@
 # 2026-11-29 | GPT-6 / 先心agent项目助手1 | 最终报告与未校准确定性语义
-from .knowledge import SPECS
+from .knowledge import SPECS, unmet_requirements
 from .contracts import Contract, Judgment
-from pydantic import Field
+from pydantic import Field, model_validator
 from typing import Literal
+
+
+# 2026-11-30 | GPT-6 / 先心agent项目助手1 | 原型最终诊断合同
+class PrototypeDiagnosis(Contract):
+    code: str
+    certainty_level: Literal["high", "medium", "low"]
+    certainty_score: float = Field(ge=0, le=1)
+    rationale: str
+    evidence_ids: tuple[str, ...]
+    subtype_hint: str | None = None
+
+
+class PrototypeSubmission(Contract):
+    overall_status: Literal["abnormality_detected", "no_abnormality"]
+    diagnoses: tuple[PrototypeDiagnosis, ...] = Field(min_length=1)
+    unevaluable_diseases: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def diagnosis_contract(self):
+        codes = [row.code for row in self.diagnoses]
+        if len(codes) != len(set(codes)) or not set(codes) <= set(SPECS) | {"NO_ABNORMALITY"}:
+            raise ValueError("诊断代码必须来自18类词表或NO_ABNORMALITY，且不重复")
+        if self.overall_status == "no_abnormality" and codes != ["NO_ABNORMALITY"]:
+            raise ValueError("无异常结论必须只含NO_ABNORMALITY")
+        if self.overall_status == "abnormality_detected" and "NO_ABNORMALITY" in codes:
+            raise ValueError("异常诊断不能同时包含NO_ABNORMALITY")
+        if not set(self.unevaluable_diseases) <= set(SPECS) or set(codes) & set(self.unevaluable_diseases):
+            raise ValueError("不可评价项必须属于18类且不能与诊断重复")
+        return self
+
+
+def validate_prototype_submission(raw, evidence, calibration, available_structures=None):
+    result = PrototypeSubmission.model_validate(raw).model_dump(mode="json")
+    indexed = {row["evidence_id"]: row for row in evidence}
+    for diagnosis in result["diagnoses"]:
+        code = diagnosis["code"]
+        if not diagnosis["evidence_ids"] or not set(diagnosis["evidence_ids"]) <= indexed.keys():
+            raise ValueError("最终诊断必须引用真实存在的证据")
+        if code != "NO_ABNORMALITY":
+            missing = set(SPECS[code][0]) - set(available_structures) if available_structures is not None else set()
+            if missing:
+                raise ValueError("当前数据集缺少该诊断所需结构类别")
+            reasons = unmet_requirements(code, calibration)
+            if reasons:
+                raise ValueError("；".join(reasons))
+        diagnosis["certainty_rationale"] = diagnosis["rationale"]
+        diagnosis["supporting_evidence"] = []
+        for identifier in diagnosis["evidence_ids"]:
+            entry = indexed[identifier]
+            details = entry.get("result", entry)
+            diagnosis["supporting_evidence"].append({"evidence_id": identifier,
+                **{key: details[key] for key in ("tool", "pair", "center_vox", "center_mm", "contact_area_mm2", "key_slices_xyz", "axial_slices", "slice_index", "axis", "indices", "view_hash", "file") if key in details}})
+    result["certainty_score_source"] = "uncalibrated_model"
+    return result
 
 
 class SliceRequest(Contract):
@@ -39,6 +93,20 @@ class ExplorationAssessment(Contract):
 
 
 def validate_visual_assessment(raw, evidence, calibration, final=False):
+    if "overall_status" in raw:
+        canonical = validate_prototype_submission({key: raw[key] for key in ("overall_status", "diagnoses", "unevaluable_diseases")}, evidence, calibration)
+        if raw.get("action") != "submit_diagnosis" or raw.get("requests"):
+            raise ValueError("最终阶段只允许提交诊断且不能追加切片")
+        positive = {row["code"]: row for row in canonical["diagnoses"] if row["code"] != "NO_ABNORMALITY"}
+        judgments = []
+        for code in SPECS:
+            item = positive.get(code)
+            judgments.append({"code": code, "state": "supported" if item else "unevaluable" if code in canonical["unevaluable_diseases"] else "unknown",
+                "reason": item["rationale"] if item else "参见最终诊断、已检查范围与不可评价项",
+                "evidence_ids": item["evidence_ids"] if item else [], "certainty_score": item["certainty_score"] if item else None,
+                "certainty_level": item["certainty_level"] if item else "unspecified", "coverage_complete": False})
+        return {**raw, "prototype_submission": canonical, "judgments": judgments,
+            "state": "supported" if positive else "refuted"}
     result = VisualAssessment.model_validate(raw).model_dump(mode="json")
     if result["state"] not in {"supported", "refuted", "unknown", "unevaluable"}:
         raise ValueError("影像判断状态无效")
@@ -59,8 +127,9 @@ def validate_visual_assessment(raw, evidence, calibration, final=False):
         if judgment["state"] in {"supported", "refuted"}:
             if not judgment["evidence_ids"] or not judgment["anatomical_observation"].strip():
                 raise ValueError("肯定或反证判断需要原图证据和可识别解剖")
-            if not calibration.get("spacing_mm") or not calibration.get("hu_verified"):
-                raise ValueError("尚未核实毫米尺度或HU，候选应保留unknown")
+            reasons = unmet_requirements(judgment["code"], calibration)
+            if reasons:
+                raise ValueError("；".join(reasons))
             if judgment["code"] == "RAA" and not calibration["patient_orientation_verified"]:
                 raise ValueError("主动脉弓侧别需要可信患者方向")
             required = {"PDA": {"aortic_isthmus", "pulmonary_bifurcation", "duct_aortic_opening", "duct_pulmonary_opening"},
@@ -72,8 +141,8 @@ def validate_visual_assessment(raw, evidence, calibration, final=False):
                 raise ValueError("PDA需要引用局部连续原图，不能仅引用概览或接触")
             if judgment["state"] == "refuted" and not judgment["coverage_complete"]:
                 raise ValueError("抽样未见异常不能作为完整病种反证")
-            if calibration.get("local_shape") != calibration.get("source_shape"):
-                raise ValueError("局部输入只允许候选与不可评价状态，不能提交完整病例肯定或反证")
+            if judgment["state"] == "refuted" and calibration.get("local_shape") != calibration.get("source_shape"):
+                raise ValueError("局部输入不能作为完整病例的反证")
     if final and result["requests"]:
         raise ValueError("最终阶段不能请求追加切片")
     if result["state"] == "supported" and not any(row["state"] == "supported" for row in result["judgments"]):
@@ -85,7 +154,8 @@ def diagnosis_summary(judgments, termination_reason, calibration, evidence=()):
     if len(judgments) != len(SPECS) or {row["code"] for row in judgments} != set(SPECS):
         raise ValueError("最终报告需要18类完整四态")
     indexed = {row["evidence_id"]: row for row in evidence}
-    annotated = [{**row, "supporting_evidence": [{key: value for key, value in indexed[identifier].items() if key not in {"result", "elapsed_sec"}}
+    annotated = [{**row, "certainty_rationale": row.get("certainty_rationale") or row["reason"],
+                  "supporting_evidence": [{key: value for key, value in indexed[identifier].items() if key not in {"result", "elapsed_sec"}}
                    for identifier in row.get("evidence_ids", []) if identifier in indexed]} for row in judgments]
     positive = [row for row in annotated if row["state"] == "supported"]
     normal = all(row["state"] == "refuted" and row.get("coverage_complete") for row in judgments)

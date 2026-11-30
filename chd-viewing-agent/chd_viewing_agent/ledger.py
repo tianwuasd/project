@@ -4,12 +4,16 @@ import json
 from pathlib import Path
 
 from .contracts import Contract, Judgment
-from .knowledge import SPECS
+from .diagnosis import PrototypeDiagnosis, validate_prototype_submission
+from .knowledge import SPECS, unmet_requirements
 from .toolbox import without_images
 
 
 class Submission(Contract):
-    judgments: tuple[Judgment, ...]
+    judgments: tuple[Judgment, ...] = ()
+    overall_status: str | None = None
+    diagnoses: tuple[PrototypeDiagnosis, ...] = ()
+    unevaluable_diseases: tuple[str, ...] = ()
 
 
 class Ledger:
@@ -25,6 +29,24 @@ class Ledger:
 
     def validate_submission(self, raw, vol):
         submission = Submission.model_validate(raw)
+        if submission.overall_status is not None:
+            canonical = validate_prototype_submission({"overall_status": submission.overall_status,
+                "diagnoses": [row.model_dump(mode="json") for row in submission.diagnoses],
+                "unevaluable_diseases": list(submission.unevaluable_diseases)}, self.entries,
+                vol.metadata()["data_calibration_summary"], vol.names)
+            from .knowledge import baseline_judgments
+
+            judgments = baseline_judgments(vol.case.dataset, {name for name, row in vol.profile()["structures"].items() if row["present"]})
+            positives = {row["code"]: row for row in canonical["diagnoses"] if row["code"] != "NO_ABNORMALITY"}
+            for judgment in judgments:
+                if judgment["code"] in positives:
+                    item = positives[judgment["code"]]
+                    judgment.update(state="supported", evidence_ids=item["evidence_ids"], reason=item["rationale"],
+                        certainty_level=item["certainty_level"], certainty_score=item["certainty_score"],
+                        anatomical_observation=item["rationale"], score_kind="uncalibrated_model")
+            return {"judgments": judgments, "prototype_submission": canonical}
+        if submission.diagnoses or submission.unevaluable_diseases:
+            raise ValueError("诊断列表需要同时提供overall_status")
         judgments = submission.judgments
         if len(judgments) != len(SPECS) or {j.code for j in judgments} != set(SPECS):
             raise ValueError("必须逐一提交18类四态结论")
@@ -36,12 +58,13 @@ class Ledger:
             if judgment.state not in {"supported", "refuted"}:
                 continue
             required, _ = SPECS[judgment.code]
-            if any(not profile["structures"].get(s, {}).get("present") or profile["structures"].get(s, {}).get("touches_scan_boundary") for s in required):
-                raise ValueError("所需结构缺失或扫描截断，疾病必须标记unknown/unevaluable")
-            if vol.matrix is None or not vol.intensity["hu_verified"]:
-                raise ValueError("疾病肯定/否定结论需要可信毫米尺度及原始HU")
-            if vol.case.roi_vox is not None:
-                raise ValueError("局部输入不能提交完整病例的疾病肯定/否定结论")
+            if any(s not in vol.names for s in required):
+                raise ValueError("当前数据集掩膜缺少所需类别，该项单列为不可评价")
+            reasons = unmet_requirements(judgment.code, vol.metadata()["data_calibration_summary"])
+            if reasons:
+                raise ValueError("；".join(reasons))
+            if judgment.state == "refuted" and (vol.case.roi_vox is not None or any(profile["structures"].get(s, {}).get("touches_scan_boundary") for s in required)):
+                raise ValueError("局部或截断范围不能作为完整病种反证")
             landmark_requirements = {
                 "PDA": {"aortic_isthmus", "pulmonary_bifurcation", "duct_aortic_opening", "duct_pulmonary_opening"},
                 "RAA": {"arch", "airway", "spine"},
@@ -56,8 +79,8 @@ class Ledger:
                     raise ValueError("诊断解剖标志超出扫描范围")
             if judgment.code == "RAA" and vol.case.geometry != "verified_nifti_ras":
                 raise ValueError("主动脉弓侧别判断需要可信患者方向")
-            if not judgment.coverage_complete or not judgment.anatomical_observation.strip():
-                raise ValueError("需要明确完整核查范围与可识别的解剖观察")
+            if not judgment.anatomical_observation.strip() or (judgment.state == "refuted" and not judgment.coverage_complete):
+                raise ValueError("需要可识别的解剖观察；反证还需完整核查范围")
             views = []
             for evidence_id in judgment.evidence_ids:
                 result = entries[evidence_id]["result"]

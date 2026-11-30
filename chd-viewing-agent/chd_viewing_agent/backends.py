@@ -7,7 +7,7 @@ import time
 from urllib import request, parse
 
 from .contracts import AgentAction, BackendConfig, Budget
-from .knowledge import PAIRS, baseline_judgments
+from .knowledge import SCREENING_PAIRS, baseline_judgments
 
 
 class AgentBackend(ABC):
@@ -27,27 +27,46 @@ class AgentBackend(ABC):
 class DeterministicBackend(AgentBackend):
     def reset(self, system_prompt, initial_state_json, initial_images_b64, tool_schemas):
         self.initial = json.loads(initial_state_json)
-        self.queue = list(PAIRS)
+        available = set(self.initial["profile"]["structures"])
+        self.queue = [pair for pair in SCREENING_PAIRS if set(pair) <= available]
         context = self.initial.get("training_context") or {}
         preferred = {"VSD": [("LV", "RV")], "ASD": [("LA", "RA")], "PDA": [("AO", "PA")],
                      "APVC": [("PV", "LA"), ("PV", "RA"), ("PV", "SVC"), ("PV", "IVC")],
                      "DORV": [("RV", "AO"), ("RV", "PA")], "TGA": [("RV", "AO"), ("LV", "PA")]}
         priority = [pair for reminder in context.get("reminders", []) for pair in preferred.get(reminder["code"], [])]
-        self.queue = list(dict.fromkeys(priority + self.queue))
+        self.queue = list(dict.fromkeys([pair for pair in priority if pair in self.queue] + self.queue))
         self.counter = 0
+        self.contacts = []
+        self.zoom_queue = None
+        self.round_complete = True
+        self.stopped = False
 
     def next_action(self):
         self.counter += 1
         if self.queue:
             a, b = self.queue.pop(0)
+            self.round_complete = not self.queue
             return AgentAction(tool_name="inspect_interface_contact", arguments={"struct_a": a, "struct_b": b}, call_id=f"baseline_{self.counter}")
+        self.round_complete = True
+        if self.zoom_queue is None:
+            self.zoom_queue = sorted([row for row in self.contacts if row["contact_faces"] and row["center_vox"] is not None and row["pair"] != ["PV", "LA"]],
+                                     key=lambda row: row["contact_area_mm2"] or 0, reverse=True)
+        if self.zoom_queue:
+            row = self.zoom_queue.pop(0)
+            return AgentAction(tool_name="render_local_zoom_strip", arguments={"center_vox": row["center_vox"], "struct_a": row["pair"][0], "struct_b": row["pair"][1]}, call_id=f"baseline_{self.counter}")
+        if not self.stopped:
+            self.stopped = True
+            return AgentAction(tool_name="stop_inspection", arguments={"reason": "no_more_useful_info"}, call_id="baseline_stop")
         return AgentAction(tool_name="submit_diagnosis", arguments={"judgments": baseline_judgments(self.initial["dataset"], set(self.initial["present_structures"]))}, call_id="baseline_submit")
 
     def observe_tool_result(self, action, result_json, image_b64=None):
-        return None
+        if action.tool_name == "inspect_interface_contact":
+            self.contacts.append(json.loads(result_json)["result"])
 
     def prepare_finalization(self, summary):
         self.queue = []
+        self.zoom_queue = []
+        self.stopped = True
 
 
 class StatusResponse(request.HTTPErrorProcessor):
@@ -87,7 +106,7 @@ class RemoteBackend(AgentBackend):
 
     def prepare_finalization(self, summary):
         self.tools = [tool for tool in self.tools if tool["function"]["name"] == "submit_diagnosis"]
-        self.history.append({"kind": "initial", "images": [], "text": json.dumps({"phase": "finalize", "instruction": "仅提交已有证据支持的18类四态判断，证据不足保留unknown/unevaluable。确定性分数未经校准。", **summary}, ensure_ascii=False)})
+        self.history.append({"kind": "initial", "images": [], "text": json.dumps({"phase": "finalize", "instruction": "仅调用submit_diagnosis，提交overall_status和diagnoses：18类词表异常组合或唯一NO_ABNORMALITY；每项附真实evidence_ids、rationale、certainty_level及未经校准的certainty_score。缺少所需结构类别时列入unevaluable_diseases，说明实际检查范围和限制。", **summary}, ensure_ascii=False)})
         self.request_limit = self.budget.max_model_calls
 
     def _messages(self):

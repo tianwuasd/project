@@ -11,9 +11,9 @@ from scipy import ndimage
 
 from .contracts import Budget, CaseInput, DATASET_LABELS
 from .datasets import case_fingerprint
-from .metadata import calibrate_intensity, orientation_hints, resolve_spacing
+from .metadata import assess_orientation, calibrate_intensity, orientation_hints, resolve_spacing
 
-TOOL_VERSION = "chd-view-tools-0.2.0"
+TOOL_VERSION = "chd-view-tools-0.3.0"
 
 
 class Resources:
@@ -46,6 +46,7 @@ class CaseVolume:
         if len(ct_image.shape) != 3 or ct_image.shape != mask_image.shape:
             raise ValueError("需要同形状三维CT与掩膜")
         self.source_shape = ct_image.shape
+        self.header_axcodes = nib.aff2axcodes(ct_image.affine)
         if case.roi_vox is not None and any(stop > self.source_shape[i] for i, (_, stop) in enumerate(case.roi_vox)):
             raise ValueError("局部区域超出源图像范围")
         region = tuple(slice(start, stop) for start, stop in case.roi_vox) if case.roi_vox else (slice(None),) * 3
@@ -84,12 +85,12 @@ class CaseVolume:
         self.ct = np.asarray(ct_image.dataobj[region], dtype=np.float32)
         if not np.isfinite(self.ct).all():
             raise ValueError("CT含非有限数值")
-        self.intensity = calibrate_intensity(self.ct, case.hu_verified, case.metadata.hu_provenance, self.label)
         self.boxes = ndimage.find_objects(self.label, max_label=len(self.names))
         if not any(box is not None for box in self.boxes):
             raise ValueError("掩膜前景为空")
         boxes = [box for box in self.boxes if box is not None]
-        self.bbox = tuple(slice(min(b[i].start for b in boxes), max(b[i].stop for b in boxes)) for i in range(3))
+        self.bbox = tuple(slice(max(0, min(b[i].start for b in boxes) - 4), min(self.ct.shape[i], max(b[i].stop for b in boxes) + 4)) for i in range(3))
+        self.intensity = calibrate_intensity(self.ct, case.hu_verified, case.metadata.hu_provenance, self.label)
         self.cache = OrderedDict()
         self.cache_bytes = 0
         self.profile_cache = None
@@ -138,9 +139,11 @@ class CaseVolume:
         for a, b in (("PA", "AO"), ("LV", "RV"), ("LA", "RA")):
             numerator, denominator = structures[a]["voxel_count"], structures[b]["voxel_count"]
             ratios[f"{a}_to_{b}_volume_ratio"] = numerator / denominator if denominator and numerator else None
+        orientation = assess_orientation(structures, self.spacing, self.header_axcodes)
         self.profile_cache = {"tool": "extract_anatomy_profile", "state": "supported", "scope": "mask_inventory",
-            "shape": list(self.ct.shape), "structures": structures, "volume_ratios": ratios,
-            "diagnosis_state": "unknown", "orientation_hints": orientation_hints(structures), **self.metadata()}
+            "shape": list(self.ct.shape), "structures": structures, "available_label_schema": list(self.names), "volume_ratios": ratios,
+            "diagnosis_state": "unknown", "orientation_info": orientation,
+            "orientation_hints": orientation_hints(structures), **self.metadata()}
         return self.profile_cache
 
     def cached(self, name, arguments, compute):

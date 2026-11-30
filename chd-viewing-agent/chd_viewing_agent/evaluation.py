@@ -1,4 +1,4 @@
-# 2026-11-29 | GPT-6 / 先心agent项目助手1 | 提交后真值与分数据集同预算评价
+# 2026-11-30 | GPT-6 / 先心agent项目助手1 | 提交后真值与分数据集同预算评价
 import hashlib
 import json
 from collections import defaultdict
@@ -16,6 +16,18 @@ class TruthRow(Contract):
     codes: tuple[str, ...]
     non_ct_labels: tuple[str, ...] = ()
     derived_labels: tuple[str, ...] = ()
+
+
+def declared_judgments(report):
+    final = report.get("final_report") or {}
+    if final.get("overall_status") not in {"abnormality_detected", "no_abnormality"} or not final.get("diagnoses"):
+        return report["submission"]["judgments"]
+    positive = {row["code"]: row for row in final["diagnoses"] if row["code"] != "NO_ABNORMALITY"}
+    unavailable = {row if isinstance(row, str) else row["code"] for row in final.get("unevaluable_diseases", [])}
+    implemented = set(final.get("implemented_rule_codes", SPECS))
+    return [{"code": code, "state": "unevaluable" if code in unavailable else "unknown" if code not in implemented else "supported" if code in positive else "refuted",
+        "probability": positive.get(code, {}).get("certainty_score") if code in implemented else None,
+        "certainty_level": positive.get(code, {}).get("certainty_level", "unspecified") if code in implemented else "unspecified"} for code in SPECS]
 
 
 def read_truth_after_submission(path: Path, case, report) -> TruthRow:
@@ -40,7 +52,7 @@ def metrics(reports_with_truth):
         certainty = defaultdict(lambda: {"count": 0, "correct": 0})
         for report, truth in rows:
             terminations[report.get("termination_reason", "unrecorded")] += 1
-            for judgment in report["submission"]["judgments"]:
+            for judgment in declared_judgments(report):
                 if judgment["state"] in {"supported", "refuted"}:
                     key = judgment.get("certainty_level", "unspecified")
                     certainty[key]["count"] += 1
@@ -51,7 +63,7 @@ def metrics(reports_with_truth):
             counts = dict.fromkeys(totals, 0)
             scores, labels = [], []
             for report, truth in rows:
-                judgment = next(j for j in report["submission"]["judgments"] if j["code"] == code)
+                judgment = next(j for j in declared_judgments(report) if j["code"] == code)
                 positive = code in truth.codes
                 state = judgment["state"]
                 if state in {"unknown", "unevaluable"}:
@@ -85,6 +97,7 @@ def metrics(reports_with_truth):
             "tool_calls": sum(r["tool_calls_used"] for r, _ in rows),
             "termination_reasons": dict(terminations), "certainty_groups": {level: {**counts, "accuracy": counts["correct"] / counts["count"]} for level, counts in certainty.items()},
             "certainty_scores_calibrated": False,
+            "prediction_source": "declared_final_diagnoses_if_present",
             "independent_external_test_verified": False})
     return output
 

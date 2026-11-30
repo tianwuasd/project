@@ -12,5 +12,5 @@
     "max_retries": 1,
     "timeout_sec": 60
   },
-  "budget": {"max_tool_calls": 16, "max_model_calls": 16, "max_seconds": 300, "ram_gb": 100, "available_fraction": 0.8, "cache_mb": 64}
+  "budget": {"max_tool_calls": 32, "max_model_calls": 16, "max_rounds": 12, "no_gain_patience": 2, "max_seconds": 300, "ram_gb": 100, "available_fraction": 0.8, "cache_mb": 64}
 }

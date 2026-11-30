@@ -1,45 +1,32 @@
 {
-  "$comment": "2026-11-29 | GPT-6 / 先心agent项目助手1 | 主动观察及最终18类四态",
-  "type": "object",
-  "additionalProperties": false,
+  "$comment": "2026-11-30 | GPT-6 / 先心agent项目助手1 | 指定demo的明确诊断与确定性合同",
+  "type": "object", "additionalProperties": false,
   "properties": {
     "action": {"type": "string", "enum": ["submit_diagnosis"]},
     "findings": {"type": "array", "items": {"type": "string"}},
     "impression": {"type": "array", "items": {"type": "string"}},
     "differential": {"type": "array", "items": {"type": "string"}},
     "limitations": {"type": "array", "items": {"type": "string"}},
-    "state": {"type": "string", "enum": ["supported", "refuted", "unknown", "unevaluable"]},
-    "no_more_useful_info": {"type": "boolean"},
-    "judgments": {"type": "array", "minItems": 18, "maxItems": 18, "items": {
+    "overall_status": {"type": "string", "enum": ["abnormality_detected", "no_abnormality"]},
+    "diagnoses": {"type": "array", "minItems": 1, "items": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "code": {"type": "string", "enum": ["VSD", "ASD", "SV", "SA", "ToF", "DORV", "TGA", "TAC", "PuA", "IAA", "AAH", "CoA", "RAA", "APVC", "PS", "DSVC", "PDA", "AAOCA"]},
-        "state": {"type": "string", "enum": ["supported", "refuted", "unknown", "unevaluable"]},
-        "reason": {"type": "string"},
-        "evidence_ids": {"type": "array", "items": {"type": "string"}},
-        "anatomical_observation": {"type": "string"},
-        "coverage_complete": {"type": "boolean"},
-        "landmarks": {"type": "array", "items": {
-          "type": "object", "additionalProperties": false,
-          "properties": {
-            "name": {"type": "string", "enum": ["aortic_isthmus", "pulmonary_bifurcation", "duct_aortic_opening", "duct_pulmonary_opening", "arch", "airway", "spine", "aortic_valve", "pulmonary_valve", "septal_opening", "rv_outflow"]},
-            "voxel": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
-          },
-          "required": ["name", "voxel"]
-        }},
-        "certainty_level": {"type": "string", "enum": ["high", "medium", "low", "unspecified"]},
-        "certainty_score": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+        "code": {"type": "string", "enum": ["VSD", "SV", "ASD", "SA", "ToF", "DORV", "TGA", "TAC", "PuA", "IAA", "AAH", "CoA", "RAA", "APVC", "PS", "DSVC", "PDA", "AAOCA", "NO_ABNORMALITY"]},
+        "certainty_level": {"type": "string", "enum": ["high", "medium", "low"]},
+        "certainty_score": {"type": "number", "minimum": 0, "maximum": 1},
+        "rationale": {"type": "string"},
+        "evidence_ids": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "subtype_hint": {"type": ["string", "null"]}
       },
-      "required": ["code", "state", "reason", "evidence_ids", "anatomical_observation", "coverage_complete", "landmarks", "certainty_level", "certainty_score"]
+      "required": ["code", "certainty_level", "certainty_score", "rationale", "evidence_ids", "subtype_hint"]
     }},
-    "requests": {
-      "type": "array", "maxItems": 0,
-      "items": {
-        "type": "object", "additionalProperties": false,
-        "properties": {"axis": {"type": "integer", "enum": [0, 1, 2]}, "index": {"type": "integer", "minimum": 0}},
-        "required": ["axis", "index"]
-      }
-    }
+    "unevaluable_diseases": {"type": "array", "items": {"type": "string", "enum": ["VSD", "SV", "ASD", "SA", "ToF", "DORV", "TGA", "TAC", "PuA", "IAA", "AAH", "CoA", "RAA", "APVC", "PS", "DSVC", "PDA", "AAOCA"]}},
+    "no_more_useful_info": {"type": "boolean"},
+    "requests": {"type": "array", "maxItems": 0, "items": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"axis": {"type": "integer", "enum": [0, 1, 2]}, "index": {"type": "integer", "minimum": 0}},
+      "required": ["axis", "index"]
+    }}
   },
-  "required": ["action", "findings", "impression", "differential", "limitations", "state", "requests", "judgments", "no_more_useful_info"]
+  "required": ["action", "findings", "impression", "differential", "limitations", "overall_status", "diagnoses", "unevaluable_diseases", "no_more_useful_info", "requests"]
 }

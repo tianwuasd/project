@@ -45,6 +45,8 @@ def parser():
     result.add_argument("--max-rounds", type=int)
     result.add_argument("--min-rounds", type=int)
     result.add_argument("--no-gain-patience", type=int)
+    result.add_argument("--max-tool-calls", type=int)
+    result.add_argument("--max-model-calls", type=int)
     sub = result.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="依赖可用性检查，不读取病例")
     sub.add_parser("schemas", help="输出统一工具协议，不读取病例")
@@ -113,7 +115,7 @@ def main():
                   "metadata_key": args.metadata_key or case.metadata.metadata_key, "axis_mapping_provenance": args.axis_mapping_source or case.metadata.axis_mapping_provenance,
                   "excel_layout": "imagechd" if case.dataset == "imagechd" else "dicom2nii"}
         case = case.model_copy(update={"metadata": MetadataInput.model_validate(values)})
-    overrides = {name: getattr(args, name) for name in ("min_rounds", "max_rounds", "no_gain_patience") if getattr(args, name) is not None}
+    overrides = {name: getattr(args, name) for name in ("min_rounds", "max_rounds", "no_gain_patience", "max_tool_calls", "max_model_calls") if getattr(args, name) is not None}
     if overrides:
         config = config.model_copy(update={"budget": Budget.model_validate({**config.budget.model_dump(), **overrides})})
     if args.command == "header":

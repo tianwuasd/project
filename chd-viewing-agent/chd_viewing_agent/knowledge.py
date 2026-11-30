@@ -11,13 +11,13 @@ SPECS = {
     "DORV": (("LV", "RV", "AO", "PA"), "两个动脉瓣环与心室起源及跨瓣环比例"),
     "TGA": (("LV", "RV", "AO", "PA"), "房室连接和心室动脉连接，分别定位两个瓣环"),
     "TAC": (("AO", "PA", "LV", "RV"), "共同动脉干、共同瓣及肺动脉分支起源"),
-    "PuA": (("RV", "PA"), "肺动脉瓣/流出道闭锁范围及远端肺动脉连续性"),
+    "PuA": (("RV", "PA", "AO"), "肺动脉瓣/流出道闭锁范围及远端肺动脉连续性"),
     "IAA": (("AO",), "全主动脉弓覆盖、真正管腔中断及分支关系"),
     "AAH": (("AO",), "主动脉弓分段正交口径及年龄体型参照"),
     "CoA": (("AO",), "峡部与参考段的正交管腔口径、分支和局部连续性"),
     "RAA": (("AO",), "主动脉弓相对气道/脊柱侧别及可信患者方向"),
     "APVC": (("PV", "LA", "RA", "SVC", "IVC"), "逐支肺静脉连续路径、受纳端及全部回流范围；区分TAPVC/PAPVC"),
-    "PS": (("RV", "PA"), "肺动脉瓣与瓣上/瓣下分段正交口径，CT功能限制单列"),
+    "PS": (("RV", "PA", "AO"), "肺动脉瓣与瓣上/瓣下分段正交口径，CT功能限制单列"),
     "DSVC": (("SVC", "RA"), "两条上腔静脉完整路径及左右受纳端，连通分量仅作候选"),
     "PDA": (("AO", "PA"), "弓峡部至肺动脉分叉的独立导管管腔与两个开口，排除根部相贴"),
     "AAOCA": (("AO",), "冠脉开口、起源窦与近端走行；普通结构掩膜缺少冠脉"),
@@ -48,10 +48,26 @@ APVC_SUBTYPES = {
     "mixed": "逐支登记两种及以上不同回流通路",
 }
 
+# 2026-11-30 | GPT-6 / 先心agent项目助手1 | 沿用原型的逐病种形态检查前提
+DISEASE_REQUIREMENTS = {code: {"needs_orientation": code == "RAA", "needs_absolute_hu": False} for code in SPECS}
+SCREENING_PAIRS = (("LV", "RV"), ("LA", "RA"), ("AO", "PA"), ("PV", "LA"),
+                   ("PV", "RA"), ("PV", "SVC"), ("PV", "IVC"))
+
+
+def unmet_requirements(code, calibration):
+    policy = DISEASE_REQUIREMENTS[code]
+    reasons = []
+    if policy["needs_orientation"] and not calibration.get("patient_orientation_verified"):
+        reasons.append("该病种侧别判断需要已核实的患者方向")
+    if policy["needs_absolute_hu"] and not calibration.get("hu_verified"):
+        reasons.append("该定量判断需要已核实的绝对HU")
+    return reasons
+
 
 def textbook() -> dict:
     return {code: {"category": DEFINITIONS[code][0], "definition": DEFINITIONS[code][1],
                    "required_structures": list(req), "required_observation": condition,
+                   **DISEASE_REQUIREMENTS[code],
                    **({"subtype_checks": APVC_SUBTYPES} if code == "APVC" else {})}
             for code, (req, condition) in SPECS.items()}
 

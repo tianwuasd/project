@@ -1,4 +1,4 @@
-# 2026-11-29 | GPT-6 / 先心agent项目助手1 | 公开源码逐项白名单
+# 2026-11-30 | GPT-6 / 先心agent项目助手1 | 公开源码逐项白名单
 .gitignore
 README.md
 pyproject.toml
@@ -50,3 +50,7 @@ chd_viewing_agent/stopping.py
 chd_viewing_agent/diagnosis.py
 configs/reading.example.json
 configs/reading.action.schema.json
+chd_viewing_agent/prototype_rules.py
+chd_viewing_agent/prompts.py
+smoke_whole.py
+docs/2026-11-30_GPT-6_先心agent项目助手1_全心阅片迁移.md

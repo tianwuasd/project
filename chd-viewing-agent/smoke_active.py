@@ -53,11 +53,11 @@ def main():
             assert session.vol.metadata()["coordinate_system"] == "local_mm"
             expected = first["result"]["image_size"]
             ratio = (128 * args.spacing[0]) / (32 * args.spacing[2])
-            assert abs((expected[0] / 3) / (expected[1] - 36) - ratio) < .02
+            assert abs(expected[0] / expected[1] - ratio) < .02
             report = session.run()
             assert report["tool_calls_used"] == 4 and report["status"] == "completed"
             assert report["termination_reason"] == "no_new_evidence"
-            assert report["final_report"]["overall_status"] == "indeterminate"
+            assert report["evidence_based_report"]["overall_status"] == "indeterminate"
             assert len(report["submission"]["judgments"]) == 18
             assert all(row["state"] in {"unknown", "unevaluable"} for row in report["submission"]["judgments"])
             result.update(status="passed", source_shape=list(shape), local_shape=list(session.vol.ct.shape), roi_vox=roi,

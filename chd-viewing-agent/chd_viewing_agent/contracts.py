@@ -77,7 +77,7 @@ class CaseInput(Contract):
 
 
 class Budget(Contract):
-    max_tool_calls: int = Field(default=16, ge=1, le=256)
+    max_tool_calls: int = Field(default=32, ge=1, le=256)
     max_model_calls: int = Field(default=16, ge=1, le=256)
     max_seconds: float = Field(default=300, gt=0)
     ram_gb: float = Field(default=100, gt=0, le=100)
@@ -85,7 +85,7 @@ class Budget(Contract):
     cache_mb: int = Field(default=64, ge=1, le=2048)
     max_output_tokens: int = Field(default=2048, ge=128, le=32768)
     min_rounds: int = Field(default=2, ge=1, le=64)
-    max_rounds: int = Field(default=8, ge=1, le=64)
+    max_rounds: int = Field(default=12, ge=1, le=64)
     no_gain_patience: int = Field(default=2, ge=1, le=16)
 
     @model_validator(mode="after")
@@ -139,6 +139,8 @@ class Judgment(Contract):
     certainty_level: Literal["high", "medium", "low", "unspecified"] = "unspecified"
     certainty_score: float | None = Field(default=None, ge=0, le=1)
     score_kind: Literal["uncalibrated_model", "uncalibrated_rule"] = "uncalibrated_model"
+    subtype_hint: str | None = None
+    certainty_rationale: str = ""
 
 
 def read_config(path: str | Path) -> Config:
