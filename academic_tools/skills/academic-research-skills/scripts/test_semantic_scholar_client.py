@@ -8,6 +8,7 @@ failure modes.
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import sys
@@ -296,10 +297,72 @@ class TitleSearchTest(unittest.TestCase):
             result = client.lookup({"title": "Unknown paper"})
         self.assertEqual(result, {"matched": False, "paperId": None})
 
+    def test_exact_hit_without_paper_id_is_no_match(self) -> None:
+        """#1171: lookup with no DOI does not match an exact hit that has no paperId."""
+        client = ssc.SemanticScholarClient(
+            min_interval_seconds=0, sleep=lambda _seconds: None
+        )
+        papers = (
+            {"title": "AI in education", "year": 2024},
+            {"paperId": None, "title": "AI in education", "year": 2024},
+            {"paperId": "", "title": "AI in education", "year": 2024},
+        )
+        for paper in papers:
+            with self.subTest(paperId=paper.get("paperId", "omitted")):
+                payload = {"data": [paper]}
+                with patch(
+                    "urllib.request.urlopen", _mock_urlopen_returning(payload)
+                ):
+                    result = client.lookup({"title": "AI in education", "year": 2024})
+                self.assertEqual(result, {"matched": False, "paperId": None})
+
+    def test_idless_hit_does_not_hide_later_hit_with_paper_id(self) -> None:
+        """#1171: an earlier exact hit without a paperId yields to a later one that has one.
+
+        The two hits share a title and year, so the tie keeps whichever eligible
+        hit is seen first.
+        """
+        client = ssc.SemanticScholarClient()
+        payload = {
+            "data": [
+                {"title": "AI in education", "year": 2024},
+                {"paperId": "second-id", "title": "AI in education", "year": 2024},
+            ]
+        }
+        with patch(
+            "urllib.request.urlopen", _mock_urlopen_returning(payload)
+        ):
+            result = client.lookup({"title": "AI in education", "year": 2024})
+        self.assertEqual(result, {"matched": True, "paperId": "second-id"})
+
 
 class FailureHandlingTest(unittest.TestCase):
     def _raise_http(self, code: int):
         return urllib.error.HTTPError("u", code, "msg", {}, io.BytesIO(b""))
+
+    def test_unusable_200_body_raises_unavailable_without_latching(self) -> None:
+        """#1184 items 2-3: a body that is not UTF-8, not JSON, or not a JSON
+        object is S2 degradation. It is not a network outage, so the next
+        lookup still goes out."""
+        for body in (b"\xff\xfe garbage", b"<html>503</html>", b"null", b"[]"):
+            with self.subTest(body=body):
+                client = ssc.SemanticScholarClient(sleep=MagicMock())
+                resp = MagicMock()
+                resp.read.return_value = body
+                resp.__enter__ = MagicMock(return_value=resp)
+                resp.__exit__ = MagicMock(return_value=False)
+                urlopen = MagicMock(return_value=resp)
+                with patch("urllib.request.urlopen", urlopen):
+                    with self.assertRaises(SemanticScholarUnavailable):
+                        client.lookup({"title": "AI in education", "doi": "10.1/y"})
+                self.assertEqual(urlopen.call_count, 1)
+                hit = _mock_urlopen_returning(
+                    {"paperId": "doi-hit", "title": "AI in education"}
+                )
+                with patch("urllib.request.urlopen", hit):
+                    result = client.lookup({"title": "AI in education", "doi": "10.1/y"})
+                self.assertEqual(hit.call_count, 1)
+                self.assertEqual(result, {"matched": True, "paperId": "doi-hit"})
 
     def test_429_backoff_then_recover(self) -> None:
         """Per protocol: HTTP 429 → 2s backoff × 3 retries before
@@ -579,6 +642,26 @@ class OutageLatchTest(unittest.TestCase):
             with self.assertRaises(SemanticScholarUnavailable):
                 client.lookup({"title": "Other", "doi": "10.1/z"})
             self.assertEqual(urlopen.call_count, 1, "latched call must skip network")
+
+    def test_urlopen_transport_failure_raises_unavailable(self) -> None:
+        """A drop before the status line or a bare garbled status line at
+        urlopen latches the batch. The first lookup chains the injected
+        instance; the second lookup fails without another request."""
+        cases = (
+            http.client.RemoteDisconnected("closed before status"),
+            http.client.BadStatusLine("garbled status"),
+        )
+        for exc in cases:
+            with self.subTest(type(exc).__name__):
+                client = ssc.SemanticScholarClient(sleep=MagicMock())
+                urlopen = MagicMock(side_effect=exc)
+                with patch("urllib.request.urlopen", urlopen):
+                    with self.assertRaises(SemanticScholarUnavailable) as ctx:
+                        client.lookup({"title": "T", "doi": "10.1/y"})
+                    self.assertIs(ctx.exception.__cause__, exc)
+                    with self.assertRaises(SemanticScholarUnavailable):
+                        client.lookup({"title": "Other", "doi": "10.1/z"})
+                    self.assertEqual(urlopen.call_count, 1)
 
     def test_reset_outage_latch_restores_normal_behavior(self) -> None:
         """A long-running tool between passport batches can call

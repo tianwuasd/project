@@ -126,16 +126,16 @@ linkage from the canonical source before adding a real observation. The Zotero
 0.4.0 observation comes from commit `e390313c82e76856a525e87a0ae2d0281499e3ab`;
 that is an unpublished source candidate, not a published release (latest checked
 release v0.2.0). The earlier Hub 0.5.10 observation and accepted source reviews through 0.5.20
-are preserved in the Hub source history. The active Hub 0.5.28 record is a
-manifest-only observation at commit `e224caf61137042ca9625665a9665b426d682e6b`,
-with tree `a07ec511041bc2a417dc7d9ccbf974b13e1e7aa0` and plugin manifest
-blob `f58a1328f313cdcbff8c940eef4b5c7dfb2b7c9e`, not an accepted-source
+are preserved in the Hub source history. The active Hub 0.5.46 record is a
+manifest-only observation at commit `bd8369026de9fa4ee35334f2c23faccf51a273f3`,
+with tree `d9041d6533c73fc46e73fd4a69be68fce5e5b4fa` and plugin manifest
+blob `69e662675be4dba9c0ab6343ba0c7927d56f249c`, not an accepted-source
 review. The accepted Hub baseline remains 0.5.20, and the floating installation
 ref remains `master`. No source-content or host-loading acceptance is renewed.
-The academic-writing-skills 1.4.3 cache observation is bound to commit
-`70e6d20921160fcf541bc4137ec4f6ca2875a069`, tree
-`c38f1cf8d83417cf4dc01af010f9dde7c7638917` and plugin manifest blob
-`1d37b49b534336b0dca69ad6575fa8eeff14c7f0`. The accepted academic snapshot
+The academic-writing-skills 1.7.0 cache observation is bound to commit
+`1077a61452232af0e9b22041b980da4d9073dd53`, tree
+`e079f39c9e611022a53ca3af00425c0cbcb99264` and plugin manifest blob
+`1676fe38a97424fde99c7a48fefc8596e0f9fa80`. The accepted academic snapshot
 remains 1.3.24. At that observed commit, the two cataloged English entrypoints
 remain `skills/academic-writing-skills/SKILL.md` and
 `skills/paper-review/SKILL.md`; upstream also contains four `-zh-tw`/`-zh-cn`

@@ -47,6 +47,126 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Staged upstream/dependent integration guidance with explicit structural,
   production-boundary, host-loading and research-quality verification limits.
 
+## [1.7.27] - 2026-11-29
+
+### Changed
+
+- Align the `academic-writing-skills` cache version with the released `1.7.0`
+  manifest at merged `main` commit `1077a61452232af0e9b22041b980da4d9073dd53`
+  (tree `e079f39c9e611022a53ca3af00425c0cbcb99264`, manifest blob
+  `1676fe38a97424fde99c7a48fefc8596e0f9fa80`), incorporating PR #56
+  deterministic `<= 4,500`-token manuscript architecture spine and context
+  envelope (`build_context_envelope.py`), partitioned numeric provenance and
+  `Class B` downstream orphan verifier (`verify_delegate_numbers.py`),
+  host-agnostic `Agent A -> Agent B` runner (`run_scoped_manuscript_pass.py` +
+  `manuscript-delegate-pass` alias), `PROSE018` inline numeric overload
+  diagnostic, and trilingual `en`/`zh-TW`/`zh-CN` two-stage evidence-value
+  triage.
+- Synchronize observation provenance notes, bilingual glossary version labels
+  (`1.7.27`), and exact-identity regression expectations. Historical
+  accepted-source pins (`1.3.24`) remain unchanged.
+
+## [1.7.26] - 2026-11-28
+
+### Changed
+
+- Align the `research-workspace` cache observation with the released
+  `research-hub` `v1.4.0` / plugin `0.5.46` manifest at
+  `bd8369026de9fa4ee35334f2c23faccf51a273f3` (tree
+  `d9041d6533c73fc46e73fd4a69be68fce5e5b4fa`, manifest blob
+  `69e662675be4dba9c0ab6343ba0c7927d56f249c`), keeping the historical `0.5.20`
+  accepted-source baseline unchanged.
+- Update `catalog/skills.yml` (`updated: "2026-11-28"`),
+  `docs/accepted-source-verification.md`, `docs/glossary*.md`,
+  `docs/scientific-lifecycle*.md`, `docs/example-design-brief.md`, and
+  `docs/example-design-to-build.md` to document Stage 3 `v1.4.0` pragmatic
+  whole-brief approval (`reviewed` / `confirmed` / `locked` +
+  `placeholder_segments: []` + resolved §1 RQ), unified `.research/` and
+  `.research/projects/<id>/` layout parity, 7 research archetypes + Type C
+  `reframing`, Gate 1 `already_in_library` retention with `--rank-by
+  classic | dual`, redacted YAML diagnostics, and pilot stopping-rule framing.
+
+## [1.7.25] - 2026-11-27
+
+### Changed
+
+- Align the `research-workspace` cache version with the merged `research-hub`
+  `v1.3.9` / plugin `0.5.45` manifest at
+  `de0268465859f356f33b058de86941783cba3a9e` (tree
+  `d5c79a69a5f4f293d8a00eab5aede8a9f3f5c38c`, manifest blob
+  `ea745d2a44eb722b975cfd6b5892d35b8225792d`), recording exact observation
+  provenance while keeping the historical `0.5.20` accepted-source baseline
+  unchanged.
+- Update `docs/pipeline.md`, `docs/pipeline.zh-TW.md` (including fixing the
+  cross-cutting skill count typo `3` -> `4`), `catalog/skills.yml` (`updated:
+  "2026-11-27"`), `README.md`, `README.zh-TW.md`, `docs/accepted-source-verification.md`,
+  and `docs/glossary*.md` to document Stage 1 three-track discovery
+  (`classic-bedrock`, `frontier-recent`, `balanced-dual`), study-type routed
+  full-text summaries on `paper-summarize` (7-section empirical contract vs
+  5-part theoretical/conceptual/formal/historical contract, with deterministic
+  7-slot Hub SQLite mapping when requested), scoped read-only Obsidian vault
+  metadata import into Workspace SQLite (`obsidian/import`), workspace `.base`
+  + Markdown export packs (`obsidian/pack` under `.research/exports/`), and
+  targeted node-span YAML frontmatter updates for valid unique-key mapping
+  frontmatter (failing closed without modifying non-mapping, duplicate-key, or
+  invalid-YAML frontmatter).
+
+### Fixed
+
+- Remediate P0 schema violation in
+  `test-corpus/ai-agents-social-interaction/.paper/lim-2025/claims.yml`:
+  transition `C1`–`C5` from `supported`/`draft` (with empty
+  `evidence_artifacts`) to `status: "gap"` with concrete `gap_reason`
+  explanations detailing the missing full-text body, statistical tables, and
+  protocols required under `abstract-only` scope.
+
+## [1.7.24] - 2026-11-27
+
+### Changed
+
+- Align the `academic-writing-skills` cache version with the merged `1.6.0`
+  manifest at `3bb7c4557d95353190f0293303fbe25e65974987` (incorporating PR #54
+  `v1.5.0` pre-draft alignment blueprints / scientific figure standards / anti-miss
+  ledger and PR #55 `v1.6.0` guided 5-step Results arc, second-wave AI-tell &
+  flow upgrades, Antigravity host & flat-shim documentation, LaTeX/Word/figure
+  linters, and 24 standalone Before/After examples); record its exact tree,
+  manifest blob, and bytes in the manifest-only observation.
+- Synchronize observation provenance notes, bilingual glossary version labels,
+  and exact-identity regression expectations. Historical accepted-source pins
+  (`1.3.24`) remain unchanged.
+
+## [1.7.23] - 2026-11-25
+
+### Changed
+
+- Align the research-workspace cache version with the merged Hub `0.5.36`
+  manifest at `353c11565ba405852778d285dc14fdc0ef1a869d` (incorporating PR #294
+  MCP stdio guard / Zotero local API reconnect / NLM cookie refresh, PR #295
+  bottom-left Integrations & setup UI / NLM login controls / browser
+  auto-reconnect / `#288` portable Markdown export, and PR #296 verified-only
+  BibTeX export guidance on `literature-triage-matrix`, resolving
+  `WenyuChiou/ai-research-skills#49`); record its exact tree, manifest blob,
+  and bytes in the manifest-only observation.
+- Synchronize `catalog/skills.yml` (`literature-triage-matrix` optional
+  `.research/literature_matrix.bib` output), observation guidance, bilingual
+  glossary version labels, and exact-identity regression expectations.
+  Historical accepted-source pins (`0.5.20`) remain unchanged.
+
+## [1.7.22] - 2026-11-24
+
+### Changed
+
+- Align the research-workspace cache version with the merged Hub 0.5.35
+  manifest at `0f9f6929f9cd217b791ae8538175dc7f9df68aed` (incorporating
+  bilingual README refinement, fail-closed CI path routing, and Host-Agent-first
+  skill refactoring); record its exact tree, manifest blob and bytes in the
+  manifest-only observation.
+- Synchronize observation guidance, bilingual glossary version labels and
+  exact-identity regression expectations. Historical accepted-source pins,
+  human verification dates and floating source refs remain unchanged.
+- This is catalog cache metadata, not a package release, installed-host
+  upgrade or renewed scientific/source-content acceptance.
+
 ## [1.7.21] - 2026-10-30
 
 ### Fixed
@@ -1995,7 +2115,13 @@ Pinning `marketplace.json` plugin `ref` to `v0.1.0` is deferred — see
   matching, default-branch ↔ marketplace `ref` matching.
 - `LICENSE` — MIT.
 
-[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.21...HEAD
+[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.27...HEAD
+[1.7.27]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.26...v1.7.27
+[1.7.26]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.25...v1.7.26
+[1.7.25]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.24...v1.7.25
+[1.7.24]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.23...v1.7.24
+[1.7.23]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.22...v1.7.23
+[1.7.22]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.21...v1.7.22
 [1.7.21]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.20...v1.7.21
 [1.7.20]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.19...v1.7.20
 [1.7.19]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.18...v1.7.19
