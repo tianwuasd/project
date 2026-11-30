@@ -122,9 +122,8 @@ def allowed(path):
     return (bool(parts) and not path.startswith("/") and ".." not in parts and "\\" not in path
             and ((len(parts) == 1 and path in ROOT_FILES)
                  or (parts[0] in {"src", "configs", "docs", "tests"} and PurePosixPath(path).suffix in {".py", ".md", ".toml", ".json", ".yaml", ".yml", ".txt"})
-                 or (parts[0] == "scripts" and PurePosixPath(path).suffix in {".sh", ".ps1"})
-                 # 2026-11-29｜GPT-6｜代码助手2｜已登记的Q3源码验收入口随快照保存。
-                 or path == "scripts/check_q3_a.py"))
+                 # 2026-11-30，模型未提供，先心代码助手1-2：更新与运行快照共同接收Python脚本。
+                 or (parts[0] == "scripts" and PurePosixPath(path).suffix in {".sh", ".ps1", ".py"})))
 
 
 def require_head(expected, actual):
