@@ -240,7 +240,11 @@ def local_resources(bundle, entry, guard):
 
 
 def frozen_inputs(bundle, entry):
-    cache = LocalCache(bundle.training_cache)
+    if bundle.training_cache.settings['enabled'] and bundle.training_cache.settings['persistent_local']:
+        from .prepared_cache import PreparedLocalCache
+        cache = PreparedLocalCache(bundle.training_cache)
+    else:
+        cache = LocalCache(bundle.training_cache)
     guard = getattr(bundle, 'training_guard', None)
     identity = dict(purpose='q-local-inputs', cache=cache.identity, case=entry['case_id'], pid=os.getpid())
     config = dict(bundle.config, run_dir=str(Path(bundle.config['run_dir'])/'local'),

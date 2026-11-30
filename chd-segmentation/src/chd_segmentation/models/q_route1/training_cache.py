@@ -11,14 +11,18 @@ from ...observability.events import event
 
 
 def cache_options(values):
-    defaults = dict(enabled=True, localizer_bytes=2*2**30, local_bytes=16*2**30,lock_timeout_seconds=3600)
+    defaults = dict(enabled=True, localizer_bytes=2*2**30, local_bytes=16*2**30,lock_timeout_seconds=3600,
+                    persistent_local=True,compression_chunk_bytes=4*2**20,compression_level=3)
     if not isinstance(values,dict) or set(values)-defaults.keys():
         raise ValueError('Q训练缓存配置字段无效')
     result = {**defaults,**values}
-    if type(result['enabled']) is not bool or any(type(result[key]) is not int or result[key]<0
+    if any(type(result[key]) is not bool for key in ('enabled','persistent_local')) or any(type(result[key]) is not int or result[key]<0
                                                   for key in ('localizer_bytes','local_bytes')) or (
             type(result['lock_timeout_seconds']) is not int or result['lock_timeout_seconds']<1):
         raise ValueError('Q缓存开关或容量无效')
+    if (type(result['compression_chunk_bytes']) is not int or result['compression_chunk_bytes']<4096 or
+            type(result['compression_level']) is not int or not 0<=result['compression_level']<=9):
+        raise ValueError('Q局部准备压缩参数无效')
     return result
 
 

@@ -218,7 +218,7 @@ def preparation(config,guard,entry,stage=None):
         runtime.executor.close()
 
 
-def prepare_candidates(bundle,dataset,names,rank,world,gate,device):
+def prepare_candidates(bundle,dataset,names,rank,world,gate,device,resume_records=None):
     from ..execution import all_states
     from .local_cache import disk_plan
     from ...artifacts.store import digest
@@ -230,10 +230,24 @@ def prepare_candidates(bundle,dataset,names,rank,world,gate,device):
         dataset.mode = 'candidate_shard'
         dataset.position = 0
         records = []
+        if resume_records is not None:
+            from .sampling import CandidateRecord
+            if any(row['case'] not in names for row in resume_records):
+                raise ValueError('恢复候选包含训练名单外病例')
+            gate.ready.wait(rank,'q-candidate-restored:'+digest(resume_records))
+            if rank==0:
+                records = [CandidateRecord(**row) for row in resume_records]
+            event(gate.root,'q_candidates_restored',rank=rank,records=len(resume_records),cases=len(names))
         while (index:=gate.claim_case(rank,len(ordered))) is not None:
             name = ordered[index]
             event(gate.root,'q_candidate_claimed',rank=rank,case_id=name,index=index,total=len(ordered))
-            records.extend(bundle.prepare_training(dataset,[name],build_sampler=False))
+            if resume_records is None:
+                records.extend(bundle.prepare_training(dataset,[name],build_sampler=False))
+            else:
+                entry = dataset.get(name)
+                bundle.frozen(entry)
+                bundle.clear_frozen()
+                event(gate.root,'q_frozen_case_ready',rank=rank,case_id=name,index=index,total=len(ordered))
         bundle.clear_frozen()
     gate.finish(rank,'q-candidates',device)
     if bundle.stage=='local':

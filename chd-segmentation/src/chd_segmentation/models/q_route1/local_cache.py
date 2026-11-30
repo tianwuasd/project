@@ -59,7 +59,8 @@ def _readers(path):
 def _remove(path, key):
     if path.is_symlink() or read_json(path/'owner.json')['key'] != key:
         raise ValueError('局部输入目录归属不符')
-    allowed = {'owner.json', 'entry.json', 'entry.json.pending', 'probability.npy', 'features.npy'}
+    allowed = {'owner.json', 'entry.json', 'entry.json.pending', 'probability.npy', 'features.npy',
+               'probability.b2nd', 'features.b2nd'}
     work = path/'work'
     if work.exists():
         if work.is_symlink():
@@ -208,9 +209,12 @@ class LocalCache:
             pending=pending.name, cached=retain, **plan))
         return pending, receipt, retain
 
-    def acquire(self, entry, build, guard=None):
-        key = digest(dict(identity=self.identity, case=entry['case_id'], shape=list(entry['image'].shape),
+    def key(self, entry):
+        return digest(dict(identity=self.identity, case=entry['case_id'], shape=list(entry['image'].shape),
             spacing=entry['processed_spacing'], unknown_classes=entry['unknown_classes']))
+
+    def acquire(self, entry, build, guard=None):
+        key = self.key(entry)
         self.path.mkdir(parents=True, exist_ok=True)
         plan = disk_plan(entry['image'].shape[1:], self.identity['patch'])
         wait = guard.client.handle.resources.get('max_wait') if guard is not None else None

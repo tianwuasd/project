@@ -418,7 +418,9 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
         gate.finish(rank,'q-candidates',device)
     else:
         from .q_route1.preparation import prepare_candidates
-        prepare_candidates(bundle,dataset,names,rank,allocation['world'],gate,device)
+        resume_records = (previous['rank_states'][rank]['extra']['sampler']['identity']
+            if previous is not None and stage=='local' and not source_changed else None)
+        prepare_candidates(bundle,dataset,names,rank,allocation['world'],gate,device,resume_records=resume_records)
     if rank==0:
         event(root,'model_candidates_completed',stage=stage,seconds=perf_counter()-candidates_started)
     update,history,best = 0,[],None
