@@ -42,6 +42,7 @@ class ProbabilityTensor:
 class PreparedInputs:
     def __init__(self,store,path,guard=None):
         self.tickets = ExitStack()
+        self.receipt = None
         self.probability,self.features = None,None
         record = read_json(path/'entry.json')
         if record.get('format')!='q-local-prepared-b2nd-v1' or record['key']!=path.stem:
@@ -52,6 +53,7 @@ class PreparedInputs:
                 raise ValueError('Q持久准备数组与尺寸记录不一致')
         amount = arrays['features'].nbytes+512*2**20+sum(a.decode_workspace_bytes for a in arrays.values())
         try:
+            self.receipt = store._reader(path)
             if guard is not None:
                 ticket = self.tickets.enter_context(guard.admit(amount,label='q_local_prepared_read'))
                 if ticket is None:
@@ -69,6 +71,9 @@ class PreparedInputs:
     def close(self):
         self.probability,self.features = None,None
         self.tickets.close()
+        if self.receipt is not None:
+            self.receipt.unlink()
+            self.receipt = None
 
 
 class PreparedLocalCache(LocalCache):

@@ -48,9 +48,7 @@ def validity(entry, workspace, use_label):
     return result
 
 
-def local_probability(bundle, entry, probability, workspace):
-    from .adapter import SOLVER
-
+def frozen_local(bundle,entry,workspace):
     valid = validity(entry, workspace, False)
     logits, features = localizer_forward(bundle.locator, entry['image'], valid, bundle.device, workspace)
     workspace.drop(valid)
@@ -58,11 +56,20 @@ def local_probability(bundle, entry, probability, workspace):
     workspace.drop(logits)
     candidates = bounded_candidates(heat, entry['image'].shape[1:], workspace)[:bundle.config['max_candidates']]
     workspace.drop(heat)
+    return features,candidates
+
+
+def local_probability(bundle, entry, probability, workspace, frozen=None):
+    from .adapter import SOLVER
+
+    if frozen is None:
+        features,candidates = frozen_local(bundle,entry,workspace)
+        base,context_map = torch.from_numpy(probability)[None],torch.from_numpy(features)[None]
+    else:
+        base,context_map,candidates = frozen['base'],frozen['features'],frozen['candidates']
     total = workspace.create('layer', probability.shape, np.float32)
     weights = workspace.create('layer', probability.shape[1:], np.float32)
     image = entry['image']
-    base = torch.from_numpy(probability)[None]
-    context_map = torch.from_numpy(features)[None]
     size = bundle.config['local_size']
     margin, core_size = size//8, size-2*(size//8)
     for index, candidate in enumerate(candidates, 1):
@@ -86,6 +93,9 @@ def local_probability(bundle, entry, probability, workspace):
         workspace.release(entry['image'])
         workspace.progress('q_local_validation', index, len(candidates))
     del context_map
+    if frozen is not None:
+        from .validation_cache import FusedProbability
+        return FusedProbability(probability,total,weights)
     workspace.drop(features)
     for section in tiles(weights.shape, max(1, workspace.block_bytes // 256)):
         with workspace.boundary():
@@ -156,13 +166,24 @@ def validate_records(bundle, dataset, names):
     return records
 
 
-def _validate_case(bundle,entry,workspace,name):
+def _validate_case(bundle,entry,workspace,name,*,reuse=True):
     with torch.no_grad():
         if bundle.stage == 'localizer':
             valid = validity(entry, workspace, True)
             logits, features = localizer_forward(bundle.model, entry['image'], valid, bundle.device, workspace)
             workspace.drop(features)
             value = localizer_statistics(logits, entry, bundle.prepared['dataset'], workspace)
+        elif bundle.stage=='local' and reuse and 'q3' not in bundle.config and bundle.config.get('localizer',{}).get('mode')!='landmark_l1':
+            from .validation_cache import ValidationCache
+            def produce():
+                probability = window_probabilities(entry['image'],bundle.base,bundle.spec['patch'],11,
+                    dict(overlap=.5,blend='gaussian',window_batch=1),bundle.device,workspace)
+                features,candidates = frozen_local(bundle,entry,workspace)
+                return probability,features,candidates
+            with ValidationCache(bundle).acquire(entry,workspace,produce) as frozen:
+                probability = local_probability(bundle,entry,frozen['probability'],workspace,frozen)
+                value = segmentation_statistics(probability,entry['label'],entry['unknown_classes'],
+                                                bundle.prepared['dataset'],workspace)
         else:
             model = bundle.model if bundle.stage == 'base' else bundle.base
             probability = window_probabilities(entry['image'], model, bundle.spec['patch'], 11,

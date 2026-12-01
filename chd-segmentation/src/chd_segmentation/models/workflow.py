@@ -352,6 +352,10 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
         if preparing:
             from .q3.prepare import complete
             result['prepared_cleanup'] = complete(config,prepared,stage,result)
+        if config['model']=='q_route1' and stage=='local' and 'q3' not in config and not preparing:
+            from .q_route1.cache_lifecycle import complete
+            result['prepared_cleanup'] = complete(config,stage,result)
+            write_json(root/'summary.json',result)
         return result
 
 
