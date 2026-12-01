@@ -122,6 +122,11 @@ def admitted(config,prepared,stage,topology=None):
     from ..training.session import supply_demand,supply_layout,supply_planner
     shares = layout(common['training']['batch'],world,common['resources']['batch_layout'])
     demand = supply_demand(supply,world,common['resources'],shares)
+    if common.get('q3',{}).get('route')=='Q3-A':
+        from ..acceleration.limits import raw_capacity
+        maximum = raw_capacity(common['resources'],host_capacity())
+        if demand.memory_bytes>maximum:
+            raise MemoryError(f'A路线启动最低内存需要{demand.memory_bytes}字节，主机及项目上限为{maximum}字节')
     request = RuntimeRequest(str(Path(config['run_dir']).resolve()), stage, root/'resources',
         common['run_dir'], dict(common['resources'],gpu_spec=spec,max_wait=common['resources']['wait_seconds'],
             precision=common['training']['precision'],previous_world=topology['world'] if topology is not None else None), demand)
@@ -146,7 +151,11 @@ def admitted(config,prepared,stage,topology=None):
 
 def model_memory(common):
     from ..acceleration.legacy import SessionGuard
-    guard = SessionGuard(common['resource_handle'])
+    if common.get('q3',{}).get('route')=='Q3-A':
+        from .q3.memory import AGuard
+        guard = AGuard(common['resource_handle'])
+    else:
+        guard = SessionGuard(common['resource_handle'])
     guard.config = common
     return guard
 

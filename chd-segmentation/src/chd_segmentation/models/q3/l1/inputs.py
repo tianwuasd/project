@@ -4,12 +4,9 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
-from ...q_route1.events import CLASSES
 from ...q_route1.preparation import preparation
 from ...q_route1.training_inputs import planned_sections,boundary
 from ..space import patient_affine
-from ..dataset import canonical_support
-from .targets import build_targets
 from .config import NAMES
 
 
@@ -53,17 +50,7 @@ def targets(entry,row,config,guard,stage,references):
     # RAS独立阳性点需要患者坐标；无坐标状态不要求患者原点。
     physical = patient_affine(entry,(0,0,0),row) if reviewed and any(
         reviewed.get(name,{}).get('state')=='present' for name in NAMES) else None
-    amount = entry['label'].size*192+math.prod(grid(entry['label'].shape))*108+2**20
-
-    def produce(_):
-        raw = np.asarray(entry['label'])
-        return build_targets(canonical_support(raw,entry['unknown_classes'],order=CLASSES),raw>=0,
-            entry['processed_spacing'],config['localizer'],reviewed,physical)
-
-    with preparation(config,guard,entry,stage) as runtime:
-        if runtime is None:
-            with boundary(guard,amount):
-                return produce(0)
-        result = []
-        runtime.map((0,),amount,produce,lambda _,value:result.append(value))
-        return result[0]
+    from .blocked_targets import build_chunked_targets
+    if guard is None:
+        raise ValueError('L1监督准备需要活动资源会话')
+    return build_chunked_targets(entry,config['localizer'],guard,config,stage,reviewed,physical)

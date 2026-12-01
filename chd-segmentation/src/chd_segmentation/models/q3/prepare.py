@@ -7,12 +7,12 @@ import psutil
 import torch
 
 from ...acceleration import ResourceSession,ResourceDemand,RuntimeRequest
-from ...acceleration.legacy import SessionGuard
+from .memory import AGuard
 from ...artifacts.store import write_json
 from ...observability.events import event
 from ...preprocessing.inputs import resolve_preprocessed
 from .cache import cache_options
-from .dataset import native_labels,canonical_labels,case_rows
+from .dataset import native_labels,CanonicalLabelArray,case_rows
 from .training_cache import Q3TrainingCache
 from .l1.config import overrides
 from .l1.inputs import pooled,targets,grid
@@ -65,7 +65,7 @@ def run(config,prepared,stage):
     order = sorted(names,key=lambda name:(-math.prod(source.cases[name]['shape_czyx']),name))
     common = execution_config(config)
     common['resources'] = dict(common['resources'],device='cpu',gpu_count=0,gpu_ids=None,min_gpus=None,
-        cpu_processes=1,max_wait=common['resources']['wait_seconds'])
+        cpu_processes=1,max_wait=30. if common['resources']['wait_seconds'] is None else common['resources']['wait_seconds'])
     log = Path(config['run_dir'])/'cpu-prepare'
     demand = ResourceDemand(fixed_bytes=psutil.Process().memory_info().rss+64*2**20,
         cpu_slots=max(1,config['threads']),allow_partial_cpu=True)
@@ -80,7 +80,7 @@ def run(config,prepared,stage):
         raise ValueError('CPU准备的L1参考超出当前训练及验证分组')
     cache = Q3TrainingCache(config,prepared,stage)
     try:
-        with ResourceSession(request) as session,SessionGuard(session.handle) as guard:
+        with ResourceSession(request) as session,AGuard(session.handle) as guard:
             guard.config = dict(common,run_dir=str(log))
             cache.pool_cache.guard = cache.cache.guard = guard
             torch.set_num_threads(max(1,session.allocation.cpu_threads))
@@ -88,17 +88,17 @@ def run(config,prepared,stage):
                 start = perf_counter()
                 entry = source.open(name,with_label=stage=='localizer',with_locations=False)
                 cells = math.prod(grid(entry['image'].shape[1:]))
-                retained = cells*(116 if stage=='localizer' else 8)+16*2**20
-                with guard.admit(retained,label='q3_cpu_prepared_retained') as ready:
+                with guard.admit(cells*8+16*2**20,label='q3_cpu_prepared_image') as ready:
                     if ready is None:
                         raise InterruptedError('Q3 CPU准备已取消')
                     value = cache.pool_cache.get(entry,lambda:pooled(entry,config,guard,stage),cells*8+2**20)
                     del value
-                    if stage=='localizer':
-                        raw,unknown = canonical_labels(entry['label'],entry['unknown_classes'],native)
-                        entry = dict(entry,label=raw,unknown_classes=unknown)
+                if stage=='localizer':
+                    labels = CanonicalLabelArray(entry['label'],entry['unknown_classes'],native)
+                    entry = dict(entry,label=labels,unknown_classes=labels.unknown_classes)
+                    with guard.admit(cells*108+16*2**20,label='q3_cpu_prepared_target'):
                         value = cache.cache.get(entry,lambda:targets(entry,rows[name],config,guard,stage,references),cells*108+2**20)
-                        del value,raw
+                        del value
                 row = dict(case_id=name,seconds=perf_counter()-start)
                 result['cases'].append(row)
                 event(log,'q3_cpu_case_prepared',stage=stage,completed=len(result['cases']),total=len(order),**row)

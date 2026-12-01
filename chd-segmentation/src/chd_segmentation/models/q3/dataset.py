@@ -25,6 +25,24 @@ def canonical_labels(raw,unknown,native):
     return np.where(raw<0,-1,lookup[raw.clip(0)]),sorted(missing)
 
 
+# 2026-12-01｜GPT-6｜代码助手2｜定位监督按块转换原生类别，保留相同未知集合。
+class CanonicalLabelArray:
+    def __init__(self, array, unknown, native):
+        self.array,self.native,self.unknown = array,tuple(native),tuple(unknown)
+        self.shape,self.size,self.ndim = array.shape,array.size,array.ndim
+        self.dtype = np.dtype(np.int16)
+        self.nbytes = self.size*self.dtype.itemsize
+        mapping = [LABELS.index(name) for name in native]
+        self.unknown_classes = sorted((set(range(11))-set(mapping))|{mapping[i] for i in unknown})
+
+    def __getitem__(self, section):
+        return canonical_labels(self.array[section],self.unknown,self.native)[0]
+
+    def __array__(self, dtype=None, copy=None):
+        value = self[tuple(slice(None) for _ in self.shape)]
+        return value.astype(dtype,copy=True) if dtype is not None else value
+
+
 # 2026-11-30｜GPT-6｜代码助手2｜规范标签的许可集合及显式输出通道。
 def canonical_support(label,unknown,*,order=LABELS,parallel=None):
     if len(order)!=len(LABELS) or set(order)!=set(LABELS) or not ((label>=-1)&(label<11)).all():

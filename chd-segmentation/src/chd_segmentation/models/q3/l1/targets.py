@@ -75,36 +75,41 @@ def build_targets(support,valid,spacing,settings,independent=None,affine=None):
             # 每个池化格的八个原体素均可靠，ignore及扫描外不能变成阴性监督。
             padded = np.pad(reliable,tuple((0,2*n-old) for n,old in zip(shape,valid.shape)))
             mask[task] = padded.reshape(shape[0],2,shape[1],2,shape[2],2).all((1,3,5))
-        collided = 0
-        radius = np.ceil(3*settings['sigma_mm']/(2*np.asarray(spacing))).astype(int)
-        for point in centers:
-            g,d = encode_point(point)
-            if (g<0).any() or (g>=shape).any():
-                raise ValueError('L1编码点不在输出网格')
-            index = tuple(g)
-            lo,hi = np.maximum(0,g-radius),np.minimum(shape,g+radius+1)
-            section = (task,*(slice(a,b) for a,b in zip(lo,hi)))
-            if not mask[(task,*index)]:
-                # 不可监督的阳性邻域保持未知，不能作为背景惩罚。
-                mask[section] = False
-                continue
-            axes = [np.arange(a,b) for a,b in zip(lo,hi)]
-            distance = sum(((a.reshape(tuple(-1 if i==j else 1 for j in range(3)))-g[i])*2*spacing[i])**2
-                           for i,a in enumerate(axes))
-            np.maximum(heat[section],np.exp(-distance/(2*settings['sigma_mm']**2)),out=heat[section])
-            if offset_mask[(task,*index)]:
-                collided += 1
-                if np.linalg.norm(d)>=np.linalg.norm(offset[(task,slice(None),*index)]):
-                    continue
-            offset[(task,slice(None),*index)] = d
-            offset_mask[(task,*index)] = True
-        offset_mask[task] &= mask[task]
+        collided = paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings)
         points.append(centers.tolist())
         states.append(state)
         collisions.append(collided)
     return dict(heat=torch.from_numpy(heat)[None],mask=torch.from_numpy(mask)[None],
         offset=torch.from_numpy(offset)[None],offset_mask=torch.from_numpy(offset_mask)[None],
         points=points,states=states,collisions=collisions)
+
+
+def paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings):
+    shape = np.asarray(heat.shape[1:])
+    collided = 0
+    radius = np.ceil(3*settings['sigma_mm']/(2*np.asarray(spacing))).astype(int)
+    for point in centers:
+        g,d = encode_point(point)
+        if (g<0).any() or (g>=shape).any():
+            raise ValueError('L1编码点不在输出网格')
+        index = tuple(g)
+        lo,hi = np.maximum(0,g-radius),np.minimum(shape,g+radius+1)
+        section = (task,*(slice(a,b) for a,b in zip(lo,hi)))
+        if not mask[(task,*index)]:
+            mask[section] = False
+            continue
+        axes = [np.arange(a,b) for a,b in zip(lo,hi)]
+        distance = sum(((a.reshape(tuple(-1 if i==j else 1 for j in range(3)))-g[i])*2*spacing[i])**2
+                       for i,a in enumerate(axes))
+        np.maximum(heat[section],np.exp(-distance/(2*settings['sigma_mm']**2)),out=heat[section])
+        if offset_mask[(task,*index)]:
+            collided += 1
+            if np.linalg.norm(d)>=np.linalg.norm(offset[(task,slice(None),*index)]):
+                continue
+        offset[(task,slice(None),*index)] = d
+        offset_mask[(task,*index)] = True
+    offset_mask[task] &= mask[task]
+    return collided
 
 
 def losses(logits,predicted_offset,target):

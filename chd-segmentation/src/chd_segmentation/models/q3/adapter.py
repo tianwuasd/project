@@ -75,6 +75,12 @@ class DenseAdapter(QAdapter):
     def canonical_entry(self,entry):
         if tuple(LABELS)==self.native or entry['label'] is None:
             return entry
+        if self.stage=='localizer' and self.config.get('localizer',{}).get('mode')=='landmark_l1':
+            from .dataset import CanonicalLabelArray
+            if isinstance(entry['label'],CanonicalLabelArray):
+                return entry
+            labels = CanonicalLabelArray(entry['label'],entry['unknown_classes'],self.native)
+            return dict(entry,label=labels,unknown_classes=labels.unknown_classes)
         raw,unknown = canonical_labels(entry['label'],entry['unknown_classes'],self.native)
         return dict(entry,label=raw,unknown_classes=unknown)
 
