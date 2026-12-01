@@ -220,7 +220,10 @@ class ResourceClient:
                     remove_claim(h.state,token)
                     h.condition.notify_all()
 
-    def request_replan(self, demand, *, safe_boundary, layout=None):
+    def request_replan(self, demand, *, safe_boundary, layout=None, minimum_memory_bytes=None):
+        if minimum_memory_bytes is not None and (type(minimum_memory_bytes) is not int or
+                not demand.memory_bytes-demand.fixed_bytes<=minimum_memory_bytes<=demand.memory_bytes):
+            raise ValueError('自适应重规划的最小内存额度无效')
         h, token, began = self.handle, uuid4().hex, monotonic()
         completed = False
         with h.condition:
@@ -229,7 +232,7 @@ class ResourceClient:
             if h.state.get('active_readers',0):
                 raise RuntimeError('病例构建结束后才能请求重规划')
             h.state['replan_request'] = dict(token=token,demand=asdict(demand),boundary=asdict(safe_boundary),
-                                           layout=layout,abandoned=False)
+                                           layout=layout,abandoned=False,minimum_memory_bytes=minimum_memory_bytes)
             h.state['replan_result'] = None
             h.state['replanning'] = True
             h.condition.notify_all()
@@ -247,6 +250,8 @@ class ResourceClient:
                     if h.cancel.is_set():
                         raise InterruptedError('资源重规划等待已取消')
                     limit = h.resources.get('max_wait')
+                    if minimum_memory_bytes is not None:
+                        limit = min(30.,limit) if limit is not None else 30.
                     if limit is not None and monotonic()-began >= limit:
                         raise TimeoutError('已达到显式资源重规划等待时限')
                     self._wait(began)

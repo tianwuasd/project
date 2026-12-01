@@ -1,4 +1,5 @@
 import math
+from contextlib import contextmanager
 from pathlib import Path
 from time import perf_counter
 
@@ -11,13 +12,15 @@ from ...observability.events import event
 
 
 class ValidationWorkspace(PredictionWorkspace):
-    def __init__(self, config, identity, block_bytes, guard=None, *, storage='disk', array_budget_bytes=0, rank=0):
+    def __init__(self, config, identity, block_bytes, guard=None, *, storage='disk', array_budget_bytes=0, rank=0,
+                 reserved_bytes=0):
         applied = dict(config, work_root=config['work_root'] or str(Path(config['run_dir']).parent))
         super().__init__(applied, dict(task='q-validation', **identity), block_bytes, guard)
         self.slots = set()
         self.storage, self.array_budget_bytes, self.rank = storage, int(array_budget_bytes), rank
         self.started = perf_counter()
         self.identity = identity
+        self.reserved_bytes = reserved_bytes
         if storage not in ('memory', 'disk'):
             raise ValueError('验证存储方式必须是memory或disk')
 
@@ -25,6 +28,21 @@ class ValidationWorkspace(PredictionWorkspace):
         super().__enter__()
         self.progress('case_start', 0, None)
         return self
+
+    @contextmanager
+    def boundary(self):
+        if self.guard is not None and self.reserved_bytes:
+            # 2026-12-01，模型未提供，先心代码助手1-2：病例已持有块额度，边界检查不重复等待零字节申请。
+            snapshot = self.guard.client.snapshot()
+            if snapshot.cancelled:
+                raise InterruptedError('验证已取消')
+            if snapshot.paused:
+                self.release()
+                raise MemoryError('验证触及实时内存保护，已释放完成页面；保留检查点并停止当前验证')
+            yield
+        else:
+            with super().boundary():
+                yield
 
     def _array(self, key, shape, dtype, fortran):
         amount = math.prod(shape) * np.dtype(dtype).itemsize

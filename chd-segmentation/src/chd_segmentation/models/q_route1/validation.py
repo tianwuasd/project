@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import contextmanager,ExitStack
 from pathlib import Path
 from time import perf_counter
 
@@ -16,6 +16,27 @@ from .validation_loss import segmentation_statistics
 from .validation_network import LayerInference, localizer_forward
 from .validation_store import ValidationWorkspace
 from .validation_targets import localizer_statistics
+
+
+@contextmanager
+def case_quota(guard, requested, minimum, name, root):
+    if guard is None or not requested:
+        yield requested
+        return
+    from ...acceleration.accounting import available
+    handle = guard.client.handle
+    with ExitStack() as stack:
+        with handle.condition:
+            actual = min(requested,available(handle.state,protect_pool=True))
+            if actual < minimum:
+                raise MemoryError(f'验证病例{name}最小块需要{minimum}字节，当前仅有{actual}字节')
+            ticket = stack.enter_context(guard.client.reserve(actual,purpose='q_validation_case:'+name,wait=False))
+            if ticket is None:
+                raise MemoryError('验证病例受实时资源保护限制，停止当前验证：'+name)
+        if actual < requested:
+            event(root,'q_validation_quota_reduced',case_id=name,requested_bytes=requested,
+                  applied_bytes=actual,minimum_bytes=minimum)
+        yield actual
 
 
 def validity(entry, workspace, use_label):
@@ -96,6 +117,7 @@ def validate_records(bundle, dataset, names):
         if bundle.stage == 'localizer' and policy is None:
             block_bytes = settings.get('localizer_block_bytes',2*1024**3)
         array_budget, storage, rank, quota = 0, 'disk', 0, 0
+        minimum = 0
         if policy is not None:
             quota, rank = policy['quota_bytes'], policy['rank']
             demand = policy['demands'][name] if 'demands' in policy else policy['demand']
@@ -105,46 +127,54 @@ def validate_records(bundle, dataset, names):
                     finished = handle.state['q_validation_finished']
                 available = sum(value for done,value in zip(finished,policy['shared_quotas']) if done)
                 quota += available // max(1, finished.count(False))
-            storage = settings.get('validation_storage', 'auto')
-            if storage == 'auto':
-                storage = 'memory' if demand['arrays'] + demand['minimum'] <= quota else 'disk'
-            array_budget = demand['arrays'] if storage == 'memory' else 0
-            block_bytes = min(demand['transient'], quota - array_budget)
-            if block_bytes < demand['minimum']:
-                raise MemoryError('验证内存额度不能容纳指定存储方式和最小计算块')
+            minimum = demand['minimum']
         guard = getattr(bundle, 'validation_guard', None)
         root = Path(config['run_dir']) / bundle.stage
-        event(root, 'q_validation_case_started', case_id=name, rank=rank,
-              storage=storage, block_bytes=block_bytes, array_budget_bytes=array_budget, quota_bytes=quota)
-        claim = guard.admit(quota, label='q_validation_case:'+name, reserve=True) if guard is not None else nullcontext(True)
-        with claim as ready, ValidationWorkspace(dict(config, run_dir=str(root)), identity, block_bytes, guard,
-                storage=storage, array_budget_bytes=array_budget, rank=rank) as workspace:
-            if ready is None:
-                raise InterruptedError('验证额度等待已取消')
-            if bundle.stage == 'localizer':
-                valid = validity(entry, workspace, True)
-                logits, features = localizer_forward(bundle.model, entry['image'], valid, bundle.device, workspace)
-                workspace.drop(features)
-                value = localizer_statistics(logits, entry, bundle.prepared['dataset'], workspace)
-            else:
-                model = bundle.model if bundle.stage == 'base' else bundle.base
-                probability = window_probabilities(entry['image'], model, bundle.spec['patch'], 11,
-                    dict(overlap=.5, blend='gaussian', window_batch=1), bundle.device, workspace)
-                if bundle.stage == 'local':
-                    probability = local_probability(bundle, entry, probability, workspace)
-                value = segmentation_statistics(probability, entry['label'], entry['unknown_classes'],
-                                                bundle.prepared['dataset'], workspace)
-            if not np.isfinite(value):
-                raise FloatingPointError('Q验证损失非有限')
-            workspace.release(entry['image'], entry['label'])
+        with case_quota(guard,quota,minimum,name,root) as actual_quota:
+            quota = actual_quota
+            if policy is not None:
+                storage = settings.get('validation_storage','auto')
+                if storage == 'auto':
+                    storage = 'memory' if demand['arrays']+minimum<=quota else 'disk'
+                array_budget = demand['arrays'] if storage == 'memory' else 0
+                block_bytes = min(demand['transient'],quota-array_budget)
+                if block_bytes < minimum:
+                    raise MemoryError('验证内存额度不能容纳指定存储方式和最小计算块')
+            event(root,'q_validation_case_started',case_id=name,rank=rank,storage=storage,
+                  block_bytes=block_bytes,array_budget_bytes=array_budget,quota_bytes=quota)
+            workspace_context = ValidationWorkspace(dict(config,run_dir=str(root)),identity,block_bytes,guard,
+                storage=storage,array_budget_bytes=array_budget,rank=rank,reserved_bytes=quota)
+            with workspace_context as workspace:
+                records.append(_validate_case(bundle,entry,workspace,name))
+        value = records[-1]['loss']
         if config['logging']['case_details']:
             event(root, 'q_validation_case_completed', case_id=name, rank=rank,
                   cases_completed=completed, cases_total=len(names), loss=value,
                   execution=storage, block_bytes=block_bytes, seconds=perf_counter()-started)
-        records.append(dict(case_id=name, loss=value))
         if hasattr(dataset, 'clear'):
             dataset.clear()
     return records
+
+
+def _validate_case(bundle,entry,workspace,name):
+    with torch.no_grad():
+        if bundle.stage == 'localizer':
+            valid = validity(entry, workspace, True)
+            logits, features = localizer_forward(bundle.model, entry['image'], valid, bundle.device, workspace)
+            workspace.drop(features)
+            value = localizer_statistics(logits, entry, bundle.prepared['dataset'], workspace)
+        else:
+            model = bundle.model if bundle.stage == 'base' else bundle.base
+            probability = window_probabilities(entry['image'], model, bundle.spec['patch'], 11,
+                dict(overlap=.5, blend='gaussian', window_batch=1), bundle.device, workspace)
+            if bundle.stage == 'local':
+                probability = local_probability(bundle, entry, probability, workspace)
+            value = segmentation_statistics(probability, entry['label'], entry['unknown_classes'],
+                                            bundle.prepared['dataset'], workspace)
+        if not np.isfinite(value):
+            raise FloatingPointError('Q验证损失非有限')
+        workspace.release(entry['image'], entry['label'])
+    return dict(case_id=name,loss=value)
 
 
 def validate(bundle, dataset, names):

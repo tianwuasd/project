@@ -56,7 +56,7 @@ class ResourceSession:
             raise ValueError('供数预取容量必须为1或2')
         return value
 
-    def _admit(self, demand, *, layout=None, keep_gpus=None, initial=False):
+    def _admit(self, demand, *, layout=None, keep_gpus=None, initial=False, minimum_memory_bytes=None):
         root = Path(self.request.registry_root)
         root.mkdir(parents=True, exist_ok=True)
         began = monotonic()
@@ -75,7 +75,9 @@ class ResourceSession:
             facts = host_capacity()
             r = self.request.resources
             hard_limit = raw_capacity(r,facts)
-            raw_minimum, hard_plans = minimum_host_bytes(self.request,demand,
+            minimum_demand = (replace(demand,fixed_bytes=demand.fixed_bytes+minimum_memory_bytes-demand.memory_bytes)
+                              if minimum_memory_bytes is not None else demand)
+            raw_minimum, hard_plans = minimum_host_bytes(self.request,minimum_demand,
                 self.planner if initial else None,facts,hard_limit)
             if raw_minimum > hard_limit:
                 event(self.request.run_dir,'resource_request_impossible',stage=self.request.stage,
@@ -93,7 +95,7 @@ class ResourceSession:
                 while len(history)>1 and history[-1][0]-history[1][0] >= r.get('share_window_seconds',30):
                     history.pop(0)
             headroom, _ = system_headroom(facts, host_fraction(r), r.get('reserve_ram_bytes', 4*2**30))
-            with self.control_lock, FileLock(str(root / '.resource.lock')):
+            with self.control_lock, FileLock(str(root / '.resource.lock'),timeout=5 if minimum_memory_bytes is not None else -1):
                 path = root / 'active.json'
                 rows = [row for row in (read_json(path) if path.exists() else []) if alive(row)]
                 peers = [row for row in rows if row['pid'] != self.owner['pid'] or row['birth'] != self.owner['birth']]
@@ -117,9 +119,18 @@ class ResourceSession:
                 if r.get('memory_burst',False):
                     budget = min(budget,max(r.get('memory_limit_bytes',100_000_000_000)-project,
                                            current+headroom-pending-burst_safety(r,facts)))
+                selected_demand = demand
+                if minimum_memory_bytes is not None:
+                    target = min(demand.memory_bytes,max(0,int(budget)))
+                    if target < minimum_memory_bytes:
+                        event(self.request.run_dir,'resource_minimum_unavailable',stage=self.request.stage,
+                              minimum_bytes=minimum_memory_bytes,available_bytes=max(0,int(budget)),
+                              requested_bytes=demand.memory_bytes)
+                        raise MemoryError(f'最小验证布局需要{minimum_memory_bytes}字节，当前仅可申请{max(0,int(budget))}字节')
+                    selected_demand = replace(demand,fixed_bytes=demand.fixed_bytes+target-demand.memory_bytes)
                 peak_path = root/'gpu-peaks.json'
                 peaks = read_json(peak_path) if observed is not None and peak_path.is_file() else {}
-                decision = select_admission(self.request,demand,self.planner if initial else None,
+                decision = select_admission(self.request,selected_demand,self.planner if initial else None,
                     facts=facts,memory_budget_bytes=budget,cpu_budget_slots=cpu_available,
                     occupied_bytes=occupied,history=history,peaks=peaks,peers=peers,
                     layout=layout if layout is not None else self.requested_layout,
@@ -165,6 +176,9 @@ class ResourceSession:
                           memory_margin_fraction=plan['supply'].get('memory_margin_fraction'),
                           margin_bytes=plan['supply'].get('margin_bytes'))
                     return
+                if minimum_memory_bytes is not None:
+                    raise MemoryError('自适应重规划无法立即准入：'+decision['reason']+
+                                      f'；最小{minimum_memory_bytes}字节，可用{max(0,int(budget))}字节')
             limit = r.get('max_wait')
             signature = (decision['reason'],tuple((g['uuid'],g['busy']) for g in observed or ()))
             if signature!=last_reason or monotonic()-last_log >= 60.:
@@ -302,11 +316,14 @@ class ResourceSession:
             world=self.world,shares=self.shares,precision=self.request.resources.get('precision'),
             layout=self.requested_layout,plan_generation=self.state['plan_generation'])
 
-    def replan(self, demand, *, safe_boundary, layout=None):
+    def replan(self, demand, *, safe_boundary, layout=None, minimum_memory_bytes=None):
         if os.getpid() != self.owner['pid']:
             raise RuntimeError('只有会话所有者可以应用重规划，请使用request_replan')
         if safe_boundary.kind not in ('before_case','block_group','batch_consumed','checkpoint_saved','prediction_case_completed'):
             raise ValueError('资源调整需要明确安全边界')
+        if minimum_memory_bytes is not None and (type(minimum_memory_bytes) is not int or
+                not demand.memory_bytes-demand.fixed_bytes<=minimum_memory_bytes<=demand.memory_bytes):
+            raise ValueError('自适应重规划的最小内存额度无效')
         previous = self.applied_demand
         if demand.gpu_count == previous.gpu_count and demand.gpu_ids in (None,self.request.demand.gpu_ids):
             demand = replace(demand,gpu_ids=previous.gpu_ids)
@@ -314,6 +331,8 @@ class ResourceSession:
                        demand.gpu_count and demand.local_batches != previous.local_batches)
         if changed_gpu and not safe_boundary.checkpoint_path:
             raise ValueError('改变GPU组需要完整恢复点')
+        if changed_gpu and minimum_memory_bytes is not None:
+            raise ValueError('自适应内存重规划必须保留原GPU组')
         with self.condition:
             if self.state['active_readers'] or self.state['workspace_reserved']:
                 raise RuntimeError('活动病例额度释放后才能应用重规划')
@@ -322,7 +341,7 @@ class ResourceSession:
             self.state['replanning'] = True
         try:
             self._admit(demand,layout=layout if layout is not None else self.state['layout'],
-                        keep_gpus=None if changed_gpu else self.gpus)
+                        keep_gpus=None if changed_gpu else self.gpus,minimum_memory_bytes=minimum_memory_bytes)
             with self.control_lock, self.condition:
                 self.requested_layout = self.state['layout']
                 self.last_registry = -float('inf')
@@ -357,7 +376,7 @@ class ResourceSession:
         succeeded = False
         try:
             result = self.replan(ResourceDemand(**request['demand']),safe_boundary=SafeBoundary(**request['boundary']),
-                                 layout=request['layout'])
+                                 layout=request['layout'],minimum_memory_bytes=request.get('minimum_memory_bytes'))
             succeeded = True
             return result
         finally:

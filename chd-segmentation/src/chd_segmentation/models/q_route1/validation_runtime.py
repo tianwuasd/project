@@ -4,14 +4,12 @@ import math
 from pathlib import Path
 from time import perf_counter
 
-from filelock import FileLock
 import numpy as np
 import torch
 
 from ...acceleration import ResourceDemand, SafeBoundary
 from ...acceleration.host import host_capacity
-from ...acceleration.limits import host_fraction, memory_ceiling, project_usage, reserve_margin
-from ...acceleration.memory import alive, system_headroom
+from ...acceleration.limits import memory_ceiling, reserve_margin
 from ...artifacts.store import read_json, write_json
 from ...observability.events import event
 
@@ -85,20 +83,6 @@ def divide_budget(desires, minimums, amount):
     return values
 
 
-def available_budget(common, handle):
-    settings = common['resources']
-    facts = host_capacity()
-    spare, _ = system_headroom(facts, host_fraction(settings), settings['reserve_ram_bytes'])
-    root = Path(common['work_root']) / 'resources'
-    with FileLock(str(root / '.resource.lock')), handle.condition:
-        own = handle.owner
-        peers = [row for row in read_json(root / 'active.json') if alive(row) and
-                 (row['pid'], row['birth']) != (own['pid'], own['birth'])]
-        pending = sum(max(0, row['ram_bytes'] - row.get('rss_bytes', 0)) for row in peers)
-        used = handle.state['task_rss']
-    return max(0, int(min(memory_ceiling(settings, facts) - project_usage(peers, settings), used + spare - pending)))
-
-
 def request_budget(common, allocation, memory, demands, update):
     original = ResourceDemand(**allocation['resource_demand'])
     base = original.memory_bytes
@@ -106,17 +90,19 @@ def request_budget(common, allocation, memory, demands, update):
     preferred = settings['memory_margin_fraction']
     desires = [row['desired'] if row else 0 for row in demands]
     minimums = [row['minimum'] if row else 0 for row in demands]
-    available = available_budget(common, memory.client.handle)
     minimum = base + sum(minimums)
-    if minimum > memory_ceiling(settings, host_capacity()):
+    ceiling = memory_ceiling(settings, host_capacity())
+    if minimum > ceiling:
         raise MemoryError('验证原始最小布局超过主机或项目上限')
+    target = max(minimum,min(ceiling,base+math.ceil(sum(desires)*(1+preferred))))
+    updated = replace(original, fixed_bytes=original.fixed_bytes + target - base)
+    # 2026-12-01，模型未提供，先心代码助手1-2：会话所有者按同一实时安全预算原子缩减理想额度。
+    applied = memory.client.request_replan(updated, safe_boundary=SafeBoundary('before_case', update),
+                                           layout=allocation['resource_layout'],minimum_memory_bytes=minimum)
+    available = applied['memory_bytes']
     raw = max(sum(minimums),min(sum(desires),int(max(0,available-base)/(1+preferred))))
     buffered = reserve_margin(raw,max(0,available-base),preferred)
-    target = base + buffered['memory_bytes']
     quotas = divide_budget(desires,minimums,raw)
-    updated = replace(original, fixed_bytes=original.fixed_bytes + target - base)
-    applied = memory.client.request_replan(updated, safe_boundary=SafeBoundary('before_case', update),
-                                           layout=allocation['resource_layout'])
     return dict(memory_bytes=applied['memory_bytes'], quotas=quotas, base_bytes=base,
                 safety_margin=1+buffered['memory_margin_fraction'],available_bytes=available,
                 raw_minimum_bytes=minimum,raw_increment_bytes=raw,
@@ -174,7 +160,8 @@ def validate_parallel(bundle, dataset, names, rank, common, allocation, gate, de
     gate.ready.wait(rank, f'q-validation:{update}:release', device)
     if rank == 0:
         memory.client.request_replan(ResourceDemand(**allocation['resource_demand']),
-            safe_boundary=SafeBoundary('before_case', update), layout=allocation['resource_layout'])
+            safe_boundary=SafeBoundary('before_case', update), layout=allocation['resource_layout'],
+            minimum_memory_bytes=ResourceDemand(**allocation['resource_demand']).memory_bytes)
     gate.ready.wait(rank, f'q-validation:{update}:training-memory')
     return aggregate(records, names, rows)
 
