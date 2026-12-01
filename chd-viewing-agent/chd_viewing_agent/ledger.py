@@ -33,10 +33,20 @@ class Ledger:
             canonical = validate_prototype_submission({"overall_status": submission.overall_status,
                 "diagnoses": [row.model_dump(mode="json") for row in submission.diagnoses],
                 "unevaluable_diseases": list(submission.unevaluable_diseases)}, self.entries,
-                vol.metadata()["data_calibration_summary"], vol.names)
+                vol.metadata()["data_calibration_summary"], None if getattr(vol, "ct_only", False) else vol.names)
+            if getattr(vol, "prediction_only", False):
+                unavailable = {code: "本次数据集分割词表缺少所需结构" for code, spec in SPECS.items() if set(spec[0])-set(vol.names)}
+                if not vol.calibration["patient_orientation_verified"]:
+                    unavailable["RAA"] = "患者方向尚未核实"
+                canonical["unevaluable_diseases"] = sorted(set(canonical["unevaluable_diseases"]) | set(unavailable))
+                canonical["unevaluable_reasons"] = unavailable
+                canonical["diagnosis_basis"] = "frozen_prediction_assisted_visual"
             from .knowledge import baseline_judgments
 
-            judgments = baseline_judgments(vol.case.dataset, {name for name, row in vol.profile()["structures"].items() if row["present"]})
+            judgments = ([{"code": code, "state": "unevaluable" if code in canonical["unevaluable_diseases"] else "unknown",
+                "evidence_ids": [], "reason": "CT原图视觉判断；未提交的类别保留未知", "probability": None}
+                for code in SPECS] if getattr(vol, "ct_only", False) else
+                baseline_judgments(vol.case.dataset, {name for name, row in vol.profile()["structures"].items() if row["present"]}))
             positives = {row["code"]: row for row in canonical["diagnoses"] if row["code"] != "NO_ABNORMALITY"}
             for judgment in judgments:
                 if judgment["code"] in positives:
@@ -44,10 +54,15 @@ class Ledger:
                     judgment.update(state="supported", evidence_ids=item["evidence_ids"], reason=item["rationale"],
                         certainty_level=item["certainty_level"], certainty_score=item["certainty_score"],
                         anatomical_observation=item["rationale"], score_kind="uncalibrated_model")
+            if getattr(vol, "ct_only", False):
+                canonical["diagnosis_basis"] = "ct_only_visual"
+                canonical["evaluated_rule_codes"] = [row["code"] for row in judgments if row["state"] in {"supported", "refuted"}]
             return {"judgments": judgments, "prototype_submission": canonical}
         if submission.diagnoses or submission.unevaluable_diseases:
             raise ValueError("诊断列表需要同时提供overall_status")
         judgments = submission.judgments
+        if getattr(vol, "ct_only", False):
+            raise ValueError("CT独立推理请使用finish_diagnosis的整体诊断合同")
         if len(judgments) != len(SPECS) or {j.code for j in judgments} != set(SPECS):
             raise ValueError("必须逐一提交18类四态结论")
         entries = {entry["evidence_id"]: entry for entry in self.entries}

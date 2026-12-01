@@ -6,14 +6,14 @@ import sys
 import time
 
 from .backends import RemoteBackend, create_backend
-from .contracts import AgentAction
+from .contracts import AgentAction, require_ct_only
 from .knowledge import baseline_judgments, textbook
 from .diagnosis import diagnosis_summary
 from .ledger import Ledger, read_checkpoint, write_checkpoint
-from .toolbox import available_tools, dispatch, images_in, tool_schemas, without_images
-from .volume import CaseVolume
+from .toolbox import available_tools, dispatch, images_in, image_records, tool_schemas, without_images
+from .ct_only import CTOnlyVolume
 from .stopping import InformationGainTracker
-from .prompts import SYSTEM_PROMPT
+from .prompts import CT_SYSTEM_PROMPT, SYSTEM_PROMPT
 
 
 def code_fingerprint():
@@ -27,13 +27,30 @@ def code_fingerprint():
     return digest.hexdigest()
 
 
+def require_segmentation_budget(budget):
+    if budget.max_tool_calls < 3:
+        raise ValueError("自动分割至少需要3次工具预算：粗分割、精分割和全心概览")
+
+
 class ViewingSession:
-    def __init__(self, case, backend_config, budget, checkpoint=None, resume=False, training_memory=None, control_mode="backend", intervention=None, occlusion_boxes=None, expert_tools=False, user_prompt=""):
+    def __init__(self, case, backend_config, budget, checkpoint=None, resume=False, training_memory=None, control_mode="backend", intervention=None, occlusion_boxes=None, expert_tools=False, user_prompt="", segmentation_config=None, progress_callback=None):
         self.started = time.monotonic()
-        self.vol = CaseVolume(case, budget)
+        require_ct_only(case)
+        if segmentation_config is not None and segmentation_config.enabled:
+            require_segmentation_budget(budget)
+            from .segmentation_config import preflight
+            preflight(segmentation_config)
+        if training_memory is not None or expert_tools:
+            raise PermissionError("CT独立推理不加载旧结构标签记忆或标签专家工具")
+        if control_mode == "backend" and backend_config.backend_type == "deterministic" and not (segmentation_config and segmentation_config.enabled):
+            raise ValueError("确定性几何规则需要分割输入，不能用于CT独立诊断；请选择实际视觉后端")
+        from .input_guard import install_input_guard
+
+        install_input_guard(case, backend_config.codex_workspace, checkpoint)
+        self.vol = CTOnlyVolume(case, budget)
         self.intervention, self.occlusion_boxes = intervention, occlusion_boxes
-        self.expert_tools, self.on_event, self.latest_result = expert_tools, None, None
-        memory_context = None if training_memory is None else training_memory.context(case, self.vol.profile())
+        self.expert_tools, self.on_event, self.latest_result = expert_tools, progress_callback, None
+        memory_context = None
         self.backend_config, self.budget = backend_config, budget
         self.checkpoint = None if checkpoint is None else Path(checkpoint)
         self.identity = {"case_fingerprint": self.vol.fingerprint, "code_fingerprint": code_fingerprint(),
@@ -53,6 +70,40 @@ class ViewingSession:
         self.termination_reason = None
         self.failure = None
         self.rule_diagnosis = None
+        self.segmentation = None
+        self.segmentation_cleanup = None
+        try:
+            self._initialize(case, budget, resume, segmentation_config, user_prompt, memory_context)
+        finally:
+            if sys.exception() is not None:
+                self.close()
+
+    def _initialize(self, case, budget, resume, segmentation_config, user_prompt, memory_context):
+        if segmentation_config is not None and segmentation_config.enabled:
+            if resume:
+                raise ValueError("双模型预测会话不能复用未核实的旧分割检查点")
+            from .seg_workers.pipeline import SegmentationPipeline
+            self.segmentation = SegmentationPipeline(self.vol, segmentation_config, self.event)
+            self.vol.segmentation = self.segmentation
+            coarse = self.execute(AgentAction(tool_name="segment_with_voxtell", arguments={"structures": self.segmentation.names,
+                "pad_mm": segmentation_config.voxtell.pad_mm}, call_id="seg_coarse"))
+            self.execute(AgentAction(tool_name="refine_with_medsam3", arguments={"structures": self.segmentation.names,
+                "box_evidence_id": coarse["evidence"]["evidence_id"]}, call_id="seg_fine"))
+            from .seg_workers.iterative_refiner import defects, revisions_for
+            settings = segmentation_config.iterative_refinement
+            if settings.enabled:
+                for iteration in range(settings.max_iters):
+                    if self.used_calls >= budget.max_tool_calls-1:
+                        break
+                    queue = defects(self.segmentation.labels, self.segmentation.a, self.segmentation.b, self.segmentation.names, settings)
+                    if not queue:
+                        break
+                    self.execute(AgentAction(tool_name="iterate_refine_defects", arguments={"revisions": revisions_for(queue,
+                        self.segmentation.labels, self.segmentation.names, settings)}, call_id=f"seg_refine_{iteration}"))
+                    if not self.segmentation.iterations[-1]["accepted_layers"]:
+                        break
+            self.segmentation.save_segmentation()
+            self.event("segmentation_4_of_4", detail="Agent主动核查与双结果输出")
         if resume:
             if self.checkpoint is None:
                 raise ValueError("恢复运行需要指定checkpoint")
@@ -88,18 +139,41 @@ class ViewingSession:
         self.initial_result = overview
         profile = self.vol.profile()
         state = {"dataset": case.dataset, "profile": profile, "knowledge": textbook(),
-                 "present_structures": [k for k, v in profile["structures"].items() if v["present"]],
+                 "input_mode": "prediction_assisted" if self.segmentation else "ct_only", "label_access": "generated_prediction_only" if self.segmentation else "forbidden",
                  "inventory_evidence_id": overview["evidence"]["evidence_id"], "training_context": memory_context,
                  "max_tool_calls": budget.max_tool_calls, "remaining_tool_calls": budget.max_tool_calls - self.used_calls,
                  "min_rounds": budget.min_rounds, "max_rounds": budget.max_rounds,
                  "hints": overview["result"]["metrics"]["hints"], "evidence_ledger": self.ledger.entries,
                  "model_calls_include_retries_and_finalization": True}
-        self.backend.reset(SYSTEM_PROMPT + "\n当前任务：" + user_prompt, json.dumps(state, ensure_ascii=False), list(images_in(overview["result"])), tool_schemas(expert_tools))
+        prompt = SYSTEM_PROMPT + "\n全部掩膜来自本次冻结模型prediction；禁止读取人工GT。预测边界和接触只能用于定位，诊断须核查原始CT。" if self.segmentation else CT_SYSTEM_PROMPT
+        initial_records = list(image_records(overview["result"]))
+        if self.segmentation is not None:
+            quality = self.segmentation.quality_views
+            initial_records += [quality[0], quality[-1]] if len(quality) > 1 else quality
+            state["segmentation_budget_remaining"] = {"voxtell": segmentation_config.voxtell.max_calls-1,
+                "medsam3_initial": segmentation_config.medsam3.max_initial_calls-1,
+                "refinement_iterations": segmentation_config.iterative_refinement.max_iters-len(self.segmentation.iterations)}
+            state["segmentation_defect_queue"] = self.segmentation.defect_queue
+            prompt += "\n自动前置精修采用CPU无监督提示策略；附图额外提供粗分割及最新精修的原图/轮廓/差异审查，按剩余分割预算决定是否靶向追加。"
+        identifiers = {image["view_hash"]: entry["evidence_id"] for entry in self.ledger.entries for image in entry["result"].get("images", [])}
+        state["initial_image_evidence"] = [{"image_number": index+1, "evidence_id": identifiers[image["view_hash"]],
+            "view_hash": image["view_hash"]} for index, image in enumerate(initial_records)]
+        initial_images = [image["image_base64"] for image in initial_records]
+        self.backend.reset(prompt + "\n当前任务：" + user_prompt, json.dumps(state, ensure_ascii=False), initial_images, self.schemas())
         self.status = "inspection"
         self.save()
 
+    def close(self):
+        if self.segmentation is not None and self.segmentation_cleanup is None:
+            self.segmentation_cleanup = self.segmentation.cleanup()
+            self.event("segmentation_cleanup", **self.segmentation_cleanup)
+        return self.segmentation_cleanup
+
     def elapsed(self):
         return self.prior_seconds + time.monotonic() - self.started
+
+    def schemas(self):
+        return tool_schemas(self.expert_tools, ct_only=self.vol.ct_only, segmentation_enabled=self.segmentation is not None)
 
     def overview_response(self):
         if self.initial_result is not None:
@@ -115,7 +189,9 @@ class ViewingSession:
                 "elapsed_sec": self.elapsed(), "observation": self.latest_result, **values})
 
     def execute(self, action):
-        allowed = set(available_tools(self.expert_tools)) | {"finish_diagnosis"} | ({"submit_diagnosis"} if self.expert_tools else set())
+        if self.segmentation_cleanup is not None:
+            raise RuntimeError("分割会话已结束并清理；请显式新建会话")
+        allowed = set(available_tools(self.expert_tools, ct_only=self.vol.ct_only, segmentation_enabled=self.segmentation is not None)) | {"finish_diagnosis"}
         if action.tool_name not in allowed:
             raise ValueError("工具不在本会话公开协议中；原子工具需要显式--expert-tools")
         self.vol.resources.check()
@@ -141,16 +217,16 @@ class ViewingSession:
             return {"inspection_stopped": True, "termination_reason": reached, "next_tool": "finish_diagnosis"}
         if self.used_calls >= self.budget.max_tool_calls:
             raise RuntimeError("工具调用预算耗尽")
-        if self.used_calls == 0 and action.tool_name != "look_whole_heart":
+        if self.used_calls == 0 and action.tool_name not in {"look_whole_heart", "segment_with_voxtell"}:
             raise ValueError("首个工具必须完成全心清点")
         prior_status = self.status
         self.status = "tool_pending"
         self.used_calls += 1
         self.save()
         started = time.monotonic()
-        self.event("tool_started", tool=action.tool_name)
+        self.event("tool_started", tool=action.tool_name, arguments=action.arguments)
         result, hit, key = dispatch(self.vol, action.tool_name, action.arguments, self.expert_tools)
-        if action.tool_name in {"look_whole_heart", "check_connection", "check_vessel", "view_slice"}:
+        if action.tool_name in allowed:
             result = {**result, "evidence_id": f"EV_{len(self.ledger.entries)+1:04d}", "budget_remaining": {
                 "tools": self.budget.max_tool_calls-self.used_calls, "models": self.budget.max_model_calls-(self.backend.request_count if isinstance(self.backend, RemoteBackend) else 0), "seconds": max(0, self.budget.max_seconds-self.elapsed())}}
         if self.intervention is not None:
@@ -159,9 +235,14 @@ class ViewingSession:
             result = intervene(result, self.intervention, self.occlusion_boxes)
         self.status = prior_status
         entry = self.ledger.append(action, result, hit, key, time.monotonic() - started)
+        if action.tool_name == "segment_with_voxtell":
+            self.segmentation.box_evidence_ids = {entry["evidence_id"]}
         hashes = [view["view_hash"] for view in result.get("images", result.get("views", [result])) if "view_hash" in view]
-        entry["info_gain"] = self.tracker.observe(json.dumps(hashes) if hashes else key, hit,
-            advance_round=getattr(self.backend, "round_complete", True))
+        if action.tool_name in {"segment_with_voxtell", "refine_with_medsam3", "iterate_refine_defects"}:
+            entry["info_gain"] = None
+        else:
+            entry["info_gain"] = self.tracker.observe(json.dumps(hashes) if hashes else key, hit,
+                advance_round=getattr(self.backend, "round_complete", True))
         self.save()
         self.latest_result = {"evidence": entry, "result": result}
         self.event("tool_completed", tool=action.tool_name, evidence_id=entry["evidence_id"], cache_hit=hit)
@@ -179,6 +260,8 @@ class ViewingSession:
             "rule_diagnosis": self.rule_diagnosis})
 
     def run(self):
+        if self.backend_config.backend_type == "deterministic" and self.segmentation is None:
+            raise ValueError("CT独立诊断需要真实视觉后端；标签几何规则不参与此流程")
         self.running_backend = True
         try:
             while self.final is None:
@@ -205,19 +288,34 @@ class ViewingSession:
                     self.backend.observe_tool_result(action, json.dumps(without_images(result), ensure_ascii=False), views)
                 self.pending_request = False
                 self.save()
+            return self.report()
         finally:
             if sys.exception() is not None:
                 self.failure = {"type": type(sys.exception()).__name__, "message": str(sys.exception())}
                 self.status = "failed"
-                self.save()
-        return self.report()
+                try:
+                    self.save()
+                finally:
+                    self.close()
 
     def report(self):
+        result = None
+        try:
+            result = self._report()
+            return result
+        finally:
+            if self.final is not None or sys.exception() is not None:
+                cleanup = self.close()
+                if result is not None and cleanup is not None:
+                    result["segmentation_cleanup"] = cleanup
+
+    def _report(self):
         evidence_report = None if self.final is None else diagnosis_summary(self.final["judgments"], self.termination_reason, self.vol.metadata()["data_calibration_summary"], self.ledger.entries)
         selected = self.rule_diagnosis if self.rule_diagnosis is not None else self.final.get("prototype_submission") if self.final else None
-        return {"schema_version": 1, "research_ids": ["Q-3-agent-01", "Q-3-agent-02"],
+        report = {"schema_version": 1, "research_ids": ["Q-3-agent-01", "Q-3-agent-02"],
                 "dataset": self.vol.case.dataset, "split": self.vol.case.split,
-                "case_fingerprint": self.vol.fingerprint, "mask_source": self.vol.case.mask_source,
+                "case_fingerprint": self.vol.fingerprint, "mask_source": "prediction" if self.segmentation else None,
+                "input_mode": "prediction_assisted" if self.segmentation else "ct_only",
                 "backend": self.backend_config.backend_type, "model": self.backend_config.model,
                 "budget": self.budget.model_dump(), "tool_calls_used": self.used_calls,
                 "elapsed_sec": self.elapsed(), "status": self.status, "submission": self.final,
@@ -230,6 +328,9 @@ class ViewingSession:
                 "final_report": {**selected, "termination_reason": self.termination_reason} if selected is not None else evidence_report,
                 "evidence_based_report": evidence_report,
                 "usage": self.backend.usage() if isinstance(self.backend, RemoteBackend) else {"model_requests": 0}}
+        if self.segmentation is not None and self.final is not None:
+            report["deliverables"] = self.segmentation.save_diagnosis(report)
+        return report
 
     def last_views(self):
         from .toolbox import image_records
@@ -237,6 +338,8 @@ class ViewingSession:
         for result, _ in self.vol.cache.values():
             for image in image_records(result):
                 views[image["view_hash"]] = image
+        if self.segmentation is not None:
+            views.update({image["view_hash"]: image for image in self.segmentation.quality_views})
         selected, used = [], 0
         for image in reversed(list(views.values())):
             size = len(image["image_base64"])

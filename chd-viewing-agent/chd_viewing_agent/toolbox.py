@@ -30,34 +30,49 @@ EXPERT_TOOLS = {
 }
 
 
-def available_tools(expert_tools=False):
-    return {**TOOLS, **EXPERT_TOOLS} if expert_tools else TOOLS
+def available_tools(expert_tools=False, ct_only=False, segmentation_enabled=False):
+    from .seg_workers.tools import TOOLS as seg_tools
+    additions = seg_tools if segmentation_enabled else {}
+    if ct_only:
+        if expert_tools:
+            raise PermissionError("CT只读推理不暴露标签几何或标签渲染原子工具")
+        from .ct_only import TOOLS as ct_tools
+
+        return {**ct_tools, **additions}
+    return {**TOOLS, **additions, **(EXPERT_TOOLS if expert_tools else {})}
 
 
-def argument_model(name, expert_tools=False):
-    functions = available_tools(expert_tools)
+def argument_model(name, expert_tools=False, ct_only=False, segmentation_enabled=False):
+    functions = available_tools(expert_tools, ct_only, segmentation_enabled)
     if name not in functions:
         raise ValueError("工具不在当前协议中；底层原子工具需要显式--expert-tools")
     function = functions[name][0]
-    hints = get_type_hints(function)
+    hints = get_type_hints(function, include_extras=True)
     fields = {n: (hints[n], ... if p.default is inspect.Parameter.empty else p.default)
         for n, p in inspect.signature(function).parameters.items() if n != "vol"}
     return create_model(name + "Arguments", __config__=ConfigDict(extra="forbid", allow_inf_nan=False), **fields)
 
 
-def tool_schemas(expert_tools=False):
+def tool_schemas(expert_tools=False, ct_only=False, segmentation_enabled=False):
     from .diagnosis import PrototypeSubmission
     schemas = [{"type": "function", "function": {"name": name, "description": description,
-        "parameters": argument_model(name, expert_tools).model_json_schema()}} for name, (_, description) in available_tools(expert_tools).items()]
+        "parameters": argument_model(name, expert_tools, ct_only, segmentation_enabled).model_json_schema()}} for name, (_, description) in available_tools(expert_tools, ct_only, segmentation_enabled).items()]
     schemas.append({"type": "function", "function": {"name": "finish_diagnosis", "description": "完成核查、无新信息或预算结束时直接提交NO_ABNORMALITY或18类异常，附真实EV与未校准确定性", "parameters": PrototypeSubmission.model_json_schema()}})
     return schemas
 
 
 def dispatch(vol, name, arguments, expert_tools=False):
-    args = argument_model(name, expert_tools).model_validate(arguments).model_dump()
+    ct_only = getattr(vol, "ct_only", False)
+    segmentation_enabled = hasattr(vol, "segmentation")
+    args = argument_model(name, expert_tools, ct_only, segmentation_enabled).model_validate(arguments).model_dump(mode="python")
     if name in {"check_connection", "inspect_interface_contact"}:
         args["struct_a"], args["struct_b"] = canonical_pair(args["struct_a"], args["struct_b"])
-    function = available_tools(expert_tools)[name][0]
+    function = available_tools(expert_tools, ct_only, segmentation_enabled)[name][0]
+    if name in {"segment_with_voxtell", "refine_with_medsam3", "iterate_refine_defects"}:
+        if name == "iterate_refine_defects":
+            from .seg_workers.tools import Revision
+            args["revisions"] = [Revision.model_validate(row) for row in args["revisions"]]
+        return function(vol, **args), False, name + str(len(vol.segmentation.stages))
     return vol.cached(name, args, lambda: function(vol, **args))
 
 

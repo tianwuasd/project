@@ -70,8 +70,8 @@ class CodexAgentBackend(RemoteBackend):
                     owned_pids = expanded
                 rss = psutil.Process().memory_info().rss + sum(rows[pid]["memory_info"].rss for pid in owned_pids if pid in rows and rows[pid]["memory_info"] is not None)
                 self.sampled_task_rss = max(getattr(self, "sampled_task_rss", 0), rss)
-                if memory.available < memory.total * .2 or rss > self.budget.ram_gb * 1024**3:
-                    return "Codex及本机工具可观测RSS超出预算，或整机剩余低于20%"
+                if memory.available < memory.total * (1-self.budget.available_fraction) or rss > self.budget.ram_gb * 1024**3:
+                    return f"Codex及本机工具可观测RSS超出预算，或整机剩余低于{1-self.budget.available_fraction:.0%}"
                 return None
             job.monitor = monitor
             response = codex_answer(profile, [{"role": "user", "content": json.dumps({"tools": self.tools, "history": history}, ensure_ascii=False)}], job, images, schema)

@@ -4,7 +4,7 @@
   "cases": "cases.local.json",
   "groups": "groups.local.json",
   "backend": {
-    "backend_type": "deterministic",
+    "backend_type": "codex",
     "base_url": "http://127.0.0.1:11434/v1",
     "model": "",
     "api_key_env": "CHD_BACKEND_API_KEY",

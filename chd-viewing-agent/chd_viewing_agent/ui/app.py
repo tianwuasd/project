@@ -5,6 +5,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import tempfile
+import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 from zoneinfo import ZoneInfo
@@ -20,7 +21,7 @@ from .widgets.evidence_tree import EvidenceTree
 from .widgets.slice_canvas import SliceCanvas, image_views
 
 PRESETS = {
-    "全面先心筛查（18类）": "先浏览全心，根据hints主动选择连接及血管核查，覆盖18类先心病，直接提交带真实证据和确定性的最终诊断。",
+    "全面先心筛查（18类）": "先浏览CT原图，从原图辨认解剖并自主选择视图核查连接及血管，覆盖18类先心病，提交带真实原图证据和确定性的最终诊断。禁止人工GT及其派生线索；启用分割时可用本次模型预测辅助定位。",
     "重点核查肺静脉回流（APVC）": "先浏览全心，重点核查PV-LA及PV-RA/SVC/IVC的实际连接和局部原图，区分正常回流与部分/完全异常连接。",
     "重点核查间隔与大血管": "先浏览全心，重点核查房室间隔、心室动脉起源与主动脉弓，排除薄间隔和根部紧贴假阳性，提交证据与确定性。",
 }
@@ -54,6 +55,10 @@ class Workbench(ttk.Frame):
         self.backend = tk.StringVar(value=self.profile.backend.backend_type if self.profile.agent_config else "codex")
         ttk.Combobox(row, textvariable=self.backend, values=BACKENDS, state="readonly", width=17).pack(side="left")
         ttk.Button(row, text="设置", command=self.settings).pack(side="right")
+        row = ttk.Frame(self); row.pack(fill="x", pady=2)
+        self.auto_segmentation = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row, text="自动双模型分割与迭代精修（VoxTell + MedSAM3）", variable=self.auto_segmentation).pack(side="left")
+        ttk.Button(row, text="导入分割配置", command=self.import_segmentation).pack(side="left", padx=8)
         row = ttk.Frame(self); row.pack(fill="x", pady=8)
         left = ttk.Frame(row); left.pack(side="left", fill="both", expand=True)
         self.preset = tk.StringVar(value=next(iter(PRESETS)))
@@ -65,7 +70,7 @@ class Workbench(ttk.Frame):
         self.start_button = ttk.Button(buttons, text="开始分析", command=self.start_analysis, width=14)
         self.start_button.pack(fill="x", pady=5)
         ttk.Button(buttons, text="停止", command=self.cancel, width=14).pack(fill="x", pady=5)
-        self.status = tk.StringVar(value="请选择病例配置；所有图片仅在内存显示")
+        self.status = tk.StringVar(value="请选择病例配置；切片在内存显示，模型临时PNG按白名单清理")
         ttk.Label(self, textvariable=self.status, wraplength=1150).pack(fill="x", pady=6)
         panes = ttk.Panedwindow(self, orient="horizontal"); panes.pack(fill="both", expand=True)
         left, right = ttk.Frame(panes), ttk.Frame(panes)
@@ -78,7 +83,7 @@ class Workbench(ttk.Frame):
         ttk.Label(right, text="关键观察切片", font=("Microsoft YaHei UI", 13, "bold")).pack(anchor="w")
         self.canvas = SliceCanvas(right, compact=True); self.canvas.pack(fill="both", expand=True)
         bar = ttk.Frame(self); bar.pack(fill="x", pady=(8, 0))
-        ttk.Button(bar, text="导出报告", command=self.export_case).pack(side="left")
+        ttk.Button(bar, text="导出报告 / 双结果", command=self.export_case).pack(side="left")
         ttk.Button(bar, text="在Slicer中打开当前位置", command=self.slicer_jump).pack(side="right")
         if self.profile.agent_config:
             self.read_cases()
@@ -107,6 +112,8 @@ class Workbench(ttk.Frame):
         if self.profile.agent_config is None:
             raise ValueError("请在设置中选择病例配置")
         config = read_config(self.profile.agent_config)
+        if self.profile.segmentation_config_file is None and config.segmentation_config_file is not None:
+            self.profile = self.profile.model_copy(update={"segmentation_config_file": config.segmentation_config_file})
         self.cases = load_cases(config.cases, config.groups)
         self.case_choice.configure(values=[f"{case.dataset} · {case.case_key}" for case in self.cases])
         if self.cases:
@@ -123,6 +130,18 @@ class Workbench(ttk.Frame):
             raise ValueError("病例配置已变化，请重新选择")
         return case
 
+    def import_segmentation(self):
+        self.ensure_idle()
+        source = filedialog.askopenfilename(filetypes=[("分割配置", "*.json *.yaml *.yml *.toml")])
+        if source:
+            from ..segmentation_config import read_segmentation_config, preflight
+            value = preflight(read_segmentation_config(source))
+            if not value.enabled:
+                raise ValueError("自动分割需要配置enabled=true")
+            self.profile = self.profile.model_copy(update={"segmentation_config_file": Path(source).resolve(strict=True)})
+            self.auto_segmentation.set(True)
+            self.status.set("已导入双模型分割配置；启动时核对本批文件、资源及传输范围")
+
     def settings(self):
         self.ensure_idle()
         window = tk.Toplevel(self.root); window.title("高级设置"); window.transient(self.root)
@@ -130,9 +149,9 @@ class Workbench(ttk.Frame):
             "base_url": self.profile.backend.base_url, "model": self.profile.codex_model if self.backend.get() == "codex" else self.profile.backend.model,
             "api_key_env": self.profile.backend.api_key_env, "codex_workspace": str(self.profile.backend.codex_workspace or ""),
             "codex_executable": self.profile.codex_executable, "slicer_url": self.profile.slicer_url,
-            **{key: str(getattr(self.profile.budget, key)) for key in ("max_rounds", "max_tool_calls", "max_model_calls", "max_seconds", "ram_gb")}}
+            **{key: str(getattr(self.profile.budget, key)) for key in ("max_rounds", "max_tool_calls", "max_model_calls", "max_seconds", "ram_gb", "available_fraction")}}
         fields = {}
-        labels = ("病例配置", "病例解释器", "API地址", "模型（Codex可留空）", "密钥环境变量", "Codex私有临时父目录", "Codex程序", "Slicer地址", "最大轮次", "工具预算", "模型预算", "时间上限（秒）", "RAM上限（GiB）")
+        labels = ("病例配置", "病例解释器", "API地址", "模型（Codex可留空）", "密钥环境变量", "Codex私有临时父目录", "Codex程序", "Slicer地址", "最大轮次", "工具预算", "模型预算", "时间上限（秒）", "RAM上限（GiB）", "整机可用比例（最大0.95）")
         for index, ((key, value), label) in enumerate(zip(values.items(), labels)):
             ttk.Label(window, text=label).grid(row=index, column=0, sticky="w", padx=8, pady=3)
             fields[key] = tk.StringVar(value=value)
@@ -140,7 +159,7 @@ class Workbench(ttk.Frame):
         external = tk.BooleanVar(value=self.profile.backend.allow_external_data)
         ttk.Checkbutton(window, text="允许本批去身份图像与工具信息发送至所选后端（需已有许可）", variable=external).grid(row=len(fields), columnspan=2, sticky="w", padx=8)
         def apply():
-            budget = Budget.model_validate({**self.profile.budget.model_dump(), **{key: fields[key].get() for key in ("max_rounds", "max_tool_calls", "max_model_calls", "max_seconds", "ram_gb")}})
+            budget = Budget.model_validate({**self.profile.budget.model_dump(), **{key: fields[key].get() for key in ("max_rounds", "max_tool_calls", "max_model_calls", "max_seconds", "ram_gb", "available_fraction")}})
             backend = BackendConfig.model_validate({**self.profile.backend.model_dump(), "backend_type": self.backend.get(), "base_url": fields["base_url"].get(),
                 "model": fields["model"].get(), "api_key_env": fields["api_key_env"].get(), "allow_external_data": external.get(),
                 "codex_workspace": Path(fields["codex_workspace"].get()).resolve(strict=True) if fields["codex_workspace"].get() else None})
@@ -149,6 +168,7 @@ class Workbench(ttk.Frame):
                 "codex_model": fields["model"].get() if self.backend.get() == "codex" else self.profile.codex_model, "backend": backend, "budget": budget})
             self.read_cases(); window.destroy()
         bar = ttk.Frame(window); bar.grid(row=len(fields)+1, columnspan=2, sticky="e", pady=8)
+        ttk.Button(bar, text="导入分割配置", command=self.import_segmentation).pack(side="left", padx=4)
         ttk.Button(bar, text="选择病例配置", command=lambda: self.choose_field(fields["agent_config"])).pack(side="left", padx=4)
         ttk.Button(bar, text="应用", command=apply).pack(side="left", padx=4)
         ttk.Button(bar, text="保存方案", command=lambda: self.save_settings(apply)).pack(side="left", padx=4)
@@ -169,7 +189,7 @@ class Workbench(ttk.Frame):
         root = Path(__file__).resolve().parents[2]
         args = [self.profile.worker_python, "-X", "utf8", "-B", str(root / "run.py"), "--config", str(self.profile.agent_config),
             "--dataset", case.dataset, "--case-id", case.case_key, "--backend-type", self.backend.get(), "--prompt", self.prompt.get("1.0", "end").strip()]
-        for key in ("max_rounds", "max_tool_calls", "max_model_calls", "max_seconds", "ram_gb"):
+        for key in ("max_rounds", "max_tool_calls", "max_model_calls", "max_seconds", "ram_gb", "available_fraction"):
             args += ["--" + key.replace("_", "-"), str(getattr(budget, key))]
         args += ["--model", self.profile.codex_model if self.backend.get() == "codex" else backend.model, "--base-url", backend.base_url,
             "--api-key-env", backend.api_key_env, "--codex-executable", self.profile.codex_executable]
@@ -179,17 +199,36 @@ class Workbench(ttk.Frame):
             args += ["--codex-workspace", str(workspace)]
         if self.expert_tools:
             args.append("--expert-tools")
+        if self.auto_segmentation.get():
+            if self.profile.segmentation_config_file is None:
+                raise ValueError("请先导入包含模型与私有输出目录的分割配置")
+            args += ["--seg-config", str(self.profile.segmentation_config_file)]
         return args + ["host"]
 
     def start_analysis(self):
         self.ensure_idle()
         case = self.selected_case()
+        if self.backend.get() == "deterministic" and not self.auto_segmentation.get():
+            raise ValueError("CT独立诊断请选择真实视觉后端；标签几何规则不参与此流程")
         if not self.prompt.get("1.0", "end").strip():
             raise ValueError("请填写分析任务")
         budget = self.profile.budget
+        segmentation_plan = None
+        self.segmentation_cleanup_plan = None
+        if self.auto_segmentation.get():
+            if self.profile.segmentation_config_file is None:
+                raise ValueError("自动双模型分割已勾选，请先导入分割配置；纯CT看片可取消勾选")
+            from ..segmentation_config import read_segmentation_config, preflight
+            segmentation_plan = preflight(read_segmentation_config(self.profile.segmentation_config_file))
+            if not segmentation_plan.enabled:
+                raise ValueError("自动分割已勾选，但分割配置enabled=false")
+            from ..segmentation_cleanup import segmentation_cleanup_plan
+            self.segmentation_cleanup_plan = segmentation_cleanup_plan(segmentation_plan)
         if self.backend.get() != "deterministic" and not self.profile.backend.allow_external_data:
             raise PermissionError("请先核实本批影像传输许可，并在设置中明确允许")
-        description = f"一例，最多{budget.max_tool_calls}次观察、{budget.max_model_calls}次模型请求（含最终提交）、{budget.max_seconds:g}秒。内存按{budget.ram_gb:g}GiB及整机20%保留量采样保护；不读取疾病真值、不训练。"
+        description = f"一例，最多{budget.max_tool_calls}次观察、{budget.max_model_calls}次模型请求（含最终提交）、{budget.max_seconds:g}秒。内存按{budget.ram_gb:g}GiB及整机{1-budget.available_fraction:.0%}保留量采样保护；不读取疾病真值、不训练。"
+        if segmentation_plan is not None:
+            description += f"\n串行VoxTell最多{segmentation_plan.voxtell.max_calls}次、MedSAM3初分最多{segmentation_plan.medsam3.max_initial_calls}次及最多{segmentation_plan.iterative_refinement.max_iters}次缺陷层重算。临时5份：方向修正CT、网格恢复预测、双模型数组、候选层数组（约(4+2×类别数+1)字节/源体素，另加候选层和模型内存），目录{segmentation_plan.temp_root}；确认进程退出后按确切名单清理。私有结果目录{segmentation_plan.output_dir}保留{6 if segmentation_plan.fusion.save_individual_masks else 4}份结果。预测分割及派生图可发送至所选视觉后端。"
         if self.backend.get() == "codex":
             description += f"\nOpenAI将接收去身份PNG和工具信息；每次模型请求最多{observation_image_limit(budget.max_tool_calls, self.expert_tools)}张临时PNG及1份Schema，合计上限150MiB，目录为{self.profile.backend.codex_workspace}/chd-gui-随机名称/call-NNNN。正常/停止/退出后按预登记白名单清理。Codex自身辅助文件数量由CLI控制，保护认证和既有文件。"
         if not messagebox.askyesno("本批分析范围", description):
@@ -211,10 +250,17 @@ class Workbench(ttk.Frame):
                 self.host = CaseHost(command, Path(__file__).resolve().parents[2], budget.max_seconds+15)
                 return self.host.execute("run_agent", {}, self.job)
             finally:
-                if self.host is not None:
-                    self.host.close()
-                self.cleaning = cleanup_model_files(plan) if plan is not None else {"files_deleted": 0, "bytes_deleted": 0, "directory_absent": True}
+                try:
+                    if self.host is not None:
+                        self.host.close()
+                finally:
+                    if self.host is None or self.host.closed:
+                        self.cleaning = cleanup_model_files(plan) if plan is not None else {"files_deleted": 0, "bytes_deleted": 0, "directory_absent": True}
+                        if self.segmentation_cleanup_plan is not None:
+                            from ..segmentation_cleanup import cleanup_segmentation_files
+                            self.cleaning["segmentation"] = cleanup_segmentation_files(self.segmentation_cleanup_plan)
         self.pending = self.executor.submit(run)
+        self.analysis_started = time.monotonic()
         self.start_button.configure(state="disabled")
         self.status.set("正在读取病例并生成全心概览")
         self.root.after(100, self.poll)
@@ -225,7 +271,9 @@ class Workbench(ttk.Frame):
         event = self.host.latest_progress if self.host is not None else None
         if event:
             b = self.profile.budget
-            self.status.set(f"第 {event.get('rounds', 0)}/{b.max_rounds} 轮 · 已调用 {event.get('tool_calls', 0)}/{b.max_tool_calls} 次工具 · 模型 {event.get('model_calls', 0)}/{b.max_model_calls} · {event.get('tool', event.get('phase', '分析'))} · 耗时 {event.get('elapsed_sec', 0):.0f}s")
+            stages = {"segmentation_1_of_4": "1/4 VoxTell粗分割与扩框", "segmentation_2_of_4": "2/4 MedSAM3精细分割与融合", "segmentation_3_of_4": "3/4 本地缺陷层迭代精修", "segmentation_4_of_4": "4/4 Agent看片与双结果"}
+            elapsed = time.monotonic()-self.analysis_started if hasattr(self, "analysis_started") else event.get("elapsed_sec", 0)
+            self.status.set(stages.get(event.get("phase"), "4/4 Agent看片 · " if self.auto_segmentation.get() else "") + f" 第 {event.get('rounds', 0)}/{b.max_rounds} 轮 · 工具 {event.get('tool_calls', 0)}/{b.max_tool_calls} · 模型 {event.get('model_calls', 0)}/{b.max_model_calls} · {event.get('tool', event.get('detail', '分析'))} · {elapsed:.0f}s")
             if event.get("observation") and event is not getattr(self, "shown_event", None):
                 self.show_observation(event["observation"]); self.shown_event = event
         if not self.pending.done():
@@ -289,6 +337,19 @@ class Workbench(ttk.Frame):
     def export_case(self):
         if self.last_report is None:
             raise ValueError("尚无最终报告")
+        if self.last_report.get("deliverables"):
+            import shutil
+            folder = filedialog.askdirectory(title="选择空目录导出分割及诊断四份结果")
+            if folder:
+                target = Path(folder).resolve(strict=True)
+                if any(target.iterdir()) or target.is_relative_to(Path(__file__).resolve().parents[2]):
+                    raise ValueError("导出目标必须为公开源码外的空私有目录")
+                source = Path(self.last_report["deliverables"]["directory"]).resolve(strict=True)
+                for name in ("fused_mask.nii.gz", "segmentation_summary.json", "diagnosis_report.json", "diagnosis_report.md"):
+                    if (source/name).is_symlink():
+                        raise ValueError("结果文件归属发生变化")
+                    shutil.copy2(source/name, target/name)
+            return
         date = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
         path = filedialog.asksaveasfilename(initialfile=date+"_模型未提供_先心Agent_诊断报告.json", defaultextension=".json", filetypes=[("私有JSON", "*.json")])
         if path:
@@ -306,9 +367,11 @@ class Workbench(ttk.Frame):
         if point is None:
             raise ValueError("当前证据没有源图体素位置")
         case = self.selected_case()
-        if case.geometry != "verified_nifti_ras":
+        if case.geometry not in {"verified_nifti_ras", "imagechd_lps"}:
             raise ValueError("本例仅有体素/本地毫米坐标，Slicer患者空间定位需要核实affine")
-        if not messagebox.askyesno("本机Slicer", "将所选CT与标签载入当前Slicer内存并定位，保留现有场景；请确认本次载入许可与内存范围。"):
+        prediction = Path(self.last_report["deliverables"]["directory"])/"fused_mask.nii.gz" if self.last_report and self.last_report.get("deliverables") else None
+        description = "将所选CT与本次模型预测分割载入Slicer并定位，保留现有场景。" if prediction else "仅将所选CT载入Slicer并定位，关闭标签层，保留现有场景。"
+        if not messagebox.askyesno("本机Slicer", description + "请确认本次载入许可与内存范围。"):
             return
         root = Path(__file__).resolve().parents[2]
         command = [self.profile.worker_python, "-B", str(root/"run.py"), "--config", str(self.profile.agent_config), "--dataset", case.dataset, "--case-id", case.case_key, "header"]
@@ -319,6 +382,8 @@ class Workbench(ttk.Frame):
                 raise InterruptedError("已取消Slicer载入")
             connection = SlicerConnection(self.profile.slicer_url)
             loaded = connection.load_case(case, header["slicer_additional_bytes_estimate"], self.profile.budget)
+            if prediction is not None:
+                connection.load_prediction(prediction, loaded["volume_id"])
             if self.job.cancelled.is_set():
                 raise InterruptedError("已停止后续Slicer定位，保留已载入场景")
             return connection.jump_voxel(loaded["volume_id"], point, header["source_affine_ras"], header["source_shape"])

@@ -4,8 +4,8 @@
   "cases": [
     {
       "dataset": "imagechd", "case_key": "sample-a", "patient_key": "anonymous-subject-a", "split": "test",
-      "image": "images/sample-a.nii.gz", "mask": "masks/sample-a.nii.gz",
-      "mask_source": "prediction", "geometry": "voxel", "geometry_provenance": "unverified", "hu_verified": false
+      "image": "images/sample-a.nii.gz",
+      "geometry": "voxel", "geometry_provenance": "unverified", "hu_verified": false
     }
   ]
 }

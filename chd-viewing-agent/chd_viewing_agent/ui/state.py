@@ -85,5 +85,7 @@ def calibration_text(payload):
     result = payload.get("result", payload.get("inventory", payload))
     c = result.get("data_calibration_summary", result.get("calibration", {}))
     orientation = "患者方向已核实" if c.get("patient_orientation_verified") else "患者方向未核实"
+    if c.get("orientation_status") == "imagechd_dataset_convention":
+        orientation = "方向按CHD-Bench ImageCHD约定校正"
     spacing = c.get("spacing_mm", result.get("spacing_mm"))
     return f"空间 {result.get('coordinate_system', 'voxel')} · 间距 {spacing} · {orientation} · 强度 {c.get('intensity_mode', '未载入')} · 窗 {c.get('window', '—')}"

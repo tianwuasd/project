@@ -114,13 +114,15 @@ def render_slice_view(vol: CaseVolume, plane: str, slice_index: int, window_widt
     axis = PLANES[plane]
     if slice_index < 0 or slice_index >= vol.ct.shape[axis]:
         raise ValueError("层号超出扫描范围")
-    ct, label = [np.rot90(np.take(arr, slice_index, axis=axis)) for arr in (vol.ct, vol.label)]
+    from .ct_only import slice_markers
+    reversed_vertical, labels = slice_markers(vol.matrix, vol.calibration["patient_orientation_verified"], vol.geometry, axis)
+    ct, label = [(np.rot90(plane) if reversed_vertical else plane.T) for plane in (np.take(arr, slice_index, axis=axis) for arr in (vol.ct, vol.label))]
     canvas = prototype_resize(Image.fromarray(prototype_rgb(vol, ct, label, window_width, window_level, overlay)), plane, vol.spacing, max_side)
-    axes_native = [i for i in range(3) if i != axis]
-    labels = direction_labels(nib.aff2axcodes(vol.matrix) if vol.case.geometry == "verified_nifti_ras" else None, axes_native[0], axes_native[1], True)
     draw = ImageDraw.Draw(canvas)
     draw.text((2, canvas.height // 2), labels["left"], fill="white")
     draw.text((canvas.width - 12, canvas.height // 2), labels["right"], fill="white")
+    draw.text((canvas.width//2, 17), labels["top"], fill="white")
+    draw.text((canvas.width//2, canvas.height-12), labels["bottom"], fill="white")
     draw.rectangle((0, 0, canvas.width, 16), fill="black")
     draw.text((4, 2), f"{plane} idx={slice_index} [{window_level-window_width/2:.2f},{window_level+window_width/2:.2f}]", fill="white")
     return encode(canvas, {"tool": "render_slice_view", "plane": plane, "voxel_axis": axis,
@@ -140,8 +142,7 @@ def render_local_zoom_strip(vol: CaseVolume, center_vox: list[float], struct_a: 
     draw = ImageDraw.Draw(canvas)
     draw.text((4, 3), f"Zoom {struct_a}-{struct_b} top=raw bottom=contour", fill="white")
     for column, index in enumerate(indices):
-        ct = np.rot90(vol.ct[box[0], box[1], index])
-        mask = np.rot90(vol.label[box[0], box[1], index])
+        ct, mask = [(array[box[0], box[1], index].T if vol.geometry == "imagechd_dataset_ras" else np.rot90(array[box[0], box[1], index])) for array in (vol.ct, vol.label)]
         for row in range(2):
             tile = Image.fromarray(prototype_rgb(vol, ct, mask, window_width, window_level, bool(row))).resize((128, 128), Image.Resampling.BILINEAR)
             canvas.paste(tile, (column * 128, 20 + row * 128))
@@ -203,8 +204,7 @@ def get_volume_overview(vol: CaseVolume):
     draw = ImageDraw.Draw(canvas)
     draw.text((4, 2), f"Whole-Heart Axial Coverage z={indices}", fill="white")
     for column, index in enumerate(indices):
-        ct = np.rot90(vol.ct[vol.bbox[0], vol.bbox[1], index])
-        mask = np.rot90(vol.label[vol.bbox[0], vol.bbox[1], index])
+        ct, mask = [(array[vol.bbox[0], vol.bbox[1], index].T if vol.geometry == "imagechd_dataset_ras" else np.rot90(array[vol.bbox[0], vol.bbox[1], index])) for array in (vol.ct, vol.label)]
         tile = Image.fromarray(prototype_rgb(vol, ct, mask, width, level, True)).resize((160, 160), Image.Resampling.BILINEAR)
         canvas.paste(tile, (column * 160, 18))
         draw.text((column * 160 + 4, 20), f"z={index}", fill="yellow")

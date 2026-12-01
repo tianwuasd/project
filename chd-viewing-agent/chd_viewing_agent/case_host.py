@@ -3,10 +3,11 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
-import signal
 import subprocess
 import threading
 import time
+
+from .processes import stop_process_tree
 
 
 class CaseHost:
@@ -24,6 +25,8 @@ class CaseHost:
         self.inventory = None
         self.calls = 0
         self.latest_progress = None
+        self.progress_history = []
+        self.closed = False
 
     def read_errors(self):
         for line in self.process.stderr:
@@ -50,6 +53,8 @@ class CaseHost:
             if value.get("protocol") != "chd-progress-v1":
                 return value
             self.latest_progress = value["event"]
+            if self.latest_progress.get("phase", "").startswith("segmentation_"):
+                self.progress_history.append({key: item for key, item in self.latest_progress.items() if key != "observation"})
 
     def execute(self, tool, arguments, job):
         if self.inventory is None:
@@ -57,7 +62,7 @@ class CaseHost:
             if self.inventory.get("protocol") != "chd-host-json-v1":
                 self.close()
                 raise ValueError("病例宿主协议不匹配")
-            self.latest_progress = {"phase": "全心概览", "rounds": 1, "tool_calls": 1, "model_calls": 0,
+            self.latest_progress = {"phase": "全心概览", "rounds": self.inventory.get("rounds", 1), "tool_calls": self.inventory.get("tool_calls_used", 1), "model_calls": 0,
                 "observation": self.inventory.get("observation")}
         if self.process.poll() is not None:
             raise RuntimeError("病例缓存进程已结束，请释放缓存后重新打开")
@@ -67,15 +72,12 @@ class CaseHost:
         return self.read(job)
 
     def close(self):
-        if self.process.poll() is None:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(self.process.pid), "/T", "/F"], capture_output=True, check=True,
-                               creationflags=subprocess.CREATE_NO_WINDOW)
-            else:
-                os.killpg(self.process.pid, signal.SIGKILL)
-        self.process.wait()
+        if self.closed:
+            return
+        stop_process_tree(self.process)
         self.reader.shutdown(wait=True, cancel_futures=True)
         self.errors.join(timeout=2)
         self.process.stdin.close()
         self.process.stdout.close()
         self.process.stderr.close()
+        self.closed = True

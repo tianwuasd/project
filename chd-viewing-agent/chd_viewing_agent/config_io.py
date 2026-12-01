@@ -1,7 +1,6 @@
 # 2026-11-29 | GPT-6 / 先心agent项目助手1 | JSON、YAML、TOML配置读写
 import json
 from pathlib import Path
-import tomllib
 
 
 def loads_config(text: str, suffix: str) -> dict:
@@ -13,6 +12,8 @@ def loads_config(text: str, suffix: str) -> dict:
 
         value = yaml.safe_load(text)
     elif suffix == ".toml":
+        import tomllib
+
         value = tomllib.loads(text)
     else:
         raise ValueError("配置扩展名必须为.json、.yaml、.yml或.toml")

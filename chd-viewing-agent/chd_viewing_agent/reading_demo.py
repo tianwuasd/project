@@ -66,8 +66,8 @@ class ReadingConfig(Contract):
 def resource_check(config, additional=0, slicer_rss=0):
     memory = psutil.virtual_memory()
     rss = psutil.Process().memory_info().rss
-    if rss + slicer_rss + additional > config.budget.ram_gb * 1024**3 or memory.available - additional < memory.total * .2:
-        raise MemoryError("本次工作集超过任务内存上限或整机20%保留量")
+    if rss + slicer_rss + additional > config.budget.ram_gb * 1024**3 or memory.available - additional < memory.total * (1-config.budget.available_fraction):
+        raise MemoryError(f"本次工作集超过任务内存上限或整机{1-config.budget.available_fraction:.0%}保留量")
     return rss
 
 
@@ -116,7 +116,7 @@ def display_slicer(connection, path, ordinal, config, image, calibration=None):
     memory = psutil.virtual_memory()
     slicer_rss = psutil.Process(connection.status()["pid"]).memory_info().rss
     proposed = native_bytes * 3 + 64 * 1024**2
-    full = (memory.available - proposed >= memory.total * .2
+    full = (memory.available - proposed >= memory.total * (1-config.budget.available_fraction)
             and psutil.Process().memory_info().rss + slicer_rss + proposed <= config.budget.ram_gb * 1024**3)
     resource_check(config, proposed if full else 64 * 1024**2, slicer_rss)
     if full:
@@ -234,7 +234,7 @@ def run(config: ReadingConfig):
         state["peak_cli_tree_observable_rss_sampled"] = max(state.get("peak_cli_tree_observable_rss_sampled", 0), cli_rss)
         state["peak_task_observable_rss_sampled"] = max(state.get("peak_task_observable_rss_sampled", 0), combined_rss)
         state["peak_reading_and_slicer_rss_sampled"] = max(state.get("peak_reading_and_slicer_rss_sampled", 0), combined_rss)
-        if memory.available < memory.total * .2 or combined_rss > config.budget.ram_gb * 1024**3:
+        if memory.available < memory.total * (1-config.budget.available_fraction) or combined_rss > config.budget.ram_gb * 1024**3:
             return "软件采样检测到内存超过预算，已停止本次模型进程"
         return None
 
@@ -277,7 +277,7 @@ def run(config: ReadingConfig):
         memory = psutil.virtual_memory()
         native_bytes = int(np.prod(local_shape)) * image.get_data_dtype().itemsize
         slicer_rss = slicer_process.memory_info().rss if slicer_process else 0
-        cached = (memory.available - native_bytes - 256 * 1024**2 >= memory.total * .2
+        cached = (memory.available - native_bytes - 256 * 1024**2 >= memory.total * (1-config.budget.available_fraction)
                   and psutil.Process().memory_info().rss + slicer_rss + native_bytes + 256 * 1024**2 <= config.budget.ram_gb * 1024**3)
         resource_check(config, native_bytes + 64 * 1024**2, slicer_rss)
         array = np.asanyarray(image.dataobj[region]) if item.roi_vox or cached else image.dataobj

@@ -24,6 +24,7 @@ class WorkbenchProfile(Contract):
     budget: Budget = Budget()
     system_prompt: str = "请使用中文回答。依据已提供内容说明事实和不确定性。只生成回答，不执行命令、不读取文件、不调用工具。临床结论需要原图证据；无法评价时明确说明。"
     agent_config: Path | None = None
+    segmentation_config_file: Path | None = None
     worker_python: str = sys.executable
     slicer_url: str = "http://127.0.0.1:2016"
 
@@ -58,6 +59,8 @@ def read_profile(path):
     paths = {"workspace": (source.parent / profile.workspace).resolve(strict=True)}
     if profile.agent_config is not None:
         paths["agent_config"] = (source.parent / profile.agent_config).resolve(strict=True)
+    if profile.segmentation_config_file is not None:
+        paths["segmentation_config_file"] = (source.parent / profile.segmentation_config_file).resolve(strict=True)
     return profile.model_copy(update=paths)
 
 
@@ -86,8 +89,10 @@ class SlicerConnection:
 
     def load_case(self, case, additional_bytes, budget):
         import psutil
+        from .contracts import require_ct_only
 
-        if case.geometry != "verified_nifti_ras":
+        require_ct_only(case)
+        if case.geometry not in {"verified_nifti_ras", "imagechd_lps"}:
             raise ValueError("Slicer患者空间载入需要已核实的NIfTI RAS坐标；当前病例只能在体素工具中查看")
         if case.roi_vox is not None:
             raise ValueError("局部ROI病例请使用体素工具，Slicer载入操作需要明确的整例输入")
@@ -97,18 +102,39 @@ class SlicerConnection:
         memory = psutil.virtual_memory()
         slicer_rss = psutil.Process(scene["pid"]).memory_info().rss
         if slicer_rss + additional_bytes > budget.ram_gb * 1024**3 or memory.available - additional_bytes < memory.total * (1 - budget.available_fraction):
-            raise MemoryError("Slicer加载估计超过任务/100GiB上限或整机20%保留量")
+            raise MemoryError(f"Slicer加载估计超过任务/100GiB上限或整机{1-budget.available_fraction:.0%}保留量")
         # 路径按JSON字面量传递，保留已有场景，不创建磁盘副本。
+        correction = ""
+        if case.geometry == "imagechd_lps":
+            from .spatial import imagechd_ras_from_spacing, IMAGECHD_ORIENTATION_SOURCE
+
+            corrected = imagechd_ras_from_spacing(case.local_spacing_mm).tolist()
+            correction = ("import vtk\nsource = vtk.vtkMatrix4x4()\nvolume.GetIJKToRASMatrix(source)\n"
+                "if any(abs(source.GetElement(r,c)-float(r==c))>1e-6 for r in range(3) for c in range(3)): raise ValueError('ImageCHD source header changed')\n"
+                "corrected = " + repr(corrected) + "\nmatrix = vtk.vtkMatrix4x4()\n"
+                "for r in range(4):\n for c in range(4): matrix.SetElement(r,c,corrected[r][c])\n"
+                "volume.SetIJKToRASMatrix(matrix)\nvolume.SetAttribute('CHD.OrientationSource', " + repr(IMAGECHD_ORIENTATION_SOURCE) + ")\n")
         return self.execute(
             "volume = slicer.util.loadVolume(" + repr(str(case.image)) + ", {'name': 'CHD source'})\n"
             "if volume is None: raise RuntimeError('CT加载失败')\n"
-            "labels = slicer.util.loadLabelVolume(" + repr(str(case.mask)) + ", {'name': 'CHD labels'})\n"
-            "if labels is None: raise RuntimeError('标签加载失败')\n"
+            + correction +
             "slicer.app.layoutManager().setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutFourUpView)\n"
-            "slicer.util.setSliceViewerLayers(background=volume, label=labels)\n"
+            "slicer.util.setSliceViewerLayers(background=volume, foreground=None, label=None)\n"
             "slicer.util.resetSliceViews()\n"
-            "__execResult = {'volume_id': volume.GetID(), 'label_id': labels.GetID(), 'mask_source': " + repr(case.mask_source) + "}"
+            "__execResult = {'volume_id': volume.GetID(), 'input_mode': 'ct_only'}"
         )
+
+    def load_prediction(self, path, volume_id):
+        source = Path(path).resolve(strict=True)
+        if source.name != "fused_mask.nii.gz" or source.is_symlink():
+            raise ValueError("Slicer仅载入本次双结果的fused_mask预测文件")
+        return self.execute("import vtk\nvolume = slicer.mrmlScene.GetNodeByID(" + repr(volume_id) + ")\n"
+            "if volume is None: raise ValueError('CT节点不存在')\n"
+            "prediction = slicer.util.loadLabelVolume(" + repr(str(source)) + ", {'name': 'CHD model prediction'})\n"
+            "if prediction is None or prediction.GetImageData().GetDimensions()!=volume.GetImageData().GetDimensions(): raise ValueError('预测与CT网格不一致')\n"
+            "matrix = vtk.vtkMatrix4x4()\nvolume.GetIJKToRASMatrix(matrix)\nprediction.SetIJKToRASMatrix(matrix)\n"
+            "prediction.SetAttribute('CHD.MaskSource','prediction')\nslicer.util.setSliceViewerLayers(background=volume,label=prediction,labelOpacity=0.3)\n"
+            "__execResult = {'prediction_id': prediction.GetID(), 'mask_source': 'prediction'}")
 
     def jump_voxel(self, node_id, ijk, source_affine_ras, source_shape):
         import numpy as np

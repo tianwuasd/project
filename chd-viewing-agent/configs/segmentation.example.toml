@@ -1,0 +1,63 @@
+# 2026-11-30 | GPT-6 / 先心agent项目助手1 | 独立分割TOML示例
+enabled = true
+output_dir = "<private>/new-run-results"
+temp_root = "<private>/temporary"
+gpu_index = 0
+total_timeout_sec = 1200
+
+[voxtell]
+python = "<private>/voxtell/python"
+source_root = "<private>/VoxTell"
+weights_dir = "<private>/voxtell_v1.1"
+embedding_bank = "<private>/text_embeddings.npz"
+pad_mm = 10.0
+min_free_vram_mb = 4500
+timeout_sec = 300
+
+[medsam3]
+python = "<private>/medsam3/python"
+adapter_root = "<private>/chd-segmentation/src"
+official_root = "<private>/MedSAM3"
+official_config = "<private>/MedSAM3/configs/full_lora_config.yaml"
+bpe_path = "<private>/MedSAM3/sam3/assets/bpe_simple_vocab_16e6.txt.gz"
+checkpoint = "<private>/sam3.pt"
+lora_weights = "<private>/best_lora_weights.pt"
+min_free_vram_mb = 4500
+timeout_sec = 300
+precision = "bf16"
+detection_threshold = 0.5
+
+[fusion]
+policy = "medsam3_guided_with_voxtell_prior"
+low_agreement_dice_threshold = 0.65
+save_individual_masks = false
+
+[iterative_refinement]
+enabled = true
+max_iters = 3
+max_defect_slices_per_iter = 10
+slice_dice_threshold = 0.70
+neighbor_area_jump_ratio = 0.40
+box_adjust_step_mm = 6.0
+require_non_degradation_gate = true
+
+[dataset_prompt_profiles.imagechd]
+LV = "left ventricle blood pool"
+RV = "right ventricle blood pool"
+LA = "left atrium"
+RA = "right atrium"
+Myo = "left ventricular myocardium"
+AO = "aorta"
+PA = "pulmonary artery and branches"
+
+[dataset_prompt_profiles.chd1282]
+LV = "left ventricle blood pool"
+RV = "right ventricle blood pool"
+LA = "left atrium"
+RA = "right atrium"
+AO = "aorta"
+PA = "pulmonary artery and branches"
+Myo = "left ventricular myocardium"
+SVC = "superior vena cava"
+IVC = "inferior vena cava"
+PV = "pulmonary veins"

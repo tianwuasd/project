@@ -50,9 +50,9 @@ class CaseInput(Contract):
     patient_key: str = Field(min_length=1)
     split: Literal["train", "validation", "test"]
     image: Path
-    mask: Path
-    mask_source: Literal["ground_truth", "prediction", "manual"]
-    geometry: Literal["verified_nifti_ras", "local_mm", "voxel"] = "voxel"
+    mask: Path | None = None
+    mask_source: Literal["ground_truth", "prediction", "manual"] | None = None
+    geometry: Literal["verified_nifti_ras", "local_mm", "voxel", "imagechd_lps"] = "voxel"
     geometry_provenance: str = "unverified"
     hu_verified: bool = False
     local_spacing_mm: tuple[float, float, float] | None = None
@@ -70,15 +70,22 @@ class CaseInput(Contract):
             raise ValueError("间距表布局与数据集不一致")
         if self.geometry != "voxel" and self.geometry_provenance == "unverified":
             raise ValueError("毫米坐标必须记录核实来源")
-        if self.geometry == "local_mm" and self.local_spacing_mm is None:
+        if self.geometry in {"local_mm", "imagechd_lps"} and self.local_spacing_mm is None:
             raise ValueError("本地毫米坐标需要明确间距")
         if self.local_spacing_mm is not None and any(x <= 0 for x in self.local_spacing_mm):
             raise ValueError("间距必须为正数")
-        if self.geometry != "local_mm" and self.local_spacing_mm is not None:
-            raise ValueError("local_spacing_mm仅用于本地毫米坐标")
+        if self.geometry not in {"local_mm", "imagechd_lps"} and self.local_spacing_mm is not None:
+            raise ValueError("local_spacing_mm仅用于本地间距或ImageCHD方向修正")
+        if self.geometry == "imagechd_lps" and self.dataset != "imagechd":
+            raise ValueError("CHD-Bench ImageCHD方向约定仅适用于原始ImageCHD输入")
         if self.roi_vox is not None and any(start < 0 or stop <= start for start, stop in self.roi_vox):
             raise ValueError("局部区域需要三个有效的半开体素区间")
         return self
+
+
+def require_ct_only(case):
+    if case.mask is not None or case.mask_source is not None or case.coronary_mask is not None or case.coronary_mask_source is not None or case.coronary_labels:
+        raise PermissionError("推理病例只能提供CT；结构标签、冠脉标签及其路径必须移至独立评价配置")
 
 
 class Budget(Contract):
@@ -86,7 +93,8 @@ class Budget(Contract):
     max_model_calls: int = Field(default=16, ge=1, le=256)
     max_seconds: float = Field(default=300, gt=0)
     ram_gb: float = Field(default=100, gt=0, le=100)
-    available_fraction: float = Field(default=0.8, gt=0, le=0.8)
+    # 2026-12-01 | GPT-6 / 先心agent项目助手1 | 可显式调整整机保留量，最低5%。
+    available_fraction: float = Field(default=0.8, gt=0, le=0.95)
     cache_mb: int = Field(default=64, ge=1, le=2048)
     max_output_tokens: int = Field(default=2048, ge=128, le=32768)
     min_rounds: int = Field(default=2, ge=1, le=64)
@@ -108,7 +116,7 @@ class BackendConfig(Contract):
     model: str = ""
     api_key_env: str = "CHD_BACKEND_API_KEY"
     cli_command: tuple[str, ...] = ()
-    timeout_sec: float = Field(default=60, gt=0, le=120)
+    timeout_sec: float = Field(default=60, gt=0, le=300)
     max_retries: int = Field(default=1, ge=0, le=2)
     allow_external_data: bool = False
     proxy_url: str | None = None
@@ -132,6 +140,7 @@ class Config(Contract):
     groups: Path
     backend: BackendConfig = BackendConfig()
     budget: Budget = Budget()
+    segmentation_config_file: Path | None = None
 
 
 class Judgment(Contract):
@@ -159,5 +168,6 @@ def read_config(path: str | Path) -> Config:
     return config.model_copy(update={
         "cases": (source.parent / config.cases).resolve(strict=True),
         "groups": (source.parent / config.groups).resolve(strict=True),
+        "segmentation_config_file": None if config.segmentation_config_file is None else (source.parent / config.segmentation_config_file).resolve(strict=True),
         "backend": config.backend.model_copy(update={"codex_workspace": None if config.backend.codex_workspace is None else (source.parent / config.backend.codex_workspace).resolve(strict=True)}),
     })

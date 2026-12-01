@@ -8,7 +8,7 @@ import unittest
 from pydantic import ValidationError
 
 from chd_viewing_agent.backends import RemoteBackend
-from chd_viewing_agent.cli import check_dependencies
+from chd_viewing_agent.cli import check_dependencies, parser
 from chd_viewing_agent.contracts import BackendConfig, Budget, CaseInput, DATASET_LABELS
 from chd_viewing_agent.knowledge import textbook
 from chd_viewing_agent.toolbox import argument_model, tool_schemas
@@ -37,6 +37,15 @@ class ContractChecks(unittest.TestCase):
         self.assertNotIn("canonical_gt_codes", CaseInput.model_fields)
         with self.assertRaises(ValidationError):
             Budget(ram_gb=101)
+        self.assertEqual(Budget(ram_gb=16, available_fraction=.95).available_fraction, .95)
+        self.assertEqual(Budget().available_fraction, .8)
+        self.assertEqual(BackendConfig(timeout_sec=300).timeout_sec, 300)
+        arguments = parser().parse_args(["--ram-gb", "16", "--available-fraction", ".95", "--max-seconds", "3600", "check"])
+        self.assertEqual((arguments.ram_gb, arguments.available_fraction, arguments.max_seconds), (16, .95, 3600))
+        with self.assertRaises(ValidationError):
+            Budget(available_fraction=.951)
+        with self.assertRaises(ValidationError):
+            BackendConfig(timeout_sec=301)
         with self.assertRaises(ValidationError):
             argument_model("check_connection").model_validate({"struct_a": "AO", "struct_b": "PA", "truth": "PDA"})
         with self.assertRaises(ValidationError):

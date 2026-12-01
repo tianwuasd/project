@@ -34,7 +34,7 @@ class CaseViewer(ttk.Frame):
         self.tree.set_state(state)
         self.canvas.set_views(self.state.images.values())
         memory = psutil.virtual_memory()
-        warn = memory.available < memory.total * .2
+        warn = memory.available < memory.total * (1-self.owner.profile.budget.available_fraction)
         budget = result.get("budget", {})
         progress = f"轮次 {result.get('stopping', {}).get('rounds', '—')}/{budget.get('max_rounds', 12)} · 工具 {state.tool_calls}/{budget.get('max_tool_calls', 32)} · 模型 {state.model_calls}/{budget.get('max_model_calls', 16)}"
         self.facts.configure(text=calibration_text(result) + "\n" + progress + f" · 本界面RSS {psutil.Process().memory_info().rss/1024**2:.0f}MiB · 整机余量 {memory.available/memory.total:.0%}" , foreground="#b24020" if warn else "#223344")

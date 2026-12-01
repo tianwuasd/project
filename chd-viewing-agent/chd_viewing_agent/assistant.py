@@ -4,12 +4,12 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import subprocess
 import threading
 import time
 
 from .backends import RemoteBackend
+from .processes import stop_process_tree
 
 
 class ProcessJob:
@@ -34,18 +34,16 @@ class ProcessJob:
         resource_failure = None
         with ThreadPoolExecutor(max_workers=1) as reader:
             pending = reader.submit(process.communicate, text)
-            while process.poll() is None and time.monotonic() < deadline and not self.cancelled.wait(0.1):
-                if self.monitor is not None:
-                    resource_failure = self.monitor()
-                    if resource_failure:
-                        break
-            stopped = process.poll() is None
-            if stopped:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=True,
-                                   creationflags=subprocess.CREATE_NO_WINDOW)
-                else:
-                    os.killpg(process.pid, signal.SIGKILL)
+            try:
+                while process.poll() is None and time.monotonic() < deadline and not self.cancelled.wait(0.1):
+                    if self.monitor is not None:
+                        resource_failure = self.monitor()
+                        if resource_failure:
+                            break
+                stopped = process.poll() is None
+            finally:
+                if process.poll() is None:
+                    stop_process_tree(process)
             stdout, stderr = pending.result()
         if stopped:
             if resource_failure:

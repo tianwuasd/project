@@ -10,7 +10,8 @@ from .contracts import AgentAction, BackendConfig, Budget, read_config
 
 
 def emit(value):
-    print(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    # 2026-11-30 | GPT-6 / 先心agent项目助手1 | 常驻宿主逐行立即发送，避免双方等待输入。
+    print(json.dumps(value, ensure_ascii=False, allow_nan=False), flush=True)
 
 
 def select_case(config, dataset, key):
@@ -34,6 +35,7 @@ def check_dependencies():
 def parser():
     result = argparse.ArgumentParser(description="Q-3-agent-01/02 evidence-tracked CT research tools")
     result.add_argument("--config", type=Path)
+    result.add_argument("--seg-config", type=Path, help="私有JSON/YAML/TOML双模型分割配置")
     result.add_argument("--dataset", choices=["imagechd", "chd1282"])
     result.add_argument("--case-id", dest="case_key")
     result.add_argument("--checkpoint", type=Path)
@@ -58,6 +60,7 @@ def parser():
     result.add_argument("--timeout-sec", type=float)
     result.add_argument("--allow-external-data", action="store_true", default=None)
     result.add_argument("--ram-gb", type=float)
+    result.add_argument("--available-fraction", type=float, help="整机允许使用比例，最大0.95；默认0.8")
     result.add_argument("--max-seconds", type=float)
     sub = result.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="依赖可用性检查，不读取病例")
@@ -82,7 +85,7 @@ def parser():
         if alias in {"contact", "zoom"}:
             command.add_argument("--a", required=True)
             command.add_argument("--b", required=True)
-        if alias == "zoom":
+        if alias in {"contact", "zoom"}:
             command.add_argument("--center", type=float, nargs=3, required=True)
     evaluate = sub.add_parser("evaluate", help="仅对已提交的私有报告读取真值并评价")
     evaluate.add_argument("--report", type=Path, required=True)
@@ -109,7 +112,7 @@ def main():
     if args.command == "schemas":
         from .toolbox import tool_schemas
 
-        emit(tool_schemas(args.expert_tools))
+        emit(tool_schemas(args.expert_tools, ct_only=not bool(args.seg_config), segmentation_enabled=bool(args.seg_config)))
         return
     if args.command == "compare":
         from .evaluation import compare_same_budget
@@ -119,6 +122,11 @@ def main():
     if args.config is None or not args.dataset or not args.case_key:
         raise ValueError("病例操作需要--config、--dataset和--case-id")
     config = read_config(args.config)
+    segmentation_config = None
+    seg_file = args.seg_config or config.segmentation_config_file
+    if seg_file is not None:
+        from .segmentation_config import read_segmentation_config
+        segmentation_config = read_segmentation_config(seg_file)
     backend_overrides = {name: getattr(args, name) for name in ("model", "base_url", "api_key_env", "codex_workspace", "codex_executable", "timeout_sec", "allow_external_data") if getattr(args, name) is not None}
     if args.backend_type:
         backend_overrides["backend_type"] = args.backend_type
@@ -132,33 +140,35 @@ def main():
                   "metadata_key": args.metadata_key or case.metadata.metadata_key, "axis_mapping_provenance": args.axis_mapping_source or case.metadata.axis_mapping_provenance,
                   "excel_layout": "imagechd" if case.dataset == "imagechd" else "dicom2nii"}
         case = case.model_copy(update={"metadata": MetadataInput.model_validate(values)})
-    overrides = {name: getattr(args, name) for name in ("min_rounds", "max_rounds", "no_gain_patience", "max_tool_calls", "max_model_calls", "ram_gb", "max_seconds") if getattr(args, name) is not None}
+    overrides = {name: getattr(args, name) for name in ("min_rounds", "max_rounds", "no_gain_patience", "max_tool_calls", "max_model_calls", "ram_gb", "available_fraction", "max_seconds") if getattr(args, name) is not None}
     if overrides:
         config = config.model_copy(update={"budget": Budget.model_validate({**config.budget.model_dump(), **overrides})})
     if args.command == "header":
         import nibabel as nib
         import numpy as np
 
-        image, mask = nib.load(case.image), nib.load(case.mask)
-        if len(image.shape) != 3 or image.shape != mask.shape or not np.allclose(image.affine, mask.affine, atol=1e-4):
-            raise ValueError("CT与标签需要同形状三维数组及相同affine")
-        if not np.issubdtype(mask.get_data_dtype(), np.integer):
-            raise ValueError("标签必须为整数类型")
+        image = nib.load(case.image)
+        if len(image.shape) != 3:
+            raise ValueError("需要三维CT")
         if case.geometry == "verified_nifti_ras":
-            if any(item.header.get_xyzt_units()[0] != "mm" or not (int(item.header["sform_code"]) or int(item.header["qform_code"])) for item in (image, mask)):
+            if image.header.get_xyzt_units()[0] != "mm" or not (int(image.header["sform_code"]) or int(image.header["qform_code"])):
                 raise ValueError("可信NIfTI需要毫米单位和有效qform/sform")
             if np.allclose(image.affine, np.eye(4)) or not np.isfinite(image.affine).all() or abs(np.linalg.det(image.affine[:3, :3])) < 1e-9:
                 raise ValueError("可信患者空间的affine无效")
-        from .metadata import resolve_spacing
+        from .spatial import resolve_case_geometry
 
-        emit({"source_shape": list(image.shape), "source_affine_ras": image.affine.tolist() if case.geometry == "verified_nifti_ras" else None,
-              "calibration": resolve_spacing(image, case.metadata, case.local_spacing_mm, case.geometry == "verified_nifti_ras"),
-              "geometry": case.geometry, "mask_source": case.mask_source,
-              "slicer_additional_bytes_estimate": int(np.prod(image.shape)) * 48, "estimate_basis": "48 bytes/voxel：CT、标签、显示和加载临时工作集保守估计；实际峰值可能变化",
+        matrix, calibration, geometry = resolve_case_geometry(image, case)
+
+        emit({"source_shape": list(image.shape), "source_affine_ras": matrix.tolist() if calibration["patient_orientation_verified"] else None,
+              "calibration": calibration,
+              "geometry": geometry, "mask_source": case.mask_source,
+              "slicer_additional_bytes_estimate": int(np.prod(image.shape)) * 32, "estimate_basis": "32 bytes/voxel：仅CT、显示和加载临时工作集估计；实际峰值可能变化",
               "voxel_array_reads": 0})
         return
     from .learning import TrainingMemory
 
+    if args.command != "evaluate" and args.memory is not None:
+        raise PermissionError("CT独立推理不读取旧标签辅助记忆")
     memory = TrainingMemory.load(args.memory) if args.memory and args.memory.exists() else TrainingMemory()
     memory.validate_groups(config.groups)
     if args.command == "evaluate":
@@ -177,13 +187,22 @@ def main():
             memory.save(args.memory)
         return
     from .runtime import ViewingSession
-    from .toolbox import without_images
 
     session = ViewingSession(case, config.backend, config.budget, args.checkpoint, args.resume,
                              memory if args.memory else None, "backend" if args.command in {"run", "faithfulness"} else "host",
                              args.condition if args.command == "faithfulness" else None,
                              json.loads(args.boxes.read_text(encoding="utf-8")) if args.command == "faithfulness" and args.boxes else None,
-                             expert_tools=args.expert_tools, user_prompt=args.prompt)
+                             expert_tools=args.expert_tools, user_prompt=args.prompt, segmentation_config=segmentation_config,
+                             progress_callback=(lambda event: emit({"protocol": "chd-progress-v1", "event": event})) if args.command == "host" else None)
+    try:
+        return _execute_session(session, args, memory, case)
+    finally:
+        session.close()
+
+
+def _execute_session(session, args, memory, case):
+    from .toolbox import without_images
+
     if args.command == "static":
         from .learning import static_feature_baseline
 
@@ -193,7 +212,8 @@ def main():
         emit(session.run())
         return
     if args.command == "host":
-        emit({"protocol": "chd-host-json-v1", "inventory": session.ledger.entries[0], "observation": session.initial_result, "tools": __import__("chd_viewing_agent.toolbox", fromlist=["tool_schemas"]).tool_schemas(args.expert_tools)})
+        emit({"protocol": "chd-host-json-v1", "inventory": session.initial_result["evidence"], "observation": session.initial_result,
+            "tools": session.schemas(), "tool_calls_used": session.used_calls, "rounds": session.tracker.state["rounds"]})
         for line in sys.stdin:
             action = AgentAction.model_validate_json(line)
             if action.tool_name == "run_agent":
@@ -204,7 +224,10 @@ def main():
                 report["display_views"] = session.last_views()
                 emit(report)
             else:
-                emit(session.overview_response() if action.tool_name == "look_whole_heart" and session.used_calls == 1 else session.execute(action))
+                result = session.overview_response() if action.tool_name == "look_whole_heart" and session.used_calls == 1 else session.execute(action)
+                if session.final is not None:
+                    result["report"] = session.report()
+                emit(result)
             session.save()
             if session.final is not None:
                 break
@@ -221,11 +244,13 @@ def main():
             else:
                 if args.ww is not None or args.wl is not None:
                     raise ValueError("手动窗宽窗位需要--expert-tools；默认自动调窗")
-                arguments = {"plane": args.plane, "target": args.index, "overlay": not args.no_overlay}
+                arguments = {"plane": args.plane, "target": args.index, "overlay": False}
         elif args.command in {"contact", "zoom"}:
             arguments = {"struct_a": args.a, "struct_b": args.b}
-            if args.command == "zoom":
+            if args.command in {"contact", "zoom"}:
                 arguments["center_vox"] = args.center
     result = session.overview_response() if name == "look_whole_heart" else session.execute(AgentAction(tool_name=name, arguments=arguments, call_id="host_cli"))
     session.save()
+    if session.final is not None:
+        result["report"] = session.report()
     emit(result if getattr(args, "include_images", False) else without_images(result))

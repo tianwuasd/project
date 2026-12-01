@@ -30,7 +30,7 @@ class Resources:
         memory = psutil.virtual_memory()
         reserve = memory.total * (1 - self.budget.available_fraction)
         if rss + additional_bytes > self.limit or memory.available - additional_bytes < reserve:
-            raise MemoryError("内存需求超过任务/100GiB上限，或整机剩余内存低于20%保留量")
+            raise MemoryError(f"内存需求超过任务/100GiB上限，或整机剩余内存低于{1-self.budget.available_fraction:.0%}保留量")
         if time.monotonic() - self.started > self.budget.max_seconds:
             raise TimeoutError("病例时间预算耗尽")
 
