@@ -25,8 +25,8 @@ def write_json(path, value):
 
 
 def target_fraction(config):
-    # 技术短测可显式使用更高比例；正式任务始终保留至少20%有效内存。
-    ceiling = 1. if config.get("scope") == "technical" else .8
+    # 技术短测可显式使用更高比例；正式任务最高使用95%有效内存。
+    ceiling = 1. if config.get("scope") == "technical" else .95
     return min(ceiling, config["resources"]["ram_fraction"])
 
 

@@ -287,8 +287,14 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             if config.get('localizer',{}).get('mode')=='landmark_l1':
                 workspace_context = bundle.workspace(inference_entry,'prediction',dict(task=digest(task),output=str(root)))
         baseline_native = None
+        bounded = config['model']=='q_route1' and 'q3' not in config and config.get('localizer',{}).get('mode')!='landmark_l1'
         with workspace_context as workspace,ExitStack() as extra, torch.inference_mode():
-            if workspace is not None:
+            if bounded:
+                from .q_route1.prediction import predict_source
+                native,diagnostics = extra.enter_context(predict_source(bundle,inference_entry))
+                probability = None
+                inference_seconds = perf_counter()-inference_started
+            elif workspace is not None:
                 from ..prediction.blocks import restore_blocks
                 extra.enter_context(bundle.case_scope(inference_entry,workspace,'prediction',2 if q3_experiment else 1))
                 probability,diagnostics = bundle.predict_admitted(inference_entry,workspace)
@@ -363,9 +369,14 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             nib.save(image,pending)
             native_shape = list(native.shape)
             del probability,native,image
-        receipt['seconds'] = perf_counter()-mark
-        commits.ready(receipt)
-        commits.recover(completed,lambda records: write_json(progress_path,dict(cases=records)))
+            if bounded:
+                receipt['seconds'] = perf_counter()-mark
+                commits.ready(receipt)
+                commits.recover(completed,lambda records: write_json(progress_path,dict(cases=records)))
+        if not bounded:
+            receipt['seconds'] = perf_counter()-mark
+            commits.ready(receipt)
+            commits.recover(completed,lambda records: write_json(progress_path,dict(cases=records)))
         results.append(receipt)
         event(log_dir, 'model_case_completed', case_id=name, seconds=perf_counter()-mark,
               inference_seconds=inference_seconds, shape=native_shape, classes=metrics)

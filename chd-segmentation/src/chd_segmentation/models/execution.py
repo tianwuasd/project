@@ -44,6 +44,8 @@ def execution_config(config):
         raise ValueError('MedSAM2官方DistributedSampler要求全局batch可均分到各卡')
     patch = [config['frames'],config['resolution'],config['resolution']] if config['model']=='medsam2' else [config['patch']]*3
     common = dict(model=config['model'],resources=resources,run_dir=config['run_dir'],
+        bounded_q_prediction=config['model']=='q_route1' and 'q3' not in config and
+            config.get('localizer',{}).get('mode')!='landmark_l1',
         input_source=config.get('input_source',{}),
         scope='technical' if config['technical'] else 'formal',pretrained=config['pretrained'],
         logging=config.get('logging',DEFAULTS['logging']),
@@ -94,6 +96,8 @@ def admitted(config,prepared,stage,topology=None):
     if stage=='prediction':
         common['training']['batch'] = 1
         common['training']['precision'] = 'fp32'
+        if common['bounded_q_prediction']:
+            common['resources']['ram_fraction'] = .95
     if topology is not None:
         requested_layout = common['resources']['batch_layout']
         if requested_layout is not None and requested_layout!=topology['shares']:
@@ -127,11 +131,14 @@ def admitted(config,prepared,stage,topology=None):
         maximum = raw_capacity(common['resources'],host_capacity())
         if demand.memory_bytes>maximum:
             raise MemoryError(f'A路线启动最低内存需要{demand.memory_bytes}字节，主机及项目上限为{maximum}字节')
+    planner = supply_planner(common,budget,'prediction' if stage=='prediction' else 'train',supply['case_estimates'])
+    if stage=='prediction' and common['bounded_q_prediction']:
+        from .q_route1.prediction import prediction_planner
+        planner = prediction_planner(planner)
     request = RuntimeRequest(str(Path(config['run_dir']).resolve()), stage, root/'resources',
         common['run_dir'], dict(common['resources'],gpu_spec=spec,max_wait=common['resources']['wait_seconds'],
             precision=common['training']['precision'],previous_world=topology['world'] if topology is not None else None), demand)
-    with ResourceSession(request,layout=supply_layout(supply),planner=supply_planner(common,budget,
-            'prediction' if stage=='prediction' else 'train',supply['case_estimates'])) as session:
+    with ResourceSession(request,layout=supply_layout(supply),planner=planner) as session:
         applied = session.allocation
         common['resource_handle'] = session.handle
         common['resources'] = dict(common['resources'],batch_layout=applied.shares,

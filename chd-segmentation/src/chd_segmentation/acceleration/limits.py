@@ -21,7 +21,7 @@ def raw_capacity(resources, facts, occupied_bytes=0):
 
 
 def host_fraction(resources):
-    maximum = 1. if resources.get('technical_cpu', False) and resources.get('device') == 'cpu' and not resources.get('memory_burst',False) else .8
+    maximum = 1. if resources.get('technical_cpu', False) and resources.get('device') == 'cpu' and not resources.get('memory_burst',False) else .95
     return min(maximum, resources.get('ram_fraction', .8))
 
 

@@ -59,7 +59,7 @@ def frozen_local(bundle,entry,workspace):
     return features,candidates
 
 
-def local_probability(bundle, entry, probability, workspace, frozen=None):
+def local_probability(bundle, entry, probability, workspace, frozen=None, *, diagnostics=None):
     from .adapter import SOLVER
 
     if frozen is None:
@@ -78,7 +78,7 @@ def local_probability(bundle, entry, probability, workspace, frozen=None):
             inputs, editable = crop_local_input(image, base, start, size)
             context = sample_context(context_map, candidate.center, samples=size//8)
             output = bundle.model(inputs.to(bundle.device), context.to(bundle.device), editable.to(bundle.device))
-            final, _ = infer_local(output, editable.to(bundle.device), bundle.config['method'], SOLVER)
+            final, trace = infer_local(output, editable.to(bundle.device), bundle.config['method'], SOLVER)
             core = (slice(None), slice(None), *output['core'])
             local_weight = core_weight(core_size, width=min(8, core_size//3))*editable[core][0, 0]
             scores = final.softmax(1)[0].cpu().numpy()
@@ -89,6 +89,8 @@ def local_probability(bundle, entry, probability, workspace, frozen=None):
             if all(t.stop > t.start for t in dst):
                 total[(slice(None), *dst)] += scores[(slice(None), *src)]*weight[src]
                 weights[dst] += weight[src]
+            if diagnostics is not None:
+                diagnostics.append(dict(energy=trace.energy_F.cpu().tolist() if trace is not None else [],start=list(start)))
             del inputs, editable, context, output, final, scores, weight
         workspace.release(entry['image'])
         workspace.progress('q_local_validation', index, len(candidates))

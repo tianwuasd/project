@@ -79,6 +79,11 @@ def case_estimates(config,prepared,stage):
                 is_validation=is_validation,
                 mapped_file_bytes=stored['array_bytes'] if stored is not None else 0,
                 rank_prediction_bytes=voxels*(11*32+288)+native*classes*8+original_voxels*2))
+            if stage=='prediction' and config.get('bounded_q_prediction',False):
+                from .q_route1.prediction import prediction_plan
+                minimum = prediction_plan(target,config['training']['patch'],original_shape,0)['minimum_bytes']
+                records[-1].update(rank_prediction_bytes=minimum,retained_case_bytes=0,
+                    prediction_storage='adaptive_blocks',legacy_prediction_bytes=records[-1]['rank_prediction_bytes'])
             if localizer is not None:
                 records[-1].update(localizer=localizer)
             if stage=='local' and 'q3' not in config:
