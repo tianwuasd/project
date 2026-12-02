@@ -38,7 +38,7 @@ class AClient:
         if type(amount_bytes) is not int or amount_bytes < 0:
             raise ValueError('A路线内存申请必须为非负整数字节数')
         began = monotonic()
-        configured = self.handle.resources.get('max_wait')
+        configured = self.handle.resources.get('host_max_wait',self.handle.resources.get('max_wait'))
         limit = 30. if configured is None else float(configured)
         logged = False
         # 等待仍登记在公共账本，所有者可据此扩展额度。
@@ -79,7 +79,7 @@ class AClient:
 
     def wait_active(self):
         began = monotonic()
-        configured = self.handle.resources.get('max_wait')
+        configured = self.handle.resources.get('host_max_wait',self.handle.resources.get('max_wait'))
         limit = 30. if configured is None else float(configured)
         while True:
             snapshot = self.original.snapshot()

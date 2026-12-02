@@ -62,6 +62,7 @@ class ResourceSession:
         began = monotonic()
         last_log = -float('inf')
         last_reason = None
+        host_began = None
         history = []
         while True:
             if self.cancel.is_set():
@@ -74,6 +75,7 @@ class ResourceSession:
                         raise InterruptedError('资源重规划请求已经结束等待')
             facts = host_capacity()
             r = self.request.resources
+            host_wait = r.get('host_max_wait')
             hard_limit = raw_capacity(r,facts)
             minimum_demand = (replace(demand,fixed_bytes=demand.fixed_bytes+minimum_memory_bytes-demand.memory_bytes)
                               if minimum_memory_bytes is not None else demand)
@@ -95,7 +97,10 @@ class ResourceSession:
                 while len(history)>1 and history[-1][0]-history[1][0] >= r.get('share_window_seconds',30):
                     history.pop(0)
             headroom, _ = system_headroom(facts, host_fraction(r), r.get('reserve_ram_bytes', 4*2**30))
-            with self.control_lock, FileLock(str(root / '.resource.lock'),timeout=5 if minimum_memory_bytes is not None else -1):
+            lock_wait = 5 if minimum_memory_bytes is not None else -1
+            if host_wait is not None:
+                lock_wait = min(5.,host_wait if host_began is None else max(0.,host_wait-(monotonic()-host_began)))
+            with self.control_lock, FileLock(str(root / '.resource.lock'),timeout=lock_wait):
                 path = root / 'active.json'
                 rows = [row for row in (read_json(path) if path.exists() else []) if alive(row)]
                 peers = [row for row in rows if row['pid'] != self.owner['pid'] or row['birth'] != self.owner['birth']]
@@ -135,6 +140,29 @@ class ResourceSession:
                     occupied_bytes=occupied,history=history,peaks=peaks,peers=peers,
                     layout=layout if layout is not None else self.requested_layout,
                     keep_gpus=keep_gpus,initial=initial)
+                host_fields = {}
+                if host_wait is not None:
+                    minimum_cpu = (min(row['world'] for row in hard_plans) if hard_plans else
+                                   1 if demand.allow_partial_cpu else demand.cpu_slots)
+                    shortage = budget<max(raw_minimum,occupied) or cpu_available<minimum_cpu
+                    plan = decision.get('plan')
+                    shortage = shortage or (plan is not None and not plan['admitted'])
+                    host_began = (monotonic() if host_began is None else host_began) if shortage else None
+                    host_fields = dict(host_timeout_seconds=host_wait,
+                        host_wait_seconds=0. if host_began is None else monotonic()-host_began,
+                        minimum_cpu_slots=minimum_cpu,host_resource_shortage=shortage,
+                        blocking_peers=[{key:row.get(key) for key in ('pid','birth','task_id','stage','ram_bytes',
+                            'rss_bytes','cpu_slots','memory_policy')} for row in peers])
+                    total_wait = r.get('max_wait')
+                    if shortage and (monotonic()-host_began>=host_wait or
+                            total_wait is not None and monotonic()-began>=total_wait):
+                        event(self.request.run_dir,'host_resource_timeout',stage=self.request.stage,
+                            raw_minimum_bytes=raw_minimum,memory_budget_bytes=budget,
+                            available_cpu_slots=cpu_available,project_accounted_bytes=project,**host_fields)
+                        raise TimeoutError(f'阶段{self.request.stage}的CPU/RAM准入等待达到{host_wait:g}秒：'
+                            f'最低内存{raw_minimum}字节，当前额度{max(0,int(budget))}字节，'
+                            f'最低CPU名额{minimum_cpu}，可用{cpu_available}；'
+                            '请查看host_resource_timeout中的blocking_peers；已有检查点保留')
                 if decision['gpus'] is not None:
                     plan = decision['plan']
                     selected,amount,cpu_slots = plan['demand'],plan['memory_bytes'],plan['cpu_slots']
@@ -142,6 +170,7 @@ class ResourceSession:
                     applied_layout = self._layout(plan['layout'])
                     generation = self.state['plan_generation']+1 if hasattr(self,'state') else 0
                     rows = peers + [{**self.owner, 'members': list(self.members.values()) if hasattr(self,'members') else [],
+                        'task_id':self.request.task_id,'stage':self.request.stage,
                         'ram_bytes': amount, 'rss_bytes': current, 'cpu_slots': cpu_slots+preparation_slots,
                         'model_cpu_claims':cpu_claims,
                         'uuids': [g['uuid'] for g in gpus], 'memory_limit_bytes': limit,
@@ -180,10 +209,10 @@ class ResourceSession:
                     raise MemoryError('自适应重规划无法立即准入：'+decision['reason']+
                                       f'；最小{minimum_memory_bytes}字节，可用{max(0,int(budget))}字节')
             limit = r.get('max_wait')
-            signature = (decision['reason'],tuple((g['uuid'],g['busy']) for g in observed or ()))
+            signature = (decision['reason'],host_began is not None,tuple((g['uuid'],g['busy']) for g in observed or ()))
             if signature!=last_reason or monotonic()-last_log >= 60.:
                 event(self.request.run_dir, 'waiting_resources', stage=self.request.stage,
-                      seconds=monotonic()-began, wait_forever=limit is None,
+                      seconds=monotonic()-began, wait_forever=limit is None and host_began is None,
                       reason=decision['reason'], requested_bytes=demand.memory_bytes,
                       raw_minimum_bytes=raw_minimum,hard_limit_bytes=hard_limit,
                       requested_memory_margin_fraction=r.get('memory_margin_fraction',.5),
@@ -191,7 +220,7 @@ class ResourceSession:
                       requested_gpu_count=demand.gpu_count,precision=r.get('precision'),
                       memory_budget_bytes=budget,alternatives=decision['alternatives'],
                       allow_partial_cpu=demand.allow_partial_cpu,
-                      project_accounted_bytes=project, system_headroom_bytes=headroom)
+                      project_accounted_bytes=project, system_headroom_bytes=headroom,**host_fields)
                 last_log = monotonic()
                 last_reason = signature
             if limit is not None and monotonic()-began >= limit:
@@ -202,6 +231,8 @@ class ResourceSession:
                 delay = max(delay,min(15.,delay*2**min(4,1+int((monotonic()-began-60)//30))))
             if limit is not None:
                 delay = min(delay,max(0,limit-(monotonic()-began)))
+            if host_began is not None:
+                delay = min(delay,max(0,host_wait-(monotonic()-host_began)))
             self.cancel.wait(delay)
 
     def _sample(self):

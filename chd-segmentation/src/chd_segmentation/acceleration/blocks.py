@@ -169,12 +169,16 @@ class BlockExecution:
             # 先确定有效大块，再用剩余内存增加并发，避免线程增长挤小邻域计算块。
             cap = max(minimum, min(block_bytes, available//factor))
             memory_threads = max(1, available // (factor*cap))
+        cpu_began = perf_counter()
+        cpu_wait = self.config['resources'].get('host_max_wait')
         while True:
             companions = self.companion_threads
             requested = min(self.wanted,memory_threads,max(1,self.ceiling-companions))
             threads = self.cpu.request(min(self.ceiling,requested+companions))-companions
             if threads>=1:
                 break
+            if cpu_wait is not None and perf_counter()-cpu_began>=cpu_wait:
+                raise TimeoutError(f'CPU分块准备等待达到{cpu_wait:g}秒，无法取得一个处理线程')
             self._available()
             sleep(.25)
         self.thread_limit = max(1, min(self.ceiling-self.companion_threads, self.cpu.fair-self.companion_threads,

@@ -65,7 +65,7 @@ def run(config,prepared,stage):
     order = sorted(names,key=lambda name:(-math.prod(source.cases[name]['shape_czyx']),name))
     common = execution_config(config)
     common['resources'] = dict(common['resources'],device='cpu',gpu_count=0,gpu_ids=None,min_gpus=None,
-        cpu_processes=1,max_wait=30. if common['resources']['wait_seconds'] is None else common['resources']['wait_seconds'])
+        cpu_processes=1,max_wait=common['resources']['host_max_wait'])
     log = Path(config['run_dir'])/'cpu-prepare'
     demand = ResourceDemand(fixed_bytes=psutil.Process().memory_info().rss+64*2**20,
         cpu_slots=max(1,config['threads']),allow_partial_cpu=True)

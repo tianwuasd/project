@@ -41,7 +41,8 @@ class ModelCPU:
         self.slots,self.fair = 1,1
 
     def _change(self,wanted):
-        with FileLock(self.root/'.resource.lock'):
+        host_wait = self.workspace.config['resources'].get('host_max_wait')
+        with FileLock(self.root/'.resource.lock',timeout=-1 if host_wait is None else min(5.,host_wait)):
             path = self.root/'active.json'
             rows = active_peers(path)
             own = next(r for r in rows if same_process(r,self.owner))
@@ -71,7 +72,8 @@ class ModelCPU:
         return self._change(wanted)
 
     def shrink(self,granted):
-        with FileLock(self.root/'.resource.lock'):
+        host_wait = self.workspace.config['resources'].get('host_max_wait')
+        with FileLock(self.root/'.resource.lock',timeout=-1 if host_wait is None else min(5.,host_wait)):
             path = self.root/'active.json'
             rows = active_peers(path)
             own = next(r for r in rows if same_process(r,self.owner))

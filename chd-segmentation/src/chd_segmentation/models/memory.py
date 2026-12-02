@@ -91,6 +91,8 @@ def case_estimates(config,prepared,stage):
                     local_disk_bytes=disk_plan(target,config['training']['patch'][0])['peak_bytes'])
             if 'q3' in config and stage in ('local','base','localizer','prediction'):
                 from .q3.resources import budget
+                if config['q3'].get('route')=='Q3-A' and config.get('q3_localizer_mode')=='landmark_l1':
+                    from .q3.l1.resources import budget
                 block = 16*2**20
                 records[-1].update(budget(target,original_shape,config['training']['patch'],config['local_size'],block,stage))
                 if stored is not None:

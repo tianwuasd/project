@@ -55,6 +55,11 @@ def execution_config(config):
     if 'q3' in config:
         common['q3'] = config['q3']
         common['local_size'] = config['local_size']
+        if config['q3'].get('route')=='Q3-A':
+            # 2026-12-02｜GPT-6｜代码助手2｜主存等待独立于显卡队列，保留旧模型身份。
+            wait = resources['wait_seconds']
+            resources['host_max_wait'] = 30. if wait is None else min(30.,float(wait))
+            common['q3_localizer_mode'] = config.get('localizer',{}).get('mode')
     return common
 
 
@@ -126,11 +131,6 @@ def admitted(config,prepared,stage,topology=None):
     from ..training.session import supply_demand,supply_layout,supply_planner
     shares = layout(common['training']['batch'],world,common['resources']['batch_layout'])
     demand = supply_demand(supply,world,common['resources'],shares)
-    if common.get('q3',{}).get('route')=='Q3-A':
-        from ..acceleration.limits import raw_capacity
-        maximum = raw_capacity(common['resources'],host_capacity())
-        if demand.memory_bytes>maximum:
-            raise MemoryError(f'A路线启动最低内存需要{demand.memory_bytes}字节，主机及项目上限为{maximum}字节')
     planner = supply_planner(common,budget,'prediction' if stage=='prediction' else 'train',supply['case_estimates'])
     if stage=='prediction' and common['bounded_q_prediction']:
         from .q_route1.prediction import prediction_planner

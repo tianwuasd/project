@@ -4,7 +4,8 @@ import numpy as np
 import torch
 
 from ..adapter import DenseAdapter
-from ..resources import admit_case,budget
+from ..resources import admit_case
+from .resources import budget
 from ..space import LABELS,to_mm
 from ..supervision import field_losses
 from ...q_route1.events import CLASSES
@@ -149,15 +150,6 @@ class LandmarkAdapter(DenseAdapter):
     def case_scope(self,entry,workspace,stage,copies=1):
         shape = entry['image'].shape[1:]
         estimate = budget(shape,entry['source_shape_xyz'],self.spec['patch'],self.config['local_size'],workspace.block_bytes,stage)
-        if stage!='base':
-            cells = math.prod(grid(shape))
-            estimate['locator_device_bytes'] = cells*2048
-            estimate['rank_prediction_bytes'] += cells*160
-            if stage=='localizer':
-                # 交界计算由公共preparation按波次登记，病例只持有保留张量与模型额度。
-                estimate['rank_prediction_bytes'] -= math.prod(shape)*192
-        if stage in ('local','prediction'):
-            estimate['rank_prediction_bytes'] += 160**3*128
         return admit_case(entry,workspace,self.device,self.spec['patch'],self.config['local_size'],stage,self.settings,
                           copies,estimate=estimate)
 
