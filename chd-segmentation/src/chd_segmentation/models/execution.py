@@ -134,7 +134,8 @@ def admitted(config,prepared,stage,topology=None):
     planner = supply_planner(common,budget,'prediction' if stage=='prediction' else 'train',supply['case_estimates'])
     if stage=='prediction' and common['bounded_q_prediction']:
         from .q_route1.prediction import prediction_planner
-        planner = prediction_planner(planner)
+        maximum = config['execution'].get('cpu_threads',config.get('cpu_preparation',{}).get('max_threads'))
+        planner = prediction_planner(planner,cpu=common['resources']['device']=='cpu',max_threads=maximum)
     request = RuntimeRequest(str(Path(config['run_dir']).resolve()), stage, root/'resources',
         common['run_dir'], dict(common['resources'],gpu_spec=spec,max_wait=common['resources']['wait_seconds'],
             precision=common['training']['precision'],previous_world=topology['world'] if topology is not None else None), demand)
@@ -237,12 +238,15 @@ def rank_entry(rank,payload,common,allocation,gate,port):
         register_member(common,allocation['owner'])
         os.environ.update(MASTER_ADDR='127.0.0.1',MASTER_PORT=str(port),RANK=str(rank),LOCAL_RANK=str(rank),
                           WORLD_SIZE=str(allocation['world']))
-        torch.set_num_threads(1)
+        threads = (allocation['supply']['prediction_threads'][rank]
+                   if payload.get('operation')=='predict' and common['bounded_q_prediction'] and not allocation['gpus'] else 1)
+        torch.set_num_threads(threads)
         event(root,'model_runtime_applied',model=payload['config']['model'],rank=rank,
             local_batch=allocation['shares'][rank],workers=allocation['supply']['workers'][rank],
             reserve_ram_bytes=common['resources']['reserve_ram_bytes'],
             cache_bytes=allocation['supply']['cache_bytes'][rank],
-            reader_slots=allocation['supply']['reader_slots'],prefetch=allocation['supply']['prefetch'],threads=1,
+            reader_slots=allocation['supply']['reader_slots'],prefetch=allocation['supply']['prefetch'],
+            threads=torch.get_num_threads(),cpu_slots=allocation['resource_demand']['cpu_slots'],
             cpu_preparation=payload['config'].get('cpu_preparation',{}))
         with memory.admit(0, label='model_initialization') as ticket:
             if ticket is None:
@@ -251,7 +255,7 @@ def rank_entry(rank,payload,common,allocation,gate,port):
             device = torch.device('cuda',rank) if allocation['gpus'] else torch.device('cpu')
             verify_device(device,allocation,rank)
             from .prediction import _predict
-            applied = dict(payload['config'],device=str(device),threads=1)
+            applied = dict(payload['config'],device=str(device),threads=threads)
             applied['prediction_case_estimates'] = {row['case_id']:row['workspace_bytes']
                 for row in allocation['supply']['case_estimates']}
             summary = _predict(applied,payload['prepared_path'],payload['checkpoint'],payload['output'],
@@ -313,8 +317,9 @@ def _run_workers(payload,common,allocation):
             raise ValueError('恢复需要相同的进程、批量份额及数据worker数量')
     else:
         write_json(root/'execution-topology.json',topology)
+    prediction_threads = allocation['supply'].get('prediction_threads',[1]*allocation['world'])
     write_json(root/'resources.json',dict(requested=payload['config']['execution'],resolved=common['resources'],
-        applied=allocation,threads_per_rank=1))
+        applied=allocation,threads_per_rank=prediction_threads[0],torch_threads_by_rank=prediction_threads))
     runtime = root/'runtime'
     runtime.mkdir(exist_ok=True)
     with socket.socket() as rendezvous:
@@ -336,7 +341,8 @@ def _run_workers(payload,common,allocation):
         PYTHONUTF8='1',TMPDIR=str(runtime),MPLCONFIGDIR=str(runtime/'matplotlib'),
         TORCH_HOME=str(runtime/'torch-home'),HF_HOME=str(runtime/'huggingface'),XDG_CACHE_HOME=str(runtime/'cache'),
         TEMP=str(runtime),TMP=str(runtime),TORCHINDUCTOR_CACHE_DIR=str(runtime/'torch'),
-        OMP_NUM_THREADS='1',MKL_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',NUMEXPR_NUM_THREADS='1',
+        OMP_NUM_THREADS=str(prediction_threads[0]),MKL_NUM_THREADS=str(prediction_threads[0]),
+        OPENBLAS_NUM_THREADS='1',NUMEXPR_NUM_THREADS='1',
         CUDA_VISIBLE_DEVICES=','.join(g['uuid'] for g in allocation['gpus']))
     context = torch.multiprocessing.get_context('spawn')
     from .supply import CpuReady,OrderedSupply

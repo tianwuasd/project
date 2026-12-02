@@ -33,7 +33,7 @@ def refreshed(guard):
     return guard.client.snapshot()
 
 
-def prediction_planner(planner):
+def prediction_planner(planner, *, cpu=False, max_threads=None):
     def plan(**limits):
         result = planner(**limits)
         if result['admitted']:
@@ -41,8 +41,17 @@ def prediction_planner(planner):
             quota = int(limits['memory_budget_bytes'])
             if quota < demand.memory_bytes:
                 raise MemoryError('Q预测的获准额度小于已核算工作集')
-            result['demand'] = replace(demand,fixed_bytes=demand.fixed_bytes+quota-demand.memory_bytes)
-            result['supply'] = dict(result['supply'],ram_bytes=quota)
+            slots = demand.cpu_slots
+            supply = dict(result['supply'],ram_bytes=quota)
+            if cpu:
+                workers = sum(result['layout']['workers'])
+                threads = max(1,(limits['cpu_budget_slots']-workers)//limits['world'])
+                if max_threads is not None:
+                    threads = min(threads,max_threads)
+                slots = workers+threads*limits['world']
+                supply.update(cpu_slots=slots,prediction_threads=[threads]*limits['world'])
+            result['demand'] = replace(demand,fixed_bytes=demand.fixed_bytes+quota-demand.memory_bytes,cpu_slots=slots)
+            result['supply'] = supply
         return result
     return plan
 
@@ -180,7 +189,8 @@ def predict_source(bundle,entry):
             raise MemoryError(f'Q预测最小工作区需要{minimum}字节，当前可用{quota}字节')
         plan = prediction_plan(shape,patch,entry['source_shape_xyz'],quota,
                                bundle.config['execution'].get('validation_storage','auto'))
-        event(Path(bundle.config['run_dir'])/'prediction','q_prediction_plan',case_id=entry['case_id'],**plan)
+        event(Path(bundle.config['run_dir'])/'prediction','q_prediction_plan',case_id=entry['case_id'],
+              cpu_threads=torch.get_num_threads(),**plan)
         identity = dict(case_id=entry['case_id'],run_dir=bundle.config['run_dir'],operation='prediction')
         workspace = cleanup.enter_context(PredictionWorkspace(bundle.config,identity,plan,guard))
         options = dict(overlap=.5,blend='gaussian',window_batch=1)
