@@ -14,7 +14,16 @@ def grid(shape):
     return tuple(math.ceil(n/16)*8 for n in shape)
 
 
+def preparation_config(config):
+    # 2026-12-02｜GPT-6｜代码助手2｜A准备的单块上限独立于项目总额度。
+    settings = dict(config.get('cpu_preparation',{}))
+    if settings.get('max_block_bytes') is None:
+        settings['max_block_bytes'] = max(settings.get('block_bytes',2*2**30),16*2**30)
+    return dict(config,cpu_preparation=settings)
+
+
 def pooled(entry,config,guard,stage):
+    config = preparation_config(config)
     shape = entry['image'].shape[1:]
     output = grid(shape)
     image,valid = torch.empty((1,*output)),torch.empty((1,*output))
@@ -36,10 +45,10 @@ def pooled(entry,config,guard,stage):
     maximum = config.get('cpu_preparation',{}).get('block_bytes',2*2**30)
     with preparation(config,guard,entry,stage) as runtime:
         if runtime is not None:
-            # 公共计划按四倍源网格核算，覆盖本模式二倍源网格的实际工作区。
-            runtime.sections(output,(0,0,0),produce,consume,per_voxel=16)
+            # 四倍网格计划的2字节等于二倍源网格的16字节，覆盖复制、有效区与池化。
+            runtime.sections(output,(0,0,0),produce,consume,per_voxel=2)
         else:
-            for section,amount,_,_ in planned_sections(output,(0,0,0),maximum,guard,per_voxel=16):
+            for section,amount,_,_ in planned_sections(output,(0,0,0),maximum,guard,per_voxel=2):
                 with boundary(guard,amount):
                     consume(section,produce(section))
     return image[None],valid[None]

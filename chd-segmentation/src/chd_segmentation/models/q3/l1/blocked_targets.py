@@ -8,12 +8,16 @@ import torch
 
 from ....prediction.workspace import PredictionWorkspace
 from ....artifacts.cache import release_mapping_range
+from ....observability.events import event
+from pathlib import Path
+from time import perf_counter
 from ...q_route1.events import CLASSES
 from ...q_route1.preparation import preparation
 from ...q_route1.training_inputs import planned_sections
 from ..dataset import canonical_support
 from .config import NAMES
 from .targets import PAIRS, paint_points
+from .inputs import preparation_config
 
 
 class Components:
@@ -37,28 +41,37 @@ class Components:
         self.rows[a] = tuple(x[k]+y[k] for k in range(4))+(min(x[4],y[4]),)
         self.parent[b] = a
 
-    def append(self, labels, count, start, full_shape):
+    def append(self, labels, rows):
+        count = len(rows)
         if len(self.parent)+count > self.limit:
             raise MemoryError('L1跨块连通域数量超过已申请的元数据容量，停止本例并保留已有训练成果')
         base = len(self.parent)-1
-        positions = np.indices(labels.shape,dtype=np.int64)
-        for axis in range(3):
-            positions[axis] += start[axis]
-        flat = labels.ravel()
-        counts = np.bincount(flat,minlength=count+1)
-        sums = [np.bincount(flat,weights=values.ravel(),minlength=count+1) for values in positions]
-        linear = (positions[0]*full_shape[1]+positions[1])*full_shape[2]+positions[2]
-        first = np.full(count+1,np.iinfo(np.int64).max,np.int64)
-        np.minimum.at(first,flat,linear.ravel())
         for k in range(1,count+1):
             self.parent.append(base+k)
-            self.rows.append((int(counts[k]),*(int(v[k]) for v in sums),int(first[k])))
+            self.rows.append(tuple(map(int,rows[k-1])))
         return np.where(labels>0,labels.astype(np.int64)+base,0)
 
     def centers(self):
         roots = [self.rows[k] for k in range(1,len(self.parent)) if self.root(k)==k]
         roots.sort(key=lambda row:row[4])
         return np.asarray([[row[k]/row[0] for k in (1,2,3)] for row in roots],np.float64).reshape(-1,3)
+
+
+def component_rows(labels,count,start,full_shape):
+    # 2026-12-02｜GPT-6｜代码助手2｜仅统计交界体素，不创建完整三维坐标网格。
+    positions = np.nonzero(labels)
+    flat = labels[positions]
+    counts = np.bincount(flat,minlength=count+1)
+    positions = tuple(values+offset for values,offset in zip(positions,start))
+    sums = [np.bincount(flat,weights=values,minlength=count+1) for values in positions]
+    first = np.full(count+1,np.iinfo(np.int64).max,np.int64)
+    linear = (positions[0]*full_shape[1]+positions[1])*full_shape[2]+positions[2]
+    np.minimum.at(first,flat,linear)
+    rows = np.empty((count,5),np.int64)
+    rows[:,0],rows[:,4] = counts[1:],first[1:]
+    for axis,values in enumerate(sums,1):
+        rows[:,axis] = values[1:]
+    return rows
 
 
 def reviewed_centers(reviewed, shape, affine):
@@ -97,6 +110,7 @@ def block_values(entry, section, halo, pair, independent, radius):
             foreground = support[list(classes)].any(0)&exact&valid
             if not foreground.any():
                 band[:] = False
+                break
             else:
                 distance = ndimage.distance_transform_edt(~foreground,sampling=entry['processed_spacing'])
                 band &= distance<=radius
@@ -111,6 +125,8 @@ def block_values(entry, section, halo, pair, independent, radius):
 
 
 def build_chunked_targets(entry, settings, guard, config, stage, independent=None, affine=None):
+    began = perf_counter()
+    config = preparation_config(config)
     shape = tuple(entry['label'].shape)
     spacing = np.asarray(entry['processed_spacing'],dtype=np.float64)
     if len(shape)!=3 or min(shape)<1 or spacing.shape!=(3,) or not np.isfinite(spacing).all() or min(spacing)<=0:
@@ -125,10 +141,12 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
     # 元数据单独登记，避免连通域碎片数量随病例无限增加。
     free = guard.client.budget()[0] if hasattr(guard.client,'budget') else maximum
     metadata = min(64*2**20,max(64*1024,free//8))
+    dirty_limit = min(256*2**20,max(16*2**20,maximum//8))
     points,states,collisions = [],[],[]
+    work = dict(blocks=0,no_component_blocks=0,flushes=0,flush_seconds=0.)
     identity = dict(route='Q3-A',case_id=entry['case_id'],phase='l1-target-components',pid=os.getpid())
     workspace = PredictionWorkspace(guard.config,identity,maximum,guard)
-    with guard.admit(metadata,label='q3_l1_component_metadata'),workspace,preparation(config,guard,entry,stage) as runtime:
+    with guard.admit(metadata+dirty_limit,label='q3_l1_component_metadata'),workspace,preparation(config,guard,entry,stage) as runtime:
         workspace.check_disk(math.prod(shape)*8)
         labels = workspace.create('native',shape,np.int64)
         for task,pair in enumerate(PAIRS):
@@ -140,18 +158,35 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
             components = Components(metadata//512)
             unknown = False
             tag = (task+1)*2**48
+            dirty_low,dirty_high,dirty_bytes = math.prod(shape)*8,0,0
+            def flush():
+                nonlocal dirty_low,dirty_high,dirty_bytes
+                if dirty_bytes:
+                    started = perf_counter()
+                    release_mapping_range(labels,int(dirty_low),int(dirty_high),write=True)
+                    work['flushes'] += 1
+                    work['flush_seconds'] += perf_counter()-started
+                    dirty_low,dirty_high,dirty_bytes = math.prod(shape)*8,0,0
             def produce(section):
-                return block_values(entry,section,halo,pair,reviewed is not None,settings['radius_mm'])
+                core,band,validity,has_unknown = block_values(entry,section,halo,pair,reviewed is not None,settings['radius_mm'])
+                if reviewed is not None or not band.any():
+                    return core,None,None,validity,has_unknown
+                local,count = ndimage.label(band)
+                if count>metadata//512:
+                    raise MemoryError('L1当前块连通域数量超过元数据容量')
+                rows = component_rows(local,count,tuple(s.start for s in core),shape)
+                return core,local,rows,validity,has_unknown
             def consume(section,value):
-                nonlocal unknown
-                core,band,validity,has_unknown = value
+                nonlocal unknown,dirty_low,dirty_high,dirty_bytes
+                core,local,rows,validity,has_unknown = value
+                work['blocks'] += 1
                 unknown |= has_unknown
                 pooled = tuple(slice(s.start*2,s.stop*2) for s in section)
                 mask[(task,*pooled)] = validity
-                if reviewed is not None:
+                if local is None:
+                    work['no_component_blocks'] += 1
                     return
-                local,count = ndimage.label(band)
-                ids = components.append(local,count,tuple(s.start for s in core),shape)
+                ids = components.append(local,rows)
                 # 两侧均检查；公共准备的块划分顺序不影响最终连通域。
                 for axis in range(3):
                     for side in (0,1):
@@ -168,13 +203,18 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
                 labels[core] = np.where(ids>0,ids+tag,0)
                 low = np.ravel_multi_index(tuple(s.start for s in core),shape)*8
                 high = (np.ravel_multi_index(tuple(s.stop-1 for s in core),shape)+1)*8
-                release_mapping_range(labels,int(low),int(high),write=True)
-            for section,amount,_,_ in planned_sections(tuple(math.ceil(n/4) for n in shape),halo,maximum,guard,192):
-                if runtime is None:
+                dirty_low,dirty_high = min(dirty_low,int(low)),max(dirty_high,int(high))
+                dirty_bytes += ids.nbytes
+                if dirty_bytes>=dirty_limit:
+                    flush()
+            domain = tuple(math.ceil(n/4) for n in shape)
+            if runtime is None:
+                for section,amount,_,_ in planned_sections(domain,halo,maximum,guard,192):
                     with guard.admit(amount,label='q3_l1_target_block'):
                         consume(section,produce(section))
-                else:
-                    runtime.map((section,),amount,produce,consume)
+            else:
+                runtime.sections(domain,halo,produce,consume,per_voxel=192)
+            flush()
             if reviewed is None:
                 centers = components.centers()
                 state = 'weak_proxy' if len(centers) else 'unknown' if unknown else 'known_absent'
@@ -182,6 +222,8 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
                 mask[task] = False
             collided = paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings)
             points.append(centers.tolist()); states.append(state); collisions.append(collided)
+    event(Path(config['run_dir'])/stage,'q3_l1_targets_prepared',case_id=entry['case_id'],
+        seconds=perf_counter()-began,peak_threads=runtime.executor.peak_threads if runtime is not None else 1,**work)
     return dict(heat=torch.from_numpy(heat)[None],mask=torch.from_numpy(mask)[None],
         offset=torch.from_numpy(offset)[None],offset_mask=torch.from_numpy(offset_mask)[None],
         points=points,states=states,collisions=collisions)

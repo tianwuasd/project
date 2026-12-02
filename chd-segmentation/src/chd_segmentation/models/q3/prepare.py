@@ -1,5 +1,7 @@
 # 2026-11-30｜GPT-6｜代码助手2｜GPU准入前的纯CPU准备与压缩缓存复用。
 from pathlib import Path
+from dataclasses import replace
+import gc
 import math
 from time import perf_counter
 
@@ -7,6 +9,7 @@ import psutil
 import torch
 
 from ...acceleration import ResourceSession,ResourceDemand,RuntimeRequest
+from ...acceleration.contracts import SafeBoundary
 from .memory import AGuard
 from ...artifacts.store import write_json
 from ...observability.events import event
@@ -49,6 +52,19 @@ def complete(config,prepared,stage,result):
         event(Path(config['run_dir'])/stage,'q3_prepared_cleanup',**record)
         return record
     return dict(retained=True,reason='pipeline_pending_or_interrupted')
+
+
+def release_cpu_capacity(session):
+    # 2026-12-02｜GPT-6｜代码助手2｜释放病例引用后通过公共重规划归还本任务空闲额度。
+    if session.applied_demand.gpu_count:
+        raise ValueError('CPU准备额度归还不能改变GPU作业')
+    gc.collect()
+    before = session.capacity
+    demand = replace(session.applied_demand,fixed_bytes=psutil.Process().memory_info().rss+64*2**20)
+    session.replan(demand,safe_boundary=SafeBoundary('before_case'))
+    torch.set_num_threads(max(1,session.allocation.cpu_threads))
+    event(session.request.run_dir,'q3_cpu_capacity_released',previous_bytes=before,
+        memory_bytes=session.capacity,released_bytes=max(0,before-session.capacity))
 
 
 def run(config,prepared,stage):
@@ -103,6 +119,7 @@ def run(config,prepared,stage):
                 result['cases'].append(row)
                 event(log,'q3_cpu_case_prepared',stage=stage,completed=len(result['cases']),total=len(order),**row)
                 del entry
+                release_cpu_capacity(session)
     finally:
         torch.set_num_threads(before)
     result['seconds'] = perf_counter()-began
