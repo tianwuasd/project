@@ -1,5 +1,6 @@
 from copy import deepcopy
 import gc
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -182,22 +183,56 @@ def patient_confidence_intervals(results, threshold):
                              for key, value in samples.items()}, "conditional_on_case_control_sampling": True}
 
 
+def corrected_evaluation_context(config, manifest):
+    from .intensity_calibration import CALIBRATED_RECIPE
+    from .records import identity
+    from .preprocessing import method
+
+    if config.get("classification_recipe") != CALIBRATED_RECIPE:
+        return None
+    return identity({"manifest": manifest, "method": method(config),
+        "reader_to_HU": config["_reader_to_HU"],
+        "label_policy": config["label_policy"],
+        "diagnoses_sha256": hashlib.sha256(Path(config["diagnoses"]).read_bytes()).hexdigest()})
+
+
 def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
     from .classification import validate_descriptor
     from .prediction import metrics, predict
     local = deepcopy(config)
     settings = local["classification"]
     group = settings["experiment_group"]
-    if group not in GROUPS or split not in {"validation", "test"}:
+    if group not in (*GROUPS, "local_retrained") or split not in {"validation", "test"}:
         raise ValueError("未知五成员实验或数据范围")
-    descriptors = settings["author_members"] if group == "author" else _local_members(local)
+    if group == "local_retrained":
+        from .intensity_calibration import CALIBRATED_RECIPE
+
+        if local.get("classification_recipe") != CALIBRATED_RECIPE:
+            raise ValueError("本地校正重训评价须使用明确HU输入")
+        training = Path(settings["training_run_directory"]).resolve(strict=True)
+        record = read_json(training / "run.json")
+        descriptor = {key: record["model"][key] for key in ("task", "labels", "author_release")}
+        descriptor.update(path=str((training / "best.pt").resolve(strict=True)), source="local_run_best_validation_loss",
+            format="local_complete_checkpoint", strategy=record["settings"]["strategy"],
+            member_index=record["settings"]["member_index"], training_patient_keys=record["train_patients"],
+            validation_patient_keys=record["validation_patients"])
+        descriptors = [descriptor]
+    else:
+        descriptors = settings["author_members"] if group == "author" else _local_members(local)
     for descriptor in descriptors:
         validate_descriptor(descriptor, "aaoca_present")
     role = "candidate_validation" if split == "validation" else "predict"
     selected = [row for row in manifest["cases"] if row["role"] == role]
+    if group == "local_retrained":
+        patients = {row["patient_key"] for row in selected}
+        if split == "validation" and not patients.issubset(set(record["validation_patients"])):
+            raise ValueError("阈值选择病例不属于本模型实际验证患者")
+        if split == "test" and patients.intersection(record["train_patients"] + record["validation_patients"]):
+            raise ValueError("新重训测试病例与本模型训练/验证患者重叠")
     root = Path(settings["run_directory"])
     directory = root / ("validation-ensemble" if split == "validation" else "test-ensemble")
     calibration = root / "validation-ensemble" / "calibration.json"
+    corrected_context = corrected_evaluation_context(config, manifest)
     threshold = 0.5
     if split == "test" and config.get("run_purpose") != "smoke":
         data = read_json(calibration)
@@ -205,19 +240,25 @@ def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
             raise ValueError("融合阈值缺少本实验的验证来源")
         if data["member_files"] != [signature(item["path"]) for item in descriptors]:
             raise ValueError("融合成员在验证选阈值之后发生变化，须重新进行验证")
+        if corrected_context is not None and (data.get("corrected_evaluation_context") != corrected_context
+                                               or data.get("member_descriptors") != descriptors):
+            raise ValueError("校正实验阈值不属于当前输入、患者队列、标签或五成员")
         threshold = data["threshold"]
-    settings.update(weights=descriptors, ensemble_mode="five_initializations", device=device, gpu_count=1,
+    settings.update(weights=descriptors, ensemble_mode="single_model" if group == "local_retrained" else "five_initializations", device=device, gpu_count=1,
                     evaluation_role=split, prediction_case_ids=[row["case_id"] for row in selected],
                     prediction_directory=str(directory), decision_threshold=threshold)
     if check:
-        return {"check_only": True, "group": group, "split": split, "members": 5, "cases": len(selected),
+        return {"check_only": True, "group": group, "split": split, "members": len(descriptors), "cases": len(selected),
                 "device": device, "threshold": threshold, "output": str(directory / "predictions.json")}
     result = predict(local, manifest)
     if split == "validation" and not result["test_only"]:
         threshold = validation_threshold(result["results"])
-        write_json(calibration, {"group": group, "selection_split": "validation", "threshold": threshold,
+        threshold_record = {"group": group, "selection_split": "validation", "threshold": threshold,
             "method": "maximum_Youden_J_tie_nearest_0.5", "validation_prediction_identity": result["identity"],
-            "member_files": [signature(item["path"]) for item in descriptors]})
+            "member_files": [signature(item["path"]) for item in descriptors]}
+        if corrected_context is not None:
+            threshold_record.update(corrected_evaluation_context=corrected_context, member_descriptors=descriptors)
+        write_json(calibration, threshold_record)
     lookup = {row["case_id"]: row for row in manifest["cases"]}
     by_source = {}
     for dataset in ("aaoca", "chd1282", "imagechd"):
@@ -225,12 +266,24 @@ def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
         by_source[dataset] = metrics([row["truth"] for row in rows], [row["probability"] for row in rows], result["decision_threshold"])
     result.update(source_metrics=by_source, source_label_confounding=True,
                   cross_source_patient_identity=manifest.get("source_audit", {}).get("patient_level_cross_source_independence", "unverified"))
+    if corrected_context is not None:
+        known = [row for row in result["results"] if row["truth"] is not None]
+        result.update(corrected_evaluation_context=corrected_context,
+            metrics_fixed_0_5=metrics([row["truth"] for row in known], [row["probability"] for row in known], 0.5))
     if split == "test" and not result["test_only"]:
         result["confidence_intervals"] = patient_confidence_intervals(result["results"], result["decision_threshold"])
     write_json(directory / "predictions.json", result)
     return {"group": group, "split": split, "output": str(directory / "predictions.json"),
-            "metrics": result["metrics"], "source_metrics": by_source, "members": 5,
+            "metrics": result["metrics"], "source_metrics": by_source, "members": len(descriptors),
             "test_only": result["test_only"], "seconds": result["seconds"], "validation_selected_threshold": threshold}
+
+
+def predict_retrained(config, manifest, split="test", device="cpu", check=False):
+    local = deepcopy(config)
+    local["classification"].update(experiment_group="local_retrained",
+        training_run_directory=config["classification"]["run_directory"],
+        run_directory=str(Path(config["course_root"]) / "experiments" / "local-retrained-hu-v1"))
+    return predict_ensemble(local, manifest, split=split, device=device, check=check)
 
 
 def prepared_statistics(receipt, config):

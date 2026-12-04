@@ -65,6 +65,11 @@ def prepare_dataset(config, manifest, check=False):
     cases = validate_manifest(manifest)
     if not cases:
         raise ValueError("分类预处理清单为空")
+    if config.get("classification_recipe") == "canonical_ras_explicit_HU_v1":
+        from .preprocessing import method
+
+        for case in cases:
+            method(config, case)
     voxels = prod(CLASSIFICATION_TARGET)
     # NIfTI按未压缩float32及压缩开销估算，另计float16 NPY和小回执。
     per_case = (voxels * 4 * 1001 + 999) // 1000 + voxels * 2 + 1024 + 256 + 65536
@@ -83,6 +88,10 @@ def prepare_dataset(config, manifest, check=False):
             "temporary_estimate_excludes_accumulated_formal_outputs": True,
             "source_copies": 0, "training_updates": 0, "arrays_read": 0,
             "check_only": check, "ram_peak_measured": False}
+    if config.get("classification_recipe") == "canonical_ras_explicit_HU_v1":
+        plan.update(recipe=config["classification_recipe"], calibration_metadata_checked=True,
+            model_prediction_masks_bound=sum("localization_prediction" in case for case in cases),
+            localization_source_policy=config.get("localization_source_policy"), pixel_validation_performed=False)
     if check:
         return plan
     with batch_lock(root / ".batch.lock"):
@@ -98,7 +107,6 @@ def run_batch(config, cases, root, progress_path, plan):
     if previous.get("state") == "running" and previous.get("pid") != process.pid and psutil.pid_exists(previous["pid"]):
         if psutil.Process(previous["pid"]).create_time() == previous["process_created"]:
             raise RuntimeError("前次批次进程仍存在，停止后再接续")
-    recipe = method(config)
     recovery_records = list(previous.get("recovery_records", []))
     if previous.get("inflight") is not None and previous["inflight"] not in recovery_records:
         recovery_records.append(previous["inflight"])
@@ -108,7 +116,7 @@ def run_batch(config, cases, root, progress_path, plan):
                 "inflight": None, "recovery_records": recovery_records}
     for case in cases:
         directory = root / case["case_id"]
-        key = preprocessing_identity(case, recipe)
+        key = preprocessing_identity(case, method(config, case))
         cleaned = recover_partial(directory, case, key, progress)
         if cleaned["files"]:
             event("classification_partial_cleaned", case_id=case["case_id"], **cleaned)

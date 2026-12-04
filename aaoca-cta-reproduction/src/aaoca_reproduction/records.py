@@ -38,21 +38,32 @@ def signature(path):
 
 def load_config(path):
     path = Path(path).resolve(strict=True)
-    value = read_json(path)
+    return resolve_config(read_json(path), path)
+
+
+def resolve_config(value, path, embedded_manifest=None):
+    path = Path(path).resolve()
+    value = deepcopy(value)
     value["project_root"] = (path.parent / value.get("state_root", ".")).resolve()
     value["data_root"] = (path.parent / value.get("data_root", str(value["project_root"] / "data"))).resolve()
     value["course_root"] = (path.parent / value.get("course_root", str(value["project_root"] / "course"))).resolve()
     if value.get("input_manifest") is not None:
         value["input_manifest"] = (path.parent / value["input_manifest"]).resolve()
-    for key in ("aaoca_root", "aaoca_pairs", "imagechd_root", "imagechd_manifest"):
+    for key in ("aaoca_root", "imagechd_root"):
         value[key] = (path.parent / value[key]).resolve()
-    for key in ("chd1282_root", "chd1282_manifest", "geometry_bindings", "author_archive"):
+    for key in ("aaoca_pairs", "imagechd_manifest", "chd1282_root", "chd1282_manifest", "geometry_bindings", "author_archive", "intensity_calibration_file", "localization_predictions_file"):
         if value.get(key) is not None:
             value[key] = (path.parent / value[key]).resolve()
     if value.get("diagnoses") is not None:
         value["diagnoses"] = str((path.parent / value["diagnoses"]).resolve())
-    if not 0 < value["host_memory_fraction"] <= 0.8:
-        raise ValueError("本任务整机内存预算必须在0到80%之间")
+    if value.get("classification_recipe") == "canonical_ras_explicit_HU_v1":
+        if value.get("embedded_common_cohort"):
+            manifest = read_json(value["input_manifest"]) if embedded_manifest is None else embedded_manifest
+            value["_reader_to_HU"] = manifest["intensity_calibration"]
+        else:
+            value["_reader_to_HU"] = read_json(value["intensity_calibration_file"])
+    if not 0 < value["host_memory_fraction"] <= 0.95:
+        raise ValueError("本任务整机内存预算必须在0到95%之间")
     if not 0 < value["max_memory_bytes"] <= 100_000_000_000:
         raise ValueError("任务内存预算必须为正数且不超过100GB")
     if value["imagechd_orientation_policy"] != "preserve_header_axis_directions_with_author_spacing":

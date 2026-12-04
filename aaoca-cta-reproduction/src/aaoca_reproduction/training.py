@@ -131,7 +131,7 @@ def train(config, manifest, resume=False):
     run_identity = identity({"settings": semantic_settings, "model": model_contract(task), "direction": direction, "coverage": coverage,
                              "train": [(r["patient_key"], r["target"], p["identity"]) for r, p in zip(train_rows, train_inputs)],
                              "validation": [(r["patient_key"], r["target"], p["identity"]) for r, p in zip(validation_rows, validation_inputs)]})
-    if config.get("label_policy", "confirmed") in {"document_explicit", "research_sources", "patient_research"}:
+    if config.get("label_policy", "confirmed") in {"document_explicit", "research_sources", "patient_research", "corrected_research_sources", "common_research_sources"}:
         run_identity = identity({"base": run_identity, "label_policy": config["label_policy"],
                                  "labels": [(row["patient_key"], row["label_provenance"])
                                             for row in train_rows + validation_rows]})
@@ -193,7 +193,7 @@ def train(config, manifest, resume=False):
                      "validation": [(r["patient_key"], r["target"], p["identity"]) for r, p in zip(validation_rows, validation_inputs)]})}
         if fine is not None:
             state.update(best_average_precision=-1.0, val_targets=[], val_probabilities=[])
-        if config.get("label_policy", "confirmed") in {"document_explicit", "research_sources", "patient_research"}:
+        if config.get("label_policy", "confirmed") in {"document_explicit", "research_sources", "patient_research", "corrected_research_sources", "common_research_sources"}:
             state["label_policy"] = config["label_policy"]
         if any("label_provenance" in row for row in train_rows + validation_rows):
             state["label_sources"] = {row["patient_key"]: row["label_provenance"]

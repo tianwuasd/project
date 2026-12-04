@@ -1,6 +1,8 @@
 from importlib.metadata import version
 from pathlib import Path
 from datetime import date
+from io import BytesIO
+from zipfile import ZipFile
 
 import numpy as np
 import torch
@@ -114,6 +116,10 @@ def validate_descriptor(descriptor, task):
     else:
         raise ValueError("权重格式需显式指定")
     path = Path(descriptor["path"]).resolve(strict=True)
+    if descriptor.get("archive_entry") is not None:
+        expected = f"classification_models/anomaly_detection/model_{int(descriptor['member_index']) + 1}/best_val_model.pt"
+        if descriptor["format"] != "author_state_dict" or descriptor["archive_entry"] != expected or descriptor.get("memory_map", False):
+            raise ValueError("ZIP内存加载只接受明确的作者检测成员，禁止mmap")
     return path, signature(path)
 
 
@@ -122,7 +128,15 @@ def load_weights(model, descriptor, task):
     memory_map = descriptor.get("memory_map", False)
     if not isinstance(memory_map, bool):
         raise ValueError("权重memory_map须为布尔值")
-    value = torch.load(path, map_location="cpu", weights_only=True, mmap=memory_map)
+    if descriptor.get("archive_entry") is not None:
+        with ZipFile(path) as archive:
+            info = archive.getinfo(descriptor["archive_entry"])
+            if info.file_size != descriptor["archive_entry_bytes"] or info.CRC != descriptor["archive_entry_crc"]:
+                raise ValueError("作者ZIP成员与本次读取计划不符")
+            with BytesIO(archive.read(info)) as stream:
+                value = torch.load(stream, map_location="cpu", weights_only=True)
+    else:
+        value = torch.load(path, map_location="cpu", weights_only=True, mmap=memory_map)
     provenance = {"descriptor": descriptor, "file_stat": stamp}
     if descriptor["format"] == "local_complete_checkpoint":
         validate_model_metadata(value["model_meta"], task)
@@ -132,8 +146,9 @@ def load_weights(model, descriptor, task):
             raise ValueError("权重声明与实际检查点训练策略不符")
         if int(descriptor["member_index"]) != value["state"]["member_index"]:
             raise ValueError("本地权重实际初始化成员与声明不符")
-        if "training_patient_keys" in descriptor and set(descriptor["training_patient_keys"]) != set(value["state"]["training_patient_keys"]):
-            raise ValueError("检测初始化权重的实际患者来源与声明不一致")
+        for key in ("training_patient_keys", "validation_patient_keys"):
+            if key in descriptor and set(descriptor[key]) != set(value["state"][key]):
+                raise ValueError("检查点的实际训练或验证患者来源与声明不一致")
         provenance.update(member_index=value["state"]["member_index"], seed=value["state"]["seed"],
                           cohort_identity=value["state"]["cohort_identity"], initialization=value["initialization"],
                           strategy=value["state"]["strategy"],
@@ -175,15 +190,22 @@ def prediction_direction(config, receipts):
 
 def require_direction_review(config, receipts):
     if config.get("training_policy") == "local_adaptation":
-        if config.get("prepared_input_policy") != "compatible" or config["classification_recipe"] != "canonical_ras_v1":
+        from .intensity_calibration import CALIBRATED_RECIPE
+
+        recipe = config["classification_recipe"]
+        policy = "calibrated" if recipe == CALIBRATED_RECIPE else "compatible"
+        if config.get("prepared_input_policy") != policy or recipe not in {"canonical_ras_v1", CALIBRATED_RECIPE}:
             raise ValueError("本地适配须明确使用统一RAS兼容输入合同")
         for receipt in receipts:
+            if recipe == CALIBRATED_RECIPE and (receipt["method"]["recipe"] != recipe
+                                                or not receipt["method"].get("intensity_mapping")):
+                raise ValueError("新HU配方不能消费未换算的旧输入")
             affine = np.asarray(receipt["geometry"]["target_affine"])
             direction = affine[:3, :3] / np.linalg.norm(affine[:3, :3], axis=0)
             if not np.allclose(direction, np.eye(3), atol=1e-5, rtol=0):
                 raise ValueError("实际输入物理方向不符合RAS合同")
         return {"direction_status": "canonical_RAS_contract_checked", "author_reference_confirmed": False,
-                "recipe": "canonical_ras_v1", "review": config.get("direction_review"),
+                "recipe": recipe, "review": config.get("direction_review"),
                 "reproduction_scope": "local_adaptation", "inputs": [r["identity"] for r in receipts]}
     review = config.get("direction_review")
     if not review or review.get("approved") is not True or not review.get("reviewer") or not review.get("reference"):

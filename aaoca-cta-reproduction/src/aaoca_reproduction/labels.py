@@ -10,7 +10,7 @@ from .exclusions import usable_cases
 TASKS = ("aaoca_present", "origin_left", "high_risk")
 COLUMNS = ("patient_key", *TASKS, "reviewer", "reference", "review_status", "ct_matched")
 CERTAINTY_COLUMNS = dict(zip(TASKS, ("aaoca_certainty", "origin_certainty", "risk_certainty")))
-POLICIES = ("confirmed", "document_explicit", "research_sources", "patient_research")
+POLICIES = ("confirmed", "document_explicit", "research_sources", "patient_research", "independent_ct_diagnosis", "reused_patient_research", "corrected_research_sources", "common_research_sources")
 TASK_PREFIXES = dict(zip(TASKS, ("aaoca", "origin", "risk")))
 
 
@@ -37,6 +37,14 @@ def _table(headers, values):
 
 def read_label_rows(path, sheet=None):
     path = Path(path)
+    if path.suffix.lower() == ".json":
+        from .common_cohort import validate_common
+        from .records import read_json
+
+        if sheet is not None:
+            raise ValueError("共同队列JSON不支持工作表参数")
+        validate_common(read_json(path))
+        return []
     if path.suffix.lower() == ".csv":
         if sheet is not None:
             raise ValueError("CSV不支持工作表参数")
@@ -101,7 +109,8 @@ def validate_manifest(manifest):
             raise ValueError("冻结清单含未知数据集")
         if case["dataset"] == "imagechd" and case["role"] != "predict" and not case.get("patient_research_reference") and imagechd_attestation(case) is None:
             raise ValueError("ImageCHD监督角色须有显式用户阴性确认")
-        if case["dataset"] == "chd1282" and not case.get("patient_research_reference"):
+        independent = (case["role"] == "predict" and case.get("evaluation_reference", {}).get("schema") == "independent-ct-diagnosis-v1")
+        if case["dataset"] == "chd1282" and not case.get("patient_research_reference") and not independent:
             raise ValueError("CHD1282须有本次患者级研究参考来源")
         for alias in [patient, *case["aliases"]]:
             alias = _text(alias)
@@ -168,8 +177,31 @@ def ct_volume_binding(row, case, aaoca_root, task=None):
 def reviewed_labels(rows, manifest, policy="confirmed", registry=None, aaoca_root=None):
     if policy not in POLICIES:
         raise ValueError("未知分类标签策略")
+    if policy == "common_research_sources":
+        result = deepcopy(manifest["research_references"])
+        for case in validate_manifest(manifest):
+            review = result[case["patient_key"]]
+            if review["label_policy"] != policy or review["selected_ct_image"] != case["image"]:
+                raise ValueError("共同研究真值与当前患者/CT不符")
+        return result
     if policy == "patient_research":
         return patient_research_labels(rows, manifest)
+    if policy == "corrected_research_sources":
+        # 新校正实验只复用已核AAOCA研究标签和ImageCHD确认，CHD来源不自动赋阴性。
+        selected = {**manifest, "cases": [case for case in manifest["cases"] if case["dataset"] in {"aaoca", "imagechd"}]}
+        result = patient_research_labels(rows, selected)
+        for review in result.values():
+            review["label_policy"] = policy
+        return result
+    if policy == "reused_patient_research":
+        if any(case["dataset"] not in {"aaoca", "imagechd"} for case in manifest["cases"]):
+            raise ValueError("复用研究队列仅采用已有明确AAOCA研究阳性和ImageCHD用户确认阴性")
+        result = patient_research_labels(rows, manifest)
+        for reference in result.values():
+            reference["label_policy"] = policy
+        return result
+    if policy == "independent_ct_diagnosis":
+        return independent_ct_labels(rows, manifest)
     aliases = {}
     cases = validate_manifest(manifest) if registry is None else registry
     seen = set()
@@ -269,6 +301,61 @@ def reviewed_labels(rows, manifest, policy="confirmed", registry=None, aaoca_roo
     return result
 
 
+def independent_ct_labels(rows, manifest):
+    cases = validate_manifest(manifest)
+    if any(case["role"] != "predict" for case in cases):
+        raise ValueError("独立CT诊断策略仅允许用于预测评价")
+    indexed = {}
+    for row in rows:
+        key = _text(row["patient_key"])
+        if not key or key in indexed:
+            raise ValueError("独立诊断表患者标识为空或重复")
+        indexed[key] = row
+    result = {}
+    for case in cases:
+        row = indexed.get(case["patient_key"])
+        if row is None:
+            continue
+        if _text(row["case_id"]) != case["case_id"]:
+            raise ValueError("独立诊断表病例与所选CT病例不符")
+        value = _text(row["aaoca_present"])
+        if value not in {"", "unknown", "0", "1"}:
+            raise ValueError("独立诊断值只允许0、1或未知")
+        certainty = _text(row["aaoca_certainty"])
+        if certainty not in {"explicit", "uncertain", "unknown", "conflict"}:
+            raise ValueError("独立诊断须保留实际确定程度")
+        matched = json.loads(_text(row["matched_ct_images"]) or "[]")
+        if not isinstance(matched, list) or any(not isinstance(name, str) or not name or PurePosixPath(name).is_absolute()
+                or ".." in PurePosixPath(name).parts or ":" in name or "\\" in name for name in matched):
+            raise ValueError("独立诊断CT对应须为所属数据根内的相对路径数组")
+        source = _text(row.get("source_type"))
+        reference = _text(row["reference"])
+        ct_reference = _text(row["ct_match_reference"])
+        status = _text(row["ct_matched"]).lower()
+        if status not in {"true", "1", "false", "0", "unknown", ""}:
+            raise ValueError("独立诊断CT对应状态无效")
+        selected = case["evaluation_reference"]["selected_relative_ct"]
+        bound = status in {"true", "1"} and selected in matched and bool(ct_reference)
+        known = value in {"0", "1"} and certainty == "explicit" and source in {"clinical_review", "document_explicit"} and bound
+        if known:
+            for text_reference in (reference, ct_reference):
+                evidence = json.loads(text_reference)
+                if not isinstance(evidence, list) or not evidence or any(not isinstance(item, dict) or not item for item in evidence):
+                    raise ValueError("适用诊断及CT配对须各有非空来源对象数组")
+            if source == "clinical_review" and not _text(row["reviewer"]):
+                raise ValueError("临床复核诊断须保留实际复核者")
+        labels = {"aaoca_present": int(value) if known else None, "origin_left": None, "high_risk": None}
+        confirmed = labels if known and source == "clinical_review" and _text(row["review_status"]) == "confirmed" else dict.fromkeys(TASKS)
+        binding = {"ct_matched": bound, "selected_ct_image": case["image"], "matched_ct_images": matched,
+                   "ct_match_reference": ct_reference, "ct_binding_state": "selected_volume_matched" if bound else "unverified"}
+        result[case["patient_key"]] = {"labels": labels, "confirmed_labels": confirmed,
+            "label_policy": "independent_ct_diagnosis", "source_type": source, "reference": reference,
+            "certainty": {"aaoca_present": certainty}, "review_status": row["review_status"],
+            "reference_positive_aaoca": labels["aaoca_present"] == 1, "confirmed_positive_aaoca": confirmed["aaoca_present"] == 1,
+            "ct_match_status": status, "ct_bindings": {"aaoca_present": binding}, **binding}
+    return result
+
+
 def patient_research_labels(rows, manifest):
     indexed = {}
     for row in rows:
@@ -363,10 +450,10 @@ def task_partitions(config, manifest, task):
         if case["role"] not in partitions or review is None:
             continue
         target = review["labels"][task]
-        if (policy == "patient_research" or review["ct_bindings"][task]["ct_matched"]) and target in (0, 1):
+        if (policy in {"patient_research", "corrected_research_sources", "common_research_sources"} or review["ct_bindings"][task]["ct_matched"]) and target in (0, 1):
             item = deepcopy(case)
             item["target"] = target
-            if policy in {"document_explicit", "research_sources", "patient_research"} or review["ct_binding_state"] == "legacy_confirmed_attestation":
+            if policy in {"document_explicit", "research_sources", "patient_research", "corrected_research_sources", "common_research_sources"} or review["ct_binding_state"] == "legacy_confirmed_attestation":
                 item["label_provenance"] = {key: review[key] for key in
                     ("label_policy", "source_type", "reference", "certainty", "review_status", "reviewer", "ct_matched", "ct_match_status",
                      "selected_ct_image", "matched_ct_images", "ct_match_reference", "ct_binding_state")}

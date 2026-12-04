@@ -7,6 +7,7 @@ import torch
 
 from .preprocessing import TARGET, method, preprocessing_identity
 from .records import identity, read_json, signature
+from .intensity_calibration import CALIBRATED_RECIPE
 
 
 def guard_inputs(function):
@@ -19,6 +20,9 @@ def guard_inputs(function):
 
 
 def prepared_receipt(case, config):
+    corrected = config.get("classification_recipe") == CALIBRATED_RECIPE
+    if corrected and config.get("prepared_input_policy") != "calibrated":
+        raise ValueError("显式HU输入须消费真实校准生产记录")
     if config.get("prepared_input_policy") == "compatible":
         directory = Path(config.get("prepared_inputs", {}).get(case["case_id"],
                          Path(config["data_root"]) / "aaoca-classification" / case["case_id"])).resolve(strict=True)
@@ -40,8 +44,12 @@ def prepared_receipt(case, config):
     directory = Path(config.get("prepared_inputs", {}).get(case["case_id"],
                      Path(config["data_root"]) / "aaoca-classification" / case["case_id"])).resolve(strict=True)
     receipt = read_json(directory / "classification.json")
-    if receipt["stage"] != "normalized_xyz" or receipt["identity"] != preprocessing_identity(case, method(config)):
+    recipe = method(config, case)
+    if receipt["stage"] != "normalized_xyz" or receipt["identity"] != preprocessing_identity(case, recipe):
         raise ValueError("已有预处理输入阶段、源身份或方法不匹配")
+    if corrected and (receipt["intensity_conversion"]["mapping_applications"] != 1
+                      or receipt["intensity_conversion"]["mapping"] != recipe["intensity_mapping"]):
+        raise ValueError("实际生产记录未证明本次输入已执行一次指定HU换算")
     if receipt["geometry"]["target_shape_xyz"] != list(TARGET):
         raise ValueError("预处理分类尺寸不匹配")
     if set(receipt["outputs"]) != {"normalized.nii.gz", "training_xyz.npy"}:

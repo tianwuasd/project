@@ -58,6 +58,35 @@ def ascii_label(path, directory):
 
 
 def load_localization(case, image, directory, allow_missing=False):
+    prediction = case.get("localization_prediction")
+    if prediction is not None:
+        if (prediction["source_type"] != "model_prediction" or prediction["source_image"] != signature(case["image"])
+                or not prediction["model"] or not prediction["reference"]):
+            raise ValueError("定位预测须有当前CT、生成模型及实际来源")
+        if prediction.get("format", "nifti") == "slicer_seg":
+            if case["dataset"] != "aaoca" or prediction["space"] != "source":
+                raise ValueError("具名Slicer预测须为AAOCA原CT空间")
+        elif prediction.get("format", "nifti") == "nifti":
+            label = nib.load(case["label"])
+            if label.shape != image.shape:
+                raise ValueError("预测定位mask须与当前CT保持同一数组索引尺寸")
+            if prediction["space"] == "source":
+                if not np.allclose(label.affine, image.affine, atol=1e-5, rtol=0):
+                    raise ValueError("原空间定位预测与当前CT物理网格不一致")
+            elif prediction["space"] == "shared_index_excel_mm" and case["dataset"] == "chd1282":
+                if not np.allclose(label.affine, effective_affine(image, case), atol=1e-5, rtol=0):
+                    raise ValueError("Xu定位预测不符合已声明共享索引与Excel毫米网格")
+            else:
+                raise ValueError("定位预测空间缺少可消费的明确对应合同")
+            values = prediction["label_values"]
+            if (set(values) != {"LV", "AO"} or any(type(v) is not int or v <= 0 for v in values.values())
+                    or values["LV"] == values["AO"]):
+                raise ValueError("预测定位须明确不同的LV/AO正整数标签")
+            data = np.asanyarray(label.dataobj)
+            return data == values["LV"], data == values["AO"], {
+                key: {"name": key, "value": value, "layer": 0} for key, value in values.items()}
+        else:
+            raise ValueError("定位预测格式须明确为nifti或slicer_seg")
     if case["dataset"] in {"imagechd", "chd1282"}:
         label = nib.load(case["label"])
         if label.shape != image.shape:
@@ -149,7 +178,8 @@ def center_of_interest(lv, aorta, config=None, memory_plan=None):
 
 def localization_memory_plan(case, image, directory):
     voxels = int(np.prod(image.shape))
-    if case["dataset"] in {"imagechd", "chd1282"}:
+    if (case.get("localization_prediction", {}).get("format", "nifti") != "slicer_seg"
+            and (case.get("localization_prediction") is not None or case["dataset"] in {"imagechd", "chd1282"})):
         label = nib.load(case["label"])
         itemsize = label.get_data_dtype().itemsize
         if label.dataobj.slope != 1 or label.dataobj.inter != 0:
@@ -193,7 +223,7 @@ def localization_status(lv, aorta):
     return {"reason": reason, "voxel_counts": counts}
 
 
-def crop_in_memory(case, config, directory, verify_center=False, allow_missing=False):
+def crop_in_memory(case, config, directory, verify_center=False, allow_missing=False, create_directory=True):
     directory = Path(directory).resolve()
     for key in ("image", "label"):
         if signature(case[key]) != case["source_stat"][key]:
@@ -201,8 +231,9 @@ def crop_in_memory(case, config, directory, verify_center=False, allow_missing=F
     image = nib.load(case["image"])
     # 在读取标签和CT像素前核对新增来源的方向依据。
     effective_affine(image, case)
-    directory.mkdir(parents=True, exist_ok=True)
-    check_work(config)
+    if create_directory:
+        directory.mkdir(parents=True, exist_ok=True)
+        check_work(config)
     allocations, components = localization_memory_plan(case, image, directory)
     memory_plan = [admit_stage(config, "label_read_and_masks", allocations)]
     timings = {}
@@ -232,7 +263,7 @@ def crop_in_memory(case, config, directory, verify_center=False, allow_missing=F
                             "center": actual.tolist(), "scope": "real_local_label_region"}
         affine = effective_affine(image, case)
         spacing = np.linalg.norm(affine[:3, :3], axis=0)
-        physical = config.get("classification_recipe") == "canonical_ras_v1"
+        physical = config.get("classification_recipe") in {"canonical_ras_v1", "canonical_ras_explicit_HU_v1"}
         target_affine = None
         if physical:
             from .records import CLASSIFICATION_TARGET
@@ -294,6 +325,9 @@ def crop_in_memory(case, config, directory, verify_center=False, allow_missing=F
                   "timing": timings, "memory_estimates": memory_plan, "label_components": components,
                   "training_updates": 0, "model_prediction": False}
     record["measurement"] = measured
+    if case.get("localization_prediction") is not None:
+        record["localization_prediction"] = case["localization_prediction"]
+        record["localization_training_exposure"] = case["localization_prediction"].get("training_exposure", "unknown")
     return crop, record
 
 

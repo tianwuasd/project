@@ -13,6 +13,7 @@ from .prepare import crop_in_memory
 from .exclusions import read_exclusion, save_exclusion
 from .records import CLASSIFICATION_TARGET, RELEASE, admit_stage, event, identity, measure, read_json, signature, write_json
 from .resources import configure_cpu, memory_guard
+from .intensity_calibration import CALIBRATED_RECIPE, apply_calibration, configured_calibration
 
 
 TARGET = CLASSIFICATION_TARGET
@@ -20,10 +21,10 @@ RECIPE = "author_native_index"
 CANONICAL_RECIPE = "canonical_ras_v1"
 
 
-def method(config):
+def method(config, case=None):
     if version("torchio") != "0.19.6":
         raise RuntimeError("作者重采样要求真实TorchIO 0.19.6")
-    if config.get("classification_recipe") not in {RECIPE, CANONICAL_RECIPE}:
+    if config.get("classification_recipe") not in {RECIPE, CANONICAL_RECIPE, CALIBRATED_RECIPE}:
         raise ValueError("需要明确author_native_index或canonical_ras_v1配方")
     if config["roi_mm"] != [80, 80, 60] or config["offset_index_mm"] != [-10, 10, 10]:
         raise ValueError("作者配方要求固定裁剪毫米尺寸与源索引偏移")
@@ -34,11 +35,14 @@ def method(config):
             "normalization": "floor((clip(HU,-1024,1024)+1024)/2048*255)/255",
             "network_axes": "BCZXY", "training_storage": "float16_XYZ", "inference_storage": "float32_XYZ",
             "author_reference_direction_confirmed": False, "formal_mixed_classification_ready": False}
-    if config["classification_recipe"] == CANONICAL_RECIPE:
-        result.update(recipe=CANONICAL_RECIPE, resample_input_grid="physical_RAS",
+    if config["classification_recipe"] in {CANONICAL_RECIPE, CALIBRATED_RECIPE}:
+        result.update(recipe=config["classification_recipe"], resample_input_grid="physical_RAS",
                       offset_ras_mm=config.get("offset_ras_mm", [10, 0, 10]),
                       output_direction="RAS_identity", outside_HU=-1024,
                       reproduction_scope="local_adaptation_author_world_direction_unknown")
+    if (config["classification_recipe"] == CALIBRATED_RECIPE and case is not None
+            and (config.get("localization_source_policy") != "model_predictions_only" or case.get("localization_prediction"))):
+        result["intensity_mapping"] = configured_calibration(case, config)
     return result
 
 
@@ -55,6 +59,11 @@ def preprocessing_identity(case, recipe):
                                                 "spacing_xyz", "spacing_evidence", "localization")}
     if "spatial_binding" in case:
         source["spatial_binding"] = case["spatial_binding"]
+    if "localization_prediction" in case:
+        source["localization_prediction"] = case["localization_prediction"]
+    if case.get("localization") == "missing_model_prediction":
+        source = {key: case[key] for key in ("case_id", "dataset", "image", "localization")}
+        source["source_stat"] = {"image": case["source_stat"]["image"]}
     return identity({"source": source, "method": recipe})
 
 
@@ -170,7 +179,7 @@ def prepare_classification(case, config, directory, verify_author=False):
     root = Path(config["data_root"]).resolve()
     if directory == root or not directory.is_relative_to(root):
         raise ValueError("正式分类预处理必须位于配置data_root的专用子目录")
-    recipe = method(config)
+    recipe = method(config, case)
     key = preprocessing_identity(case, recipe)
     excluded = read_exclusion(case, config, directory)
     if excluded is not None:
@@ -178,6 +187,10 @@ def prepare_classification(case, config, directory, verify_author=False):
             raise ValueError("定位排除记录的预处理方法身份已变化，需要重新核对该例")
         return {**excluded, "reused": True}
     receipt = directory / "classification.json"
+    if config.get("localization_source_policy") == "model_predictions_only" and case.get("localization_prediction") is None:
+        if receipt.exists() or (directory.exists() and any(directory.iterdir())):
+            raise ValueError("缺定位预测的病例目录已有内容，拒绝混入人工标签输入")
+        return save_exclusion(case, config, directory, "missing_localization_prediction", {}, key)
     if not Path(case["label"]).exists() and not receipt.exists():
         if signature(case["image"]) != case["source_stat"]["image"]:
             raise ValueError("冻结后选中影像状态已变化")
@@ -206,6 +219,16 @@ def prepare_classification(case, config, directory, verify_author=False):
         timings["crop_seconds"] = perf_counter() - tic
         if crop is None:
             return save_exclusion(case, config, directory, crop_record["reason"], crop_record, key)
+        calibration = recipe.get("intensity_mapping")
+        intensity = None
+        if calibration is not None:
+            before = {"minimum": float(crop.min()), "maximum": float(crop.max()),
+                      "fraction_above_1024": float(np.count_nonzero(crop > 1024) / crop.size)}
+            admit_stage(config, "reader_to_HU", {"float32_ROI_buffers": int(crop.nbytes) * 3})
+            crop = apply_calibration(crop, nib.load(case["image"]), calibration)
+            intensity = {"mapping": calibration, "mapping_applications": 1, "reader_ROI": before,
+                         "HU_ROI": {"minimum": float(crop.min()), "maximum": float(crop.max()),
+                            "fraction_above_1024": float(np.count_nonzero(crop > 1024) / crop.size)}}
         memory_estimate = admit_stage(config, "torchio_resample_and_quantization", {
             "crop_and_bspline_working_buffers": int(crop.nbytes) * 8,
             "target_buffers_and_float64_geometry_checks": int(np.prod(TARGET)) * 80,
@@ -237,6 +260,8 @@ def prepare_classification(case, config, directory, verify_author=False):
               "resample_memory_estimate": memory_estimate,
               "training_updates": 0, "model_prediction": False,
               "outputs": {p.name: signature(p) for p in (output, training)}}
+    if intensity is not None:
+        record["intensity_conversion"] = intensity
     write_json(receipt, record)
     event("classification_prepared", case_id=case["case_id"], seconds=measured["seconds"], recipe=recipe["recipe"])
     return record

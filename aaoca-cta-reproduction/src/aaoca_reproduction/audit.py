@@ -37,6 +37,20 @@ def load_frozen(config):
     manifest = read_json(config.get("input_manifest", config["project_root"] / "private" / "manifest.json"))
     if manifest["schema"] != 1 or manifest["author_release"] != RELEASE:
         raise ValueError("冻结清单格式或作者发布版本不匹配")
+    if config.get("embedded_common_cohort"):
+        from .common_cohort import validate_common
+        from .localization_predictions import bind_prediction_localizations
+
+        validate_common(manifest)
+        if config["common_scientific_identity"] != manifest["scientific_identity"]:
+            raise ValueError("实验配置不属于当前冻结共同队列")
+        config["_reader_to_HU"] = manifest["intensity_calibration"]
+        return bind_prediction_localizations(manifest, manifest["localization_predictions"], predictions_only=True)
+    if config.get("localization_predictions_file"):
+        from .localization_predictions import bind_prediction_localizations
+
+        manifest = bind_prediction_localizations(manifest, read_json(config["localization_predictions_file"]),
+            predictions_only=config.get("localization_source_policy") == "model_predictions_only")
     return manifest
 
 

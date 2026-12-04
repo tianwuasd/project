@@ -1,4 +1,5 @@
 from pathlib import Path
+from collections import Counter
 import json
 from time import perf_counter
 
@@ -11,7 +12,7 @@ from .data import guard_inputs, load_array, prepared_receipt
 from .exclusions import usable_cases
 from .labels import read_label_rows, reviewed_labels, validate_manifest
 from .preprocessing import network_tensor
-from .records import event, identity, signature, write_json
+from .records import admit_stage, event, identity, read_json, signature, write_json
 from .resources import admit_model, classification_device, configure_cpu, memory_guard, smoke_shape
 
 
@@ -83,7 +84,7 @@ def predict(config, manifest):
     strategies = {(item["strategy"], item.get("experiment_name")) for item in descriptors}
     if len(strategies) != 1:
         raise ValueError("集成成员必须来自同一明确实验策略")
-    if len(set(weight_paths)) != count:
+    if len({(str(path), descriptor.get("archive_entry")) for path, descriptor in zip(weight_paths, descriptors)}) != count:
         raise ValueError("同一权重文件不能充当多个初始化成员")
     label_policy = config.get("label_policy", "confirmed")
     truths = reviewed_labels(read_label_rows(config["diagnoses"], config.get("diagnosis_sheet")), manifest,
@@ -111,13 +112,15 @@ def predict(config, manifest):
         local_cohorts = set()
         local_seeds = set()
         for descriptor in descriptors:
+            if descriptor.get("archive_entry"):
+                admit_stage(config, "author_archive_decode", {"archive_and_state_buffers": descriptor["archive_entry_bytes"] * 3})
             model = build_model(task)
             provenance = load_weights(model, descriptor, task)
             if "training_patient_keys" in provenance:
                 forbidden = set(provenance["training_patient_keys"])
                 if evaluation_role == "test" and not small:
                     forbidden.update(provenance["validation_patient_keys"])
-                if forbidden.intersection(row["patient_key"] for row in rows):
+                if config.get("label_policy") != "reused_patient_research" and forbidden.intersection(row["patient_key"] for row in rows):
                     raise ValueError("预测病例与该成员实际训练或模型选择患者重叠")
             if "cohort_identity" in provenance:
                 local_cohorts.add(provenance["cohort_identity"])
@@ -185,6 +188,23 @@ def predict(config, manifest):
                   "label_policy": label_policy,
                   "confirmed_reference_metrics": metrics(confirmed_truth, confirmed_probability, threshold),
                   "paper_performance_validated": False, "clinical_diagnostic_validity": "not_established"}
+        if label_policy in {"independent_ct_diagnosis", "reused_patient_research"}:
+            report["cohort_plan"] = read_json(config["evaluation_plan"])
+            report["actual_source_counts"] = dict(Counter(row["dataset"] for row in rows))
+            report["known_truth_source_counts"] = dict(Counter(row["dataset"] for row, result in zip(rows, results) if result["truth"] is not None))
+            report["source_metrics"] = {}
+            for source in sorted(report["actual_source_counts"]):
+                pairs = [(result["truth"], result["probability"]) for row, result in zip(rows, results)
+                         if row["dataset"] == source and result["truth"] is not None]
+                report["source_metrics"][source] = metrics([pair[0] for pair in pairs], [pair[1] for pair in pairs], threshold)
+            if label_policy == "reused_patient_research":
+                report["evaluation_scope"] = "reused_patient_research_not_independent_generalization"
+                for row, result in zip(rows, results):
+                    result["previous_exposure"] = row["previous_exposure"]
+                report["previous_exposure_metrics"] = {}
+                for name, subset in {"actual_train_or_validation": [r for r in results if r["truth"] is not None and (r["previous_exposure"]["actual_training"] or r["previous_exposure"]["actual_validation"])],
+                    "not_in_actual_train_or_validation": [r for r in results if r["truth"] is not None and not r["previous_exposure"]["actual_training"] and not r["previous_exposure"]["actual_validation"]]}.items():
+                    report["previous_exposure_metrics"][name] = metrics([r["truth"] for r in subset], [r["probability"] for r in subset], threshold)
         if len(json.dumps(report, ensure_ascii=False).encode("utf-8")) * 2 > budget:
             raise OSError("预测结果超过获准保存预算")
         write_json(directory / "predictions.json", report)

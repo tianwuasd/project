@@ -4,7 +4,7 @@ from .records import event, identity, read_json, signature, write_json
 
 
 SKIP_FILE = "localization-skipped.json"
-SKIP_REASONS = {"missing_label_file", "missing_localization_structures", "empty_localization_structures"}
+SKIP_REASONS = {"missing_label_file", "missing_localization_structures", "empty_localization_structures", "missing_localization_prediction"}
 
 
 def exclusion_source(case, config):
@@ -14,6 +14,13 @@ def exclusion_source(case, config):
             "classification_recipe", "roi_mm", "offset_index_mm", "imagechd_orientation_policy")}}
     if "spatial_binding" in case:
         value["source"]["spatial_binding"] = case["spatial_binding"]
+    if "localization_prediction" in case:
+        value["source"]["localization_prediction"] = case["localization_prediction"]
+    if config.get("localization_source_policy") is not None:
+        value["method"]["localization_source_policy"] = config["localization_source_policy"]
+    if case.get("localization") == "missing_model_prediction":
+        value["source"] = {key: case[key] for key in ("case_id", "dataset", "image", "localization")}
+        value["source"]["source_stat"] = {"image": case["source_stat"]["image"]}
     return value
 
 
@@ -35,6 +42,8 @@ def read_exclusion(case, config, directory=None):
     if config.get("prepared_input_policy") == "compatible":
         return record
     for name in ("image", "label"):
+        if name == "label" and record["reason"] == "missing_localization_prediction":
+            continue
         if name == "label" and record["reason"] == "missing_label_file":
             if Path(case[name]).exists():
                 raise ValueError("被跳过的定位文件已出现，需要重新核对来源并预处理该例")

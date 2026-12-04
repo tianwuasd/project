@@ -186,9 +186,10 @@ def memory_state(config):
     memory = psutil.virtual_memory()
     rss = psutil.Process().memory_info().rss
     limit = min(int(config["max_memory_bytes"]), 100_000_000_000)
-    fraction = min(float(config["host_memory_fraction"]), 0.8)
+    fraction = min(float(config["host_memory_fraction"]), 0.95)
     return {"rss_bytes": rss, "limit_bytes": limit, "host_total_bytes": memory.total,
             "host_available_bytes": memory.available, "host_fraction": fraction,
+            "requested_host_fraction": float(config["host_memory_fraction"]),
             "exceeded": rss > limit or memory.available < memory.total * (1 - fraction)}
 
 
@@ -197,7 +198,7 @@ def memory_guard(config):
     stop = threading.Event()
     initial = memory_state(config)
     if initial["exceeded"]:
-        raise MemoryError("实际主存已超任务或整机80%预算")
+        raise MemoryError("实际主存已超任务或明确配置的整机预算")
     result = {"peak_rss_bytes": initial["rss_bytes"], "sample_interval_seconds": 0.05,
               "protection": "sampled_process_termination", "hard_os_memory_limit": False}
 
