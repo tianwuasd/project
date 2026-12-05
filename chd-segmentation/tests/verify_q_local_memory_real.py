@@ -45,12 +45,12 @@ from chd_segmentation.training.checkpoint import tensors_equal
 from verify_q_low_vram_real import prepare
 
 
-def bundles(root, prepared, pretrained, case_names=('ct_1003','ct_1012'), *, patch=64):
+def bundles(root, prepared, pretrained, case_names=('ct_1003','ct_1012'), *, patch=64, local_size=32):
     path = root/'model.json'
     roles = {stage:dict(train=[case_names[0]], validation=[case_names[1]], test=[])
              for stage in ('base', 'localizer', 'local')}
     write_json(path, dict(model='q_route1', run_dir=str(root/'models'), work_root=str(root),
-        technical=True, updates=2, patch=patch, local_size=32, accumulation=1,
+        technical=True, updates=2, patch=patch, local_size=local_size, accumulation=1,
         technical_roles=roles, pretrained=pretrained, cpu_preparation=dict(enabled=False),
         training_cache=dict(enabled=True, local_bytes=256*2**20),
         execution=dict(workers=0, validation_block_bytes=8*2**20),

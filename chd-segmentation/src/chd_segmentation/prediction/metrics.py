@@ -84,8 +84,9 @@ def evaluate_records(prediction_dir,prepared,output,config,q3_reference,q3_cases
     rows = prepared['manifest']['cases']
     cohort = None
     if q3:
+        from ..models.q3.dataset import case_rows
         from .q3_statistics import evaluation_cohort
-        rows,cohort = evaluation_cohort(rows,q3_cases,prepared['scope'])
+        rows,cohort = evaluation_cohort(list(case_rows(prepared).values()),q3_cases,prepared['scope'])
     selection = [(row, records[row["case_id"]]) for row in rows if row["case_id"] in records]
     if not selection and not q3:
         raise ValueError("没有与当前评价清单匹配的预测")

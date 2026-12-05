@@ -3,6 +3,10 @@ import torch.nn.functional as F
 import numpy as np
 
 
+def crop_start(candidate, size):
+    return tuple(int(np.floor(c-(size-1)/2+.5)) for c in candidate.center)
+
+
 def crop_local_input(image, base, start, size=128, valid_fov=None):
     tensor = isinstance(image, torch.Tensor)
     shape = image.shape if tensor else (1, *image.shape)
@@ -26,7 +30,8 @@ def crop_local_input(image, base, start, size=128, valid_fov=None):
         x = image[(slice(None),slice(None),*indices)]
     else:
         x = torch.from_numpy(np.array(image[(slice(None), *(index.cpu().numpy() for index in indices))], copy=True))[None].to(device)
-    probability = base[(slice(None),slice(None),*indices)].detach().clone()
+    probability = (base.read_candidate(start, size) if hasattr(base, 'read_candidate') else
+                   base[(slice(None),slice(None),*indices)]).detach().clone()
     probability = probability*valid[None,None]
     probability[:,0] += ~valid
     coordinate = torch.stack(coords,0)[None]

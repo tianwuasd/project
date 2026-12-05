@@ -1,5 +1,6 @@
 from dataclasses import asdict, replace
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from copy import deepcopy
 import multiprocessing as mp
@@ -8,6 +9,7 @@ import sys
 from pathlib import Path
 from threading import Event, RLock
 from time import monotonic, sleep
+from traceback import format_exception
 
 from filelock import FileLock, Timeout
 import psutil
@@ -17,20 +19,33 @@ from ..observability.events import event
 from .client import ResourceClient
 from .contracts import Allocation, ResourceHandle, ResourceDemand, SafeBoundary
 from .host import host_capacity
-from .memory import identity, alive, system_headroom
+from .memory import identity, alive, system_headroom, process_memory, fresh_snapshot
+from .shared_memory import shared_budget, scope_ids
 from .timing import TimingBook
 from .accounting import reconcile
 from .admission import select_admission, minimum_host_bytes
 from .limits import host_fraction, memory_ceiling, project_usage, raw_capacity, burst_safety
 
 
-def attach(handle):
-    member = identity()
-    member['baseline_rss'] = psutil.Process().memory_info().rss
+def register_process(handle, process):
+    member = identity(process)
+    member['baseline_rss'] = process.memory_info().rss
+    if handle.resources.get('memory_policy') == 'shared_host_95':
+        member['baseline_accounted_bytes'] = process_memory(member,full=True)['accounted_bytes']
+        if member['baseline_accounted_bytes'] is None:
+            raise MemoryError('外部进程缺少PSS/USS计量，停止登记及模型执行')
     with handle.condition:
         previous = handle.members.get(member['pid'])
         if previous is None or previous['birth'] != member['birth']:
             handle.members[member['pid']] = member
+            handle.condition.notify_all()
+        else:
+            member = dict(previous)
+    return member
+
+
+def attach(handle):
+    register_process(handle,psutil.Process())
     return ResourceClient(handle)
 
 
@@ -111,7 +126,7 @@ class ResourceSession:
                 project = project_usage(peers, r)
                 pending = sum(max(0, row.get('ram_bytes', 0)-row.get('rss_bytes', 0)) for row in peers)
                 current = psutil.Process().memory_info().rss
-                if hasattr(self, 'members'):
+                if hasattr(self, 'members') and r.get('memory_policy') != 'shared_host_95':
                     current = sum(psutil.Process(m['pid']).memory_info().rss
                                   for m in self.members.values() if alive(m))
                 occupied = current
@@ -121,7 +136,18 @@ class ResourceSession:
                 cpu_available = max(0, int(facts['cores']*r.get('cpu_fraction', .8))-
                                     sum(row.get('cpu_slots', 0) for row in peers)-preparation_slots)
                 budget = min(limit-project,current+headroom-pending)
-                if r.get('memory_burst',False):
+                shared = None
+                if r.get('memory_policy') == 'shared_host_95':
+                    shared = shared_budget(facts,rows,self.owner,
+                        members=list(self.members.values()) if hasattr(self,'members') else None,
+                        capacity=self.capacity if hasattr(self,'capacity') else None)
+                    current = shared['resident_bytes']
+                    occupied = current + (self.state.get('unrealized_bytes',0) if hasattr(self,'state') else 0)
+                    budget = shared['task_total_budget_bytes']
+                    if shared['overcommitted']:
+                        budget = min(budget,occupied)
+                    headroom = shared['new_commit_headroom_bytes']
+                elif r.get('memory_burst',False):
                     budget = min(budget,max(r.get('memory_limit_bytes',100_000_000_000)-project,
                                            current+headroom-pending-burst_safety(r,facts)))
                 selected_demand = demand
@@ -171,7 +197,10 @@ class ResourceSession:
                     generation = self.state['plan_generation']+1 if hasattr(self,'state') else 0
                     rows = peers + [{**self.owner, 'members': list(self.members.values()) if hasattr(self,'members') else [],
                         'task_id':self.request.task_id,'stage':self.request.stage,
-                        'ram_bytes': amount, 'rss_bytes': current, 'cpu_slots': cpu_slots+preparation_slots,
+                        **(dict(memory_scope_ids=scope_ids(facts),accounted_bytes=current,
+                                accounting_metric=shared['accounting_metric']) if shared is not None else {}),
+                        'ram_bytes': amount, 'rss_bytes': shared['rss_sum_bytes'] if shared is not None else current,
+                        'cpu_slots': cpu_slots+preparation_slots,
                         'model_cpu_claims':cpu_claims,
                         'uuids': [g['uuid'] for g in gpus], 'memory_limit_bytes': limit,
                         'memory_policy': r.get('memory_policy', 'project_limit'),
@@ -197,6 +226,10 @@ class ResourceSession:
                     self.applied_plan = dict(layout=applied_layout,supply=plan['supply'])
                     self.world,self.shares = world,shares
                     self.admission_decision = decision
+                    if shared is not None:
+                        event(self.request.run_dir,'shared_host_memory_admitted',
+                            minimum_required_bytes=raw_minimum,desired_bytes=demand.memory_bytes,
+                            granted_bytes=amount,**shared)
                     event(self.request.run_dir,'resource_admission_memory',stage=self.request.stage,
                           memory_bytes=amount,raw_minimum_bytes=raw_minimum,hard_limit_bytes=hard_limit,
                           policy_budget_bytes=budget,
@@ -243,8 +276,12 @@ class ResourceSession:
         with self.timing.measure('resource_sampling'):
             began, facts = monotonic(), host_capacity()
             members = list(self.members.values())
-            rss = sum(psutil.Process(m['pid']).memory_info().rss for m in members if alive(m))
             r = self.request.resources
+            rss = (fresh_snapshot([dict(self.owner,members=members)],facts)['project']['rss_bytes']
+                   if r.get('memory_policy') == 'shared_host_95' else
+                   sum(psutil.Process(m['pid']).memory_info().rss for m in members if alive(m)))
+            if rss is None:
+                raise MemoryError('本任务缺少完整RSS观测，停止新增分配')
             spare, scopes = system_headroom(facts, host_fraction(r), r.get('reserve_ram_bytes', 4*2**30))
             root = Path(self.request.registry_root)
             if not hasattr(self, 'last_registry') or monotonic()-self.last_registry >= 5.:
@@ -264,6 +301,13 @@ class ResourceSession:
                         self.registry_delay_log = monotonic()
             own = next(row for row in self.rows if row['pid']==self.owner['pid'] and row['birth']==self.owner['birth'])
             own['rss_bytes'] = rss
+            shared = None
+            if r.get('memory_policy') == 'shared_host_95':
+                shared = shared_budget(facts,self.rows,self.owner,members=members,capacity=self.capacity)
+                actual_rss = shared['rss_sum_bytes']
+                rss = shared['resident_bytes']
+                own.update(accounted_bytes=rss,memory_scope_ids=scope_ids(facts),
+                           accounting_metric=shared['accounting_metric'],rss_bytes=actual_rss)
             project = sum(max(row.get('ram_bytes', 0), row.get('rss_bytes', 0)) for row in self.rows)
             pending = sum(max(0, row.get('ram_bytes', 0)-row.get('rss_bytes', 0)) for row in self.rows)
             limit = memory_ceiling(r, facts)
@@ -275,8 +319,17 @@ class ResourceSession:
                 pressure.append('project_limit')
             if rss > self.capacity:
                 pressure.append('task_capacity')
+            if shared is not None:
+                spare = shared['new_commit_headroom_bytes']
+                scopes = shared['memory_scopes']
+                pending = shared['self_unrealized_bytes']+shared['peer_unrealized_bytes']
+                pressure = ['host_reservation_headroom'] if shared['overcommitted'] else []
+                if rss > self.capacity:
+                    pressure.append('task_capacity')
             with self.condition:
                 fixed_rss = sum(m.get('baseline_rss',0) for m in members if alive(m))
+                if shared is not None:
+                    fixed_rss = sum(m.get('baseline_accounted_bytes',0) or 0 for m in members if alive(m))
                 reconcile(self.state,rss,fixed_rss)
                 self.state.update(sampled_at=datetime.now(timezone.utc).isoformat(), sampled_monotonic=monotonic(),
                     host=facts, project_bytes=project,
@@ -292,6 +345,11 @@ class ResourceSession:
                     fixed_rss=fixed_rss,
                     paused=bool(pressure), pressure_reasons=pressure,
                     sampling_seconds=monotonic()-began)
+                if shared is not None:
+                    self.state.update(memory_policy='shared_host_95',shared_memory=shared,
+                        new_commit_headroom_bytes=shared['new_commit_headroom_bytes'],task_rss=actual_rss,
+                        task_accounted_bytes=rss,peak_task_rss=max(actual_rss,self.state.get('peak_task_rss',0)),
+                        headroom=max(0,self.capacity-rss) if not shared['overcommitted'] else 0)
                 self.condition.notify_all()
 
             if hasattr(self, 'allocation'):
@@ -314,32 +372,42 @@ class ResourceSession:
     def __enter__(self):
         self.owner = identity()
         self.owner['baseline_rss'] = psutil.Process().memory_info().rss
-        self._admit(self.request.demand,initial=True)
-        self.manager = self.context.Manager()
-        self.condition = self.context.Condition()
-        demand = self.applied_demand
-        self.requested_layout = self.applied_plan['layout']
-        self.state = self.manager.dict(capacity=self.capacity, reserved=0, monitor_failed=False,
-            reader_slots=demand.reader_slots,active_readers=0,workspace_reserved=0,
-            workspace_capacity=demand.workspace_bytes if demand.reader_slots else 0,
-            layout=self.requested_layout,plan_generation=0,replanning=False,replan_request=None,replan_result=None,
-            cpu_slots=self.cpu_slots,gpus=self.gpus,world=self.world,shares=self.shares,
-            precision=self.request.resources.get('precision'))
-        self.state.update(claims={},unrealized_bytes=0,waiting={})
-        self.state['diagnostics_dir'] = str(self.request.run_dir)
-        manager_member = identity(psutil.Process(self.manager._process.pid))
-        manager_member['baseline_rss'] = psutil.Process(manager_member['pid']).memory_info().rss
-        self.members = self.manager.dict({self.owner['pid']: self.owner, manager_member['pid']: manager_member})
-        self.handle = ResourceHandle(self.owner, self.condition, self.state, self.cancel,
-                                     self.request.resources, self.members)
-        self._sample()
-        self.allocation = Allocation(self.owner, self.gpus, self.requested_layout['workers'],
-                                    demand.reader_slots, self.requested_layout['prefetch'], self.cpu_slots, self.capacity,
-                                    requested=asdict(self.request.demand),
-                                    applied=self._applied(),world=self.world,shares=self.shares,
-                                    supply=self.applied_plan['supply'])
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='resource-monitor')
-        self.future = self.executor.submit(self._monitor)
+        if self.request.resources.get('memory_policy') == 'shared_host_95':
+            self.owner['baseline_accounted_bytes'] = process_memory(self.owner,full=True)['accounted_bytes']
+        with ExitStack() as cleanup:
+            cleanup.callback(self._release_registration)
+            self._admit(self.request.demand,initial=True)
+            self.manager = self.context.Manager()
+            cleanup.callback(self.manager.shutdown)
+            self.condition = self.context.Condition()
+            demand = self.applied_demand
+            self.requested_layout = self.applied_plan['layout']
+            self.state = self.manager.dict(capacity=self.capacity, reserved=0, monitor_failed=False,
+                reader_slots=demand.reader_slots,active_readers=0,workspace_reserved=0,
+                workspace_capacity=demand.workspace_bytes if demand.reader_slots else 0,
+                layout=self.requested_layout,plan_generation=0,replanning=False,replan_request=None,replan_result=None,
+                cpu_slots=self.cpu_slots,gpus=self.gpus,world=self.world,shares=self.shares,
+                precision=self.request.resources.get('precision'))
+            self.state.update(claims={},unrealized_bytes=0,waiting={})
+            self.state['diagnostics_dir'] = str(self.request.run_dir)
+            manager_member = identity(psutil.Process(self.manager._process.pid))
+            manager_member['baseline_rss'] = psutil.Process(manager_member['pid']).memory_info().rss
+            if self.request.resources.get('memory_policy') == 'shared_host_95':
+                manager_member['baseline_accounted_bytes'] = process_memory(manager_member,full=True)['accounted_bytes']
+            self.members = self.manager.dict({self.owner['pid']: self.owner, manager_member['pid']: manager_member})
+            self.handle = ResourceHandle(self.owner, self.condition, self.state, self.cancel,
+                                         self.request.resources, self.members)
+            self._sample()
+            self.allocation = Allocation(self.owner, self.gpus, self.requested_layout['workers'],
+                                        demand.reader_slots, self.requested_layout['prefetch'], self.cpu_slots, self.capacity,
+                                        requested=asdict(self.request.demand),
+                                        applied=self._applied(),world=self.world,shares=self.shares,
+                                        supply=self.applied_plan['supply'])
+            self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='resource-monitor')
+            cleanup.callback(self.executor.shutdown,wait=True)
+            cleanup.callback(self.stopping.set)
+            self.future = self.executor.submit(self._monitor)
+            cleanup.pop_all()
         return self
 
     def _applied(self):
@@ -419,14 +487,26 @@ class ResourceSession:
                 self.pending_token = None
                 self.condition.notify_all()
 
-    def __exit__(self, *_):
+    def _release_registration(self):
+        root = Path(self.request.registry_root)
+        path = root/'active.json'
+        if not path.exists():
+            return
+        with FileLock(str(root/'.resource.lock'), timeout=10):
+            rows = read_json(path)
+            remaining = [r for r in rows if r['pid']!=self.owner['pid'] or r['birth']!=self.owner['birth']]
+            if len(remaining)!=len(rows):
+                write_json(path,remaining,durable=False)
+
+    def __exit__(self, exception_type, exception, trace):
         self.stopping.set()
         self.executor.shutdown(wait=True)
-        root = Path(self.request.registry_root)
         try:
-            with FileLock(str(root/'.resource.lock'), timeout=10):
-                rows = read_json(root/'active.json')
-                write_json(root/'active.json', [r for r in rows if r['pid']!=self.owner['pid'] or r['birth']!=self.owner['birth']], durable=False)
-            self.future.result()
+            self._release_registration()
+            monitor_error = self.future.exception()
+            if exception is not None and monitor_error is not None:
+                exception.add_note('资源监控同时失败：\n'+''.join(format_exception(monitor_error)))
+            else:
+                self.future.result()
         finally:
             self.manager.shutdown()

@@ -18,7 +18,7 @@ from .cache import cache_options
 from .dataset import native_labels,CanonicalLabelArray,case_rows
 from .training_cache import Q3TrainingCache
 from .l1.config import overrides
-from .l1.inputs import pooled,targets,grid
+from .l1.inputs import pooled,targets,grid,preparation_config
 
 
 def enabled(config,stage):
@@ -26,20 +26,46 @@ def enabled(config,stage):
             cache_options(config.get('prepared_cache',{}))['enabled'])
 
 
-def prepare(config,prepared_path,stage):
-    from ..workflow import load_prepared,stage_case_names,selected_prepared
+def selected_cases(config,prepared,stage,case_ids):
+    # 2026-12-02｜GPT-6｜代码助手2｜短测只过滤执行范围，不更改冻结组别或参考集合。
+    from ..workflow import stage_case_names
+    permitted = stage_case_names(config,prepared,stage)
+    if case_ids is None:
+        return permitted
+    if not isinstance(case_ids,(list,tuple)) or not 1<=len(case_ids)<=2 or any(
+            not isinstance(name,str) or not name for name in case_ids) or len(set(case_ids))!=len(case_ids):
+        raise ValueError('局部准备必须显式指定1至2个不重复的病例ID')
+    if set(case_ids)-set(permitted):
+        raise ValueError(f'局部准备病例不属于原{stage}阶段允许集合')
+    return [name for name in permitted if name in case_ids]
+
+
+def prepare(config,prepared_path,stage,*,case_ids=None,diagnostic_path=None):
+    from ..workflow import load_prepared,selected_prepared
     from ..offline import model_storage_lease
     from .cache import cache_lease
+    config = preparation_config(config)
     stages = ('localizer','local') if stage=='all' else (stage,)
     if not all(enabled(config,current) for current in stages):
         raise ValueError('独立准备仅支持启用压缩准备的Q3-A L1')
     prepared = load_prepared(prepared_path)
-    names = list(dict.fromkeys(name for current in stages for name in stage_case_names(config,prepared,current)))
+    names = list(dict.fromkeys(name for current in stages for name in selected_cases(config,prepared,current,case_ids)))
+    report = Path(diagnostic_path).absolute() if diagnostic_path is not None else None
+    if case_ids is not None:
+        root = (Path(config['run_dir'])/'cpu-prepare'/'diagnostics').resolve()
+        if report is None or report.resolve()!=report or not report.parent.is_relative_to(root) or report.exists():
+            raise ValueError('局部准备需要run_dir/cpu-prepare/diagnostics内尚不存在的独立报告路径')
+    elif report is not None:
+        raise ValueError('独立诊断报告只用于显式病例筛选')
     if config.get('input_source',{}).get('path'):
         from ...data.input_binding import bind_prepared_source
         prepared = bind_prepared_source(prepared,config['input_source']['path'],case_ids=names)
     with model_storage_lease(config,selected_prepared(prepared,names),stage),cache_lease(config,prepared):
-        return dict(stages=[run(config,prepared,current) for current in stages],models_loaded=0,gpus_requested=0)
+        result = dict(stages=[run(config,prepared,current,case_ids=case_ids) for current in stages],
+                      models_loaded=0,gpus_requested=0,partial=case_ids is not None)
+        if report is not None:
+            write_json(report,result)
+        return result
 
 
 def complete(config,prepared,stage,result):
@@ -67,11 +93,13 @@ def release_cpu_capacity(session):
         memory_bytes=session.capacity,released_bytes=max(0,before-session.capacity))
 
 
-def run(config,prepared,stage):
+def run(config,prepared,stage,*,case_ids=None):
     from ..execution import execution_config
     from ..workflow import stage_case_names,selected_prepared
     from ..offline import validate_model_storage
-    names = stage_case_names(config,prepared,stage)
+    config = preparation_config(config)
+    permitted = stage_case_names(config,prepared,stage)
+    names = selected_cases(config,prepared,stage,case_ids)
     if config.get('input_source',{}).get('path'):
         from ...data.input_binding import bind_prepared_source
         prepared = bind_prepared_source(prepared,config['input_source']['path'],case_ids=names)
@@ -88,11 +116,12 @@ def run(config,prepared,stage):
     request = RuntimeRequest(str(Path(config['run_dir']).resolve())+':cpu-prepare','cpu-prepare',
         Path(common['work_root'])/'resources',log,common['resources'],demand)
     before = torch.get_num_threads()
-    result = dict(stage=stage,cases=[],device='cpu',models_loaded=0,gpus_requested=0)
+    result = dict(stage=stage,cases=[],device='cpu',models_loaded=0,gpus_requested=0,
+        partial=case_ids is not None,selected_case_ids=list(names),original_case_count=len(permitted))
     began = perf_counter()
     rows,native = case_rows(prepared),native_labels(prepared)
     references = overrides(config['localizer']) if stage=='localizer' else {}
-    if references.keys()-set(names):
+    if references.keys()-set(permitted):
         raise ValueError('CPU准备的L1参考超出当前训练及验证分组')
     cache = Q3TrainingCache(config,prepared,stage)
     try:
@@ -103,25 +132,46 @@ def run(config,prepared,stage):
             for name in order:
                 start = perf_counter()
                 entry = source.open(name,with_label=stage=='localizer',with_locations=False)
+                open_seconds = perf_counter()-start
+                shape = tuple(entry['image'].shape[1:])
+                voxels = math.prod(shape)
                 cells = math.prod(grid(entry['image'].shape[1:]))
+                began_pool = perf_counter()
                 with guard.admit(cells*8+16*2**20,label='q3_cpu_prepared_image') as ready:
                     if ready is None:
                         raise InterruptedError('Q3 CPU准备已取消')
                     value = cache.pool_cache.get(entry,lambda:pooled(entry,config,guard,stage),cells*8+2**20)
                     del value
+                pool_seconds = perf_counter()-began_pool
+                payloads = dict(image=cache.pool_cache.last_observation)
+                target_seconds = None
                 if stage=='localizer':
+                    began_target = perf_counter()
                     labels = CanonicalLabelArray(entry['label'],entry['unknown_classes'],native)
                     entry = dict(entry,label=labels,unknown_classes=labels.unknown_classes)
                     with guard.admit(cells*108+16*2**20,label='q3_cpu_prepared_target'):
                         value = cache.cache.get(entry,lambda:targets(entry,rows[name],config,guard,stage,references),cells*108+2**20)
                         del value
-                row = dict(case_id=name,seconds=perf_counter()-start)
+                    target_seconds = perf_counter()-began_target
+                    payloads['targets'] = cache.cache.last_observation
+                elapsed = perf_counter()-start
+                with session.condition:
+                    observed = dict(sampled_task_peak_rss_bytes=session.state['peak_task_rss'],
+                        sampled_task_rss_bytes=session.state['task_rss'],capacity_bytes=session.state['capacity'],
+                        allocated_cpu_slots=session.state['cpu_slots'])
+                row = dict(case_id=name,seconds=elapsed,shape_zyx=list(shape),source_voxels=voxels,
+                    pooled_voxels=cells,voxels_per_second=voxels/max(elapsed,1e-9),
+                    open_seconds=open_seconds,pool_seconds=pool_seconds,target_seconds=target_seconds,
+                    cache=payloads,process_rss_bytes=psutil.Process().memory_info().rss,
+                    torch_threads=torch.get_num_threads(),**observed)
                 result['cases'].append(row)
-                event(log,'q3_cpu_case_prepared',stage=stage,completed=len(result['cases']),total=len(order),**row)
+                event(log,'q3_cpu_case_prepared',stage=stage,partial=result['partial'],
+                    completed=len(result['cases']),total=len(order),**row)
                 del entry
                 release_cpu_capacity(session)
     finally:
         torch.set_num_threads(before)
     result['seconds'] = perf_counter()-began
-    write_json(log/(stage+'.json'),result)
+    if case_ids is None:
+        write_json(log/(stage+'.json'),result)
     return result

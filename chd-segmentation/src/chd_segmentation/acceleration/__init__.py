@@ -5,7 +5,7 @@ from importlib import import_module
 
 
 _EXPORTS = {
-    'ResourceClient': 'client', 'ResourceSession': 'runtime', 'attach': 'runtime',
+    'ResourceClient': 'client', 'ResourceSession': 'runtime', 'attach': 'runtime', 'register_process': 'runtime',
     'choose_execution': 'cpu', 'OrderedSupply': 'supply', 'HostCoordinator': 'sync',
     'transfer_batch': 'transfer', 'TransferHandle': 'transfer',
     'TimingBook': 'timing', 'BlockExecutor': 'blocks',

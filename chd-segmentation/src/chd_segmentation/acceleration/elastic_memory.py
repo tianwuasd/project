@@ -9,12 +9,14 @@ from ..observability.events import event
 from .memory import alive
 from .limits import memory_ceiling, project_usage, reserve_margin, burst_safety
 from .host import host_capacity
+from .shared_memory import shared_budget, scope_ids
+from .accounting import resident_bytes
 
 
 def memory_floor(state):
     idle = max(0, state['workspace_capacity'] - state['workspace_reserved'])
-    used = state['task_rss'] + state['unrealized_bytes']
-    required = used + idle + 1
+    used = resident_bytes(state) + state['unrealized_bytes']
+    required = used + idle + (0 if state.get('memory_policy') == 'shared_host_95' else 1)
     waiting = {}
     for token, row in state.get('waiting', {}).items():
         if not alive(row):
@@ -52,7 +54,7 @@ def grow_memory(session, spare):
         peers = [row for row in rows if row is not own]
         facts = host_capacity()
         limit = memory_ceiling(r, facts)
-        rss = h.state['task_rss']
+        rss = resident_bytes(h.state)
         peer_used = project_usage(peers, r)
         peer_pending = sum(max(0, row['ram_bytes'] - row.get('rss_bytes', 0)) for row in peers)
         nominal = r.get('memory_limit_bytes',100_000_000_000)
@@ -61,6 +63,15 @@ def grow_memory(session, spare):
         if r.get('memory_burst',False):
             host_budget = min(host_budget,max(nominal-peer_used,host_budget-safety))
         budget = min(limit - peer_used,host_budget)
+        shared = None
+        if r.get('memory_policy') == 'shared_host_95':
+            shared = shared_budget(facts,rows,session.owner,
+                members=list(session.members.values()),capacity=session.capacity)
+            rss = shared['resident_bytes']
+            budget = shared['task_total_budget_bytes']
+            if shared['overcommitted']:
+                budget = min(budget,session.capacity)
+            spare = shared['new_commit_headroom_bytes']
         plan = reserve_margin(required,budget,r.get('memory_margin_fraction', .5))
         target = plan['memory_bytes']
         fields = dict(required_bytes=required, requested_bytes=plan['requested_memory_bytes'], available_budget_bytes=budget,
@@ -69,6 +80,8 @@ def grow_memory(session, spare):
                       previous_bytes=session.capacity, waiting=list(waiting.values()),
                       nominal_limit_bytes=nominal,memory_burst=bool(r.get('memory_burst',False)),
                       host_safety_bytes=safety,host_headroom_bytes=spare)
+        if shared is not None:
+            fields['shared_memory'] = shared
         if not plan['admitted']:
             if monotonic() - getattr(session, 'memory_wait_log', -float('inf')) >= 15:
                 event(session.request.run_dir, 'memory_capacity_waiting', **fields)
@@ -76,6 +89,9 @@ def grow_memory(session, spare):
             return
         generation = h.state['plan_generation'] + 1
         own.update(ram_bytes=target, rss_bytes=rss, plan_generation=generation)
+        if shared is not None:
+            own.update(rss_bytes=shared['rss_sum_bytes'],accounted_bytes=rss,
+                       memory_scope_ids=scope_ids(facts),accounting_metric=shared['accounting_metric'])
         write_json(root / 'active.json', rows, durable=False)
         session.rows, session.capacity = rows, target
         session.applied_demand = replace(session.applied_demand,
@@ -91,6 +107,11 @@ def grow_memory(session, spare):
             limited_project_bytes=peer_used+target, project_limit_bytes=limit,
             headroom=max(0, min(target-rss, spare-peer_pending)),
             paused=bool(pressure), pressure_reasons=pressure)
+        if shared is not None:
+            h.state.update(new_commit_headroom_bytes=max(0,shared['new_commit_headroom_bytes']-
+                           (target-fields['previous_bytes'])),
+                headroom=max(0,target-rss) if not shared['overcommitted'] else 0,
+                paused=shared['overcommitted'],pressure_reasons=['host_reservation_headroom'] if shared['overcommitted'] else [])
         session.allocation.memory_bytes = target
         session.allocation.applied = session._applied()
         h.condition.notify_all()

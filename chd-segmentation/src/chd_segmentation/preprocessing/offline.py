@@ -2,6 +2,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime
+import math
 import multiprocessing as mp
 import os
 import sys
@@ -142,7 +143,11 @@ def process_pending(config, prepared, root, identity, pending, pointers, catalog
     from ..acceleration import ResourceSession, ResourceDemand, RuntimeRequest
     from ..acceleration.memory import system_headroom
     facts, r = host_capacity(), config['resources']
-    headroom, _ = system_headroom(facts, min(.8, r['ram_fraction']), r['reserve_ram_bytes'])
+    if r.get('memory_policy') == 'shared_host_95':
+        headroom = min(facts['available_bytes'],
+                       facts['host_available_bytes']-math.ceil(facts['host_total_bytes']*.05))
+    else:
+        headroom, _ = system_headroom(facts, min(.8, r['ram_fraction']), r['reserve_ram_bytes'])
     rss = psutil.Process().memory_info().rss
     capacity = max(1, min(r['memory_limit_bytes'], 100_000_000_000, headroom + rss - 256*1024**2))
     cores = max(1, int(facts['cores']*r['cpu_fraction']))

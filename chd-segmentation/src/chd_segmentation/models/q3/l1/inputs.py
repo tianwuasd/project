@@ -15,10 +15,14 @@ def grid(shape):
 
 
 def preparation_config(config):
-    # 2026-12-02｜GPT-6｜代码助手2｜A准备的单块上限独立于项目总额度。
+    # 2026-12-02｜GPT-6｜代码助手2｜HC-02新批次使用独立4GiB上限，显式冲突直接报错。
     settings = dict(config.get('cpu_preparation',{}))
+    maximum = 4*2**30
+    if settings.get('block_bytes',2*2**30)>maximum or (
+            settings.get('max_block_bytes') is not None and settings['max_block_bytes']>maximum):
+        raise ValueError('Q3-A新批次的block_bytes及max_block_bytes不得超过4GiB，请核对原配置与冻结运行合同')
     if settings.get('max_block_bytes') is None:
-        settings['max_block_bytes'] = max(settings.get('block_bytes',2*2**30),16*2**30)
+        settings['max_block_bytes'] = maximum
     return dict(config,cpu_preparation=settings)
 
 

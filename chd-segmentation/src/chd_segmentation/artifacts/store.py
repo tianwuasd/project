@@ -39,6 +39,8 @@ def read_json(path):
 
 def json_data(value):
     # 2026-11-30，模型未提供，先心代码助手1-2：JSON边界统一保留数值类型及整数精度。
+    if isinstance(value,np.ndarray):
+        return json_data(value.tolist())
     if isinstance(value,np.integer):
         return int(value)
     if isinstance(value,np.floating):

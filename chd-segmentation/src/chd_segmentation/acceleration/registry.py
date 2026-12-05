@@ -315,17 +315,35 @@ def memory_planning_config(config, records, owner):
             "ram_fraction": min(target, budget / snapshot["host"]["total_bytes"])}}
 
 
-def close_members(config, owner):
-    path = Path(config["work_root"]) / "resources" / "active.json"
-    rows = read_json(path)
-    record = next(p for p in rows if p["pid"] == owner["pid"] and p["birth"] == owner["birth"])
-    members = [psutil.Process(m["pid"]) for m in record.get("members", []) if alive(m)]
+def signal_members(members, *, force=False):
     for process in members:
-        process.terminate()
+        try:
+            process.kill() if force else process.terminate()
+        except psutil.NoSuchProcess:
+            continue
+
+
+def close_members(config, owner, *, extra_members=(), only_members=None):
+    if only_members is None:
+        path = Path(config["work_root"]) / "resources" / "active.json"
+        rows = read_json(path)
+        record = next(p for p in rows if p["pid"] == owner["pid"] and p["birth"] == owner["birth"])
+        selected = (*record.get('members', []), *extra_members)
+    else:
+        if extra_members:
+            raise ValueError('指定清理成员时不能同时扩展清理范围')
+        selected = only_members
+    identities = {(m['pid'], m['birth']): m for m in selected
+                  if m['pid'] != owner['pid']}
+    members = [process for process in psutil.process_iter(['create_time'])
+               if (process.pid, process.info['create_time']) in identities]
+    signal_members(members)
     _, living = psutil.wait_procs(members, timeout=5)
-    for process in living:
-        process.kill()
-    psutil.wait_procs(living, timeout=5)
+    signal_members(living,force=True)
+    _, living = psutil.wait_procs(living, timeout=5)
+    if living:
+        raise RuntimeError('本任务成员在终止后仍未退出：'+str([p.pid for p in living]))
+    return list(identities.values())
 
 
 @contextmanager

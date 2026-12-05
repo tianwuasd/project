@@ -72,22 +72,32 @@ def open_array(directory, kind, format):
     return CompressedArray(path) if format == B2ND_FORMAT else np.load(path, mmap_mode='r', allow_pickle=False)
 
 
-def save_compressed(path, array, settings, boundary=None):
-    budget = settings.get('compression_chunk_bytes', 4*1024**2)
-    chunks = [min(int(n), 128) for n in array.shape]
-    while math.prod(chunks)*array.dtype.itemsize > budget:
+def compression_chunks(shape, dtype, budget):
+    chunks = [min(int(n), 128) for n in shape]
+    itemsize = np.dtype(dtype).itemsize
+    if budget < itemsize:
+        raise ValueError('压缩分块预算不足一个元素')
+    while math.prod(chunks)*itemsize > budget:
         axis = max(range(len(chunks)), key=lambda i: chunks[i])
         chunks[axis] = max(1, (chunks[axis]+1)//2)
+    return tuple(chunks)
+
+
+def save_compressed(path, array, settings, boundary=None):
+    budget = settings.get('compression_chunk_bytes', 4*1024**2)
+    chunks = compression_chunks(array.shape, array.dtype, budget)
     output = blosc2.empty(array.shape, dtype=array.dtype, urlpath=str(path), mode='w', chunks=tuple(chunks),
                          cparams={'codec': blosc2.Codec.ZSTD, 'clevel': settings.get('compression_level', 3), 'nthreads': 1},
                          dparams={'nthreads': 1})
-    for start in product(*(range(0, n, c) for n, c in zip(array.shape, chunks))):
-        if boundary is not None:
-            boundary()
-        section = tuple(slice(s, min(n, s+c)) for s, n, c in zip(start, array.shape, chunks))
-        values = np.ascontiguousarray(array[section])
-        output[section] = values
-    del output
+    try:
+        for start in product(*(range(0, n, c) for n, c in zip(array.shape, chunks))):
+            if boundary is not None:
+                boundary()
+            section = tuple(slice(s, min(n, s+c)) for s, n, c in zip(start, array.shape, chunks))
+            values = np.ascontiguousarray(array[section])
+            output[section] = values
+    finally:
+        del output
     reopened = blosc2.open(str(path), mode='r', dparams={'nthreads': 1})
     if tuple(reopened.shape) != tuple(array.shape) or np.dtype(reopened.dtype) != array.dtype:
         raise ValueError('压缩数组头与待保存数据不同：' + str(path))

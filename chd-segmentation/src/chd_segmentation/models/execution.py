@@ -46,6 +46,7 @@ def execution_config(config):
     common = dict(model=config['model'],resources=resources,run_dir=config['run_dir'],
         bounded_q_prediction=config['model']=='q_route1' and 'q3' not in config and
             config.get('localizer',{}).get('mode')!='landmark_l1',
+        q_sparse_local=config.get('training_cache',{}).get('sparse_local',False),
         input_source=config.get('input_source',{}),
         scope='technical' if config['technical'] else 'formal',pretrained=config['pretrained'],
         logging=config.get('logging',DEFAULTS['logging']),
@@ -95,7 +96,9 @@ def admitted(config,prepared,stage,topology=None):
     common['run_dir'] = str(Path(config['run_dir'])/'admission'/stage)
     common['technical'] = prepared['technical']
     common['model_stage'] = stage
-    if config['model']=='q_route1' and not config.get('q3') and stage=='local' and common['resources']['memory_limit_bytes']==100_000_000_000:
+    if (config['model']=='q_route1' and not config.get('q3') and stage=='local' and
+            common['resources']['memory_limit_bytes']==100_000_000_000 and
+            common['resources'].get('memory_policy') != 'shared_host_95'):
         # 2026-11-30，模型未提供，先心代码助手1-2：普通Q的常规额度允许按主机余量扩展，保留显式更低限额。
         common['resources']['memory_burst'] = True
     if stage=='prediction':
@@ -135,7 +138,8 @@ def admitted(config,prepared,stage,topology=None):
     if stage=='prediction' and common['bounded_q_prediction']:
         from .q_route1.prediction import prediction_planner
         maximum = config['execution'].get('cpu_threads',config.get('cpu_preparation',{}).get('max_threads'))
-        planner = prediction_planner(planner,cpu=common['resources']['device']=='cpu',max_threads=maximum)
+        planner = prediction_planner(planner,cpu=common['resources']['device']=='cpu',max_threads=maximum,
+            reserve_available=common['resources'].get('memory_policy') != 'shared_host_95')
     request = RuntimeRequest(str(Path(config['run_dir']).resolve()), stage, root/'resources',
         common['run_dir'], dict(common['resources'],gpu_spec=spec,max_wait=common['resources']['wait_seconds'],
             precision=common['training']['precision'],previous_world=topology['world'] if topology is not None else None), demand)
@@ -241,6 +245,9 @@ def rank_entry(rank,payload,common,allocation,gate,port):
         threads = (allocation['supply']['prediction_threads'][rank]
                    if payload.get('operation')=='predict' and common['bounded_q_prediction'] and not allocation['gpus'] else 1)
         torch.set_num_threads(threads)
+        if payload.get('diagnostic_budget') is not None:
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = False
         event(root,'model_runtime_applied',model=payload['config']['model'],rank=rank,
             local_batch=allocation['shares'][rank],workers=allocation['supply']['workers'][rank],
             reserve_ram_bytes=common['resources']['reserve_ram_bytes'],
@@ -275,6 +282,12 @@ def rank_entry(rank,payload,common,allocation,gate,port):
             if os.name=='nt' and device.type=='cuda' and backend=='gloo' and allocation['world']>1:
                 raise RuntimeError('Windows的Gloo CUDA执行仅支持单进程；多GPU需要提供NCCL的运行环境')
             event(root,'model_distributed_backend',backend=backend,device=str(device),rank=rank)
+            if payload.get('diagnostic_budget') is not None:
+                event(root,'model_diagnostic_applied',rank=rank,backend=backend,device=str(device),
+                    precision=payload['config']['precision'],autocast=False,
+                    matmul_tf32=torch.backends.cuda.matmul.allow_tf32,
+                    cudnn_tf32=torch.backends.cudnn.allow_tf32,
+                    local_batch=allocation['shares'][rank],**payload['diagnostic_budget'])
             dist.init_process_group(backend,rank=rank,
                 world_size=allocation['world'],timeout=timedelta(seconds=common['resources']['collective_timeout_seconds']),
                 **({'device_id':device} if backend=='nccl' else {}))
@@ -302,6 +315,9 @@ def worker_paths(config,project):
 
 
 def _run_workers(payload,common,allocation):
+    if payload.get('diagnostic_budget') is not None and (
+            allocation['world'] != 2 or allocation['shares'] != [1, 1] or len(allocation['gpus']) != 2):
+        raise ValueError('独立诊断需要实际获准的两张显卡、world2及每rank份额1')
     common = dict(common)
     session = common.pop('resource_session')
     root = Path(payload['config']['run_dir'])/payload['stage']
@@ -366,6 +382,8 @@ def _run_workers(payload,common,allocation):
         ticket = cleanup.enter_context(memory.admit(reserve, label='checkpoint_reserve', reserve=True))
         if ticket is None:
             raise RuntimeError('模型准备已取消，完整检查点保持原位置')
+        from .worker_lifecycle import worker_lifecycle
+        cleanup.enter_context(worker_lifecycle(common,allocation['owner'],cancel,root))
         succeeded, last_console, last_done, last_validation = False, 0., None, 0.
         path = root/('progress-predict.json' if payload.get('operation') == 'predict' else 'progress-train.json')
         try:

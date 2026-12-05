@@ -104,8 +104,11 @@ class LandmarkAdapter(DenseAdapter):
 
     def candidates(self,entry,workspace):
         from ....prediction.blocks import window_probabilities
+        # 2026-12-02｜GPT-6｜代码助手2｜L1保持连续空间归一化，窗口批量由公共预算选择。
+        options = self.window_options(workspace)
+        options['sequential_normalization'] = True
         probabilities = window_probabilities(entry['image'],self.base,self.spec['patch'],11,
-            dict(overlap=.5,blend='gaussian',window_batch=1,sequential_normalization=True),self.device,workspace)
+            options,self.device,workspace)
         coarse = torch.from_numpy(probabilities)[None]
         with torch.no_grad():
             located = self._locate(self.locator,entry)

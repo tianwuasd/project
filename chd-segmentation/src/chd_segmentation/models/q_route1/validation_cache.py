@@ -75,15 +75,20 @@ class ValidationCache:
         path.rmdir()
 
     @contextmanager
-    def acquire(self,entry,workspace,produce):
-        self.initialize()
+    def acquire(self,entry,workspace,produce,*,only_existing=False,guard=None):
         key,began = self.key(entry),perf_counter()
         target,pending = self.path/(key+'.case'),self.path/(key+'.pending')
+        if only_existing and not target.exists():
+            yield None
+            return
+        self.initialize()
         receipt = None
         with FileLock(self.path/(key+'.lock'),timeout=5):
             if any(p.is_symlink() or p.resolve().parent!=self.path.resolve() for p in (target,pending)):
                 raise ValueError('验证准备条目路径不同')
             if not target.exists():
+                if only_existing:
+                    raise FileNotFoundError('既有验证准备在读取前消失')
                 if pending.exists():
                     self.remove_pending(pending,key)
                 pending.mkdir()
@@ -125,13 +130,20 @@ class ValidationCache:
                 raise ValueError('验证准备记录身份不同')
             _readers(target)
             receipt = LocalCache(self.bundle.training_cache)._reader(target)
+        from contextlib import ExitStack
         value,arrays = {},{}
+        tickets = ExitStack()
         try:
             arrays = {name:CompressedArray(target/(name+'.b2nd')) for name in ('probability','features')}
             if any(array.dtype!=np.float32 or list(array.shape)!=record['shapes'][name]
                    for name,array in arrays.items()):
                 raise ValueError('验证准备数组尺寸或类型不同')
-            value = dict(probability=arrays['probability'],
+            amount = arrays['features'].nbytes+sum(a.decode_workspace_bytes for a in arrays.values())
+            if guard is not None:
+                ready = tickets.enter_context(guard.admit(amount,label='q_validation_prepared_read',wait=False))
+                if ready is None:
+                    raise MemoryError('既有验证准备读取额度不足')
+            value = dict(probability=arrays['probability'],reserved_bytes=amount if guard is not None else 0,
                 base=ProbabilityTensor(arrays['probability'],arrays['probability'].shape[1:],(0,0,0)),
                 features=torch.from_numpy(np.asarray(arrays['features']))[None],
                 candidates=[Candidate(tuple(c['start']),c['source'],c['task'],c['score']) for c in record['candidates']])
@@ -139,6 +151,7 @@ class ValidationCache:
         finally:
             value.clear()
             arrays.clear()
+            tickets.close()
             with FileLock(self.path/(key+'.lock'),timeout=5):
                 receipt.unlink()
 

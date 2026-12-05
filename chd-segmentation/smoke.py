@@ -132,6 +132,7 @@ def run(spec_path, root, report, validate_only=False, check_logging=False, start
                            "work_root": str(process), "run_dir": str(process / "training"),
                            "result_root": str(results)})
             config["planning"].update(experiment.get("planning", {}))
+            config['prediction']['checkpoint'] = 'latest'
             config["preprocessing"]["root"] = str(directory / "data")
             if config["planning"]["mode"] != "auto":
                 raise ValueError("短测必须从所选真实病例自动生成技术计划")

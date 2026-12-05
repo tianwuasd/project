@@ -13,6 +13,9 @@ def wait_seconds(value):
 def main(argv=None):
     import sys
     actual = sys.argv[1:] if argv is None else argv
+    if actual[:1] == ['voxtell']:
+        from .models.voxtell.cli import main as voxtell_main
+        return voxtell_main(actual[1:])
     if actual[:1] == ['sam3']:
         from .models.sam3.cli import main as sam3_main
         return sam3_main(actual[1:])

@@ -11,7 +11,7 @@ from scipy.ndimage import map_coordinates
 import torch
 
 from ..models.stunet.streaming import tiles, tile_extent
-from .frozen_windows import weighted_windows
+from .frozen_windows import weighted_windows, batch_diagnostics
 
 
 # 2026-11-29｜GPT-6｜代码助手2｜L1按连续空间范围归一化，遵守每块体素上限。
@@ -55,6 +55,7 @@ def window_probabilities(image, model, patch, classes, options, device, workspac
     weight = compute_importance_map(tuple(patch), mode=options['blend'], device=device, dtype=torch.float32)
     cpu_weight = weight.cpu().numpy()
     batch = options['window_batch']
+    batch_state, report_batch = batch_diagnostics(workspace, device, batch)
     safe_batch = batch
     dirty_bytes = 0
     preparation_seconds, network_seconds, merge_seconds = 0., 0., 0.
@@ -70,7 +71,7 @@ def window_probabilities(image, model, patch, classes, options, device, workspac
                 preparation_seconds += perf_counter()-began
                 began = perf_counter()
                 for offset,weighted,safe_batch in weighted_windows(array,model,weight,device,classes,patch,safe_batch,
-                        retry_oom=options.get('adaptive',False)):
+                        retry_oom=options.get('adaptive',False), report=report_batch):
                     network_seconds += perf_counter()-began
                     began = perf_counter()
                     for section,output in zip(sections[offset:offset+len(weighted)],weighted):
@@ -84,7 +85,8 @@ def window_probabilities(image, model, patch, classes, options, device, workspac
                 workspace.release(image)
                 dirty_bytes = 0
             workspace.progress('sliding_window', min(start+batch, len(windows)), len(windows),
-                input_wait_seconds=preparation_seconds, network_seconds=network_seconds, merge_seconds=merge_seconds)
+                input_wait_seconds=preparation_seconds, network_seconds=network_seconds, merge_seconds=merge_seconds,
+                **batch_state)
     voxels = max(1, workspace.block_bytes//(classes*16+32))
     sequential = options.get('sequential_normalization',getattr(workspace,'sequential_normalization',False))
     extent = tile_extent(padded, voxels)

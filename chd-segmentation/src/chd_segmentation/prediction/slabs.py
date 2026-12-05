@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from .blocks import window_inputs
-from .frozen_windows import weighted_windows
+from .frozen_windows import weighted_windows, batch_diagnostics
 
 
 def slab_layout(shape, patch, classes, budget):
@@ -37,8 +37,10 @@ def ring_overlap(left, right, depth):
 
 
 class SlabWriter:
-    def __init__(self, workspace, target, sums, counts, runtime):
+    def __init__(self, workspace, target, sums, counts, runtime, *, shape=None, consume=None):
         self.workspace,self.target,self.sums,self.counts,self.runtime = workspace,target,sums,counts,runtime
+        self.shape = target.shape if target is not None else shape
+        self.consume = consume
         self.completed,self.bytes,self.seconds = 0,0,0.
 
     def write(self, begin, end):
@@ -46,54 +48,72 @@ class SlabWriter:
         if begin != self.completed:
             raise ValueError('已完成概率区域必须连续且只写一次')
         began = perf_counter()
-        channels,full_depth,height,width = self.target.shape
+        channels,full_depth,height,width = self.shape
         plane = height*width
-        for native,ring in ring_sections(begin,end,self.counts.shape[0]):
-            values = self.sums[:,ring].reshape(channels,-1)
-            counts = self.counts[ring].reshape(-1)
+        depth = len(self.counts) if self.consume is not None else self.counts.shape[0]
+        for native,ring in ring_sections(begin,end,depth):
+            if self.consume is not None:
+                segments = ((slice(z,z+1),slice(z%len(self.counts),z%len(self.counts)+1)) for z in range(native.start,native.stop))
+            else:
+                segments = ((native,ring),)
+            for native,ring in segments:
+                self._write_region(native,ring,channels)
+        self.completed = end
+        self.seconds += perf_counter()-began
+        self.workspace.progress('probability_slabs',end,self.shape[1],written_bytes=self.bytes)
+
+    def _write_region(self,native,ring,channels):
+        values = (self.sums[ring.start] if self.consume is not None else self.sums[:,ring]).reshape(channels,-1)
+        counts = (self.counts[ring.start] if self.consume is not None else self.counts[ring]).reshape(-1)
+        if self.consume is None:
             destination = self.target[:,native].reshape(channels,-1)
             if not np.shares_memory(destination,self.target):
                 raise ValueError('概率写出区域必须保持连续视图')
 
-            def compute(part):
-                first,last = part
-                weights = np.array(counts[first:last],copy=True)
-                if not np.all(weights>0):
-                    raise ValueError('完成区域仍有未覆盖体素')
-                current = np.array(values[:,first:last],copy=True)
-                current /= weights
-                if not np.isfinite(current).all():
-                    raise ValueError('概率累积包含非有限数值')
-                return torch.from_numpy(current).softmax(0).numpy()
+        def compute(part):
+            first,last = part
+            weights = np.array(counts[first:last],copy=True)
+            if not np.all(weights>0):
+                raise ValueError('完成区域仍有未覆盖体素')
+            current = np.array(values[:,first:last],copy=True)
+            current /= weights
+            if not np.isfinite(current).all():
+                raise ValueError('概率累积包含非有限数值')
+            return torch.from_numpy(current).softmax(0).numpy()
 
-            def consume(part,result,ticket=None):
-                first,last = part
-                # 2026-11-29，模型未提供，先心代码助手1-2：写入页面按公共预算保留，压力时统一刷盘。
-                ticket = self.runtime.executor.wave_ticket if self.runtime is not None else ticket
-                reservation = ticket.split_bytes(result.nbytes,'q_probability_written_pages') if ticket is not None else None
-                self.workspace.write_probability(self.target,native,first,last,result,reservation)
+        def consume(part,result,ticket=None):
+            first,last = part
+            if self.consume is not None:
+                self.consume(native,first,last,result)
                 self.bytes += result.nbytes
+                return
+            # 2026-11-29，模型未提供，先心代码助手1-2：写入页面按公共预算保留，压力时统一刷盘。
+            ticket = self.runtime.executor.wave_ticket if self.runtime is not None else ticket
+            reservation = ticket.split_bytes(result.nbytes,'q_probability_written_pages') if ticket is not None else None
+            self.workspace.write_probability(self.target,native,first,last,result,reservation)
+            self.bytes += result.nbytes
 
-            if self.runtime is not None:
-                self.runtime.executor.linear((counts.size,),channels*16+32,compute,'q_frozen_softmax',consume=consume)
-            else:
-                step = max(1,self.workspace.block_bytes//(channels*16+32))
-                for first in range(0,counts.size,step):
-                    part = first,min(first+step,counts.size)
-                    guard = self.workspace.guard
-                    reservation = (guard.client.reserve((part[1]-part[0])*(channels*16+32),purpose='q_frozen_softmax')
-                                   if guard is not None else nullcontext())
-                    with reservation as ticket:
-                        consume(part,compute(part),ticket)
+        if self.runtime is not None:
+            self.runtime.executor.linear((counts.size,),channels*16+32,compute,'q_frozen_softmax',consume=consume)
+        else:
+            step = max(1,self.workspace.block_bytes//(channels*16+32))
+            for first in range(0,counts.size,step):
+                part = first,min(first+step,counts.size)
+                guard = None if getattr(self.workspace,'reserved_bytes',0) else self.workspace.guard
+                reservation = (guard.client.reserve((part[1]-part[0])*(channels*16+32),purpose='q_frozen_softmax')
+                               if guard is not None else nullcontext())
+                with reservation as ticket:
+                    consume(part,compute(part),ticket)
+        if self.consume is not None:
+            self.sums[ring.start].fill(0)
+            self.counts[ring.start].fill(0)
+        else:
             self.sums[:,ring] = 0
             self.counts[ring] = 0
-        self.completed = end
-        self.seconds += perf_counter()-began
-        self.workspace.progress('probability_slabs',end,self.target.shape[1],written_bytes=self.bytes)
 
 
 def slab_probabilities(image, model, patch, classes, options, device, workspace,
-                       runtime, slab_bytes, *, prefetch=False, asynchronous=False):
+                       runtime, slab_bytes, *, prefetch=False, asynchronous=False, consume=None):
     shape = tuple(image.shape[1:])
     layout = slab_layout(shape,patch,classes,slab_bytes)
     padded,depth = layout['padded'],layout['depth']
@@ -102,12 +122,19 @@ def slab_probabilities(image, model, patch, classes, options, device, workspace,
                       for size,full in zip(patch,padded))
     windows = dense_patch_slices(padded,patch,intervals)
     batch = options['window_batch']
-    target = workspace.create('logits',(classes,*padded),np.float32)
-    sums = np.zeros((classes,depth,*padded[1:]),np.float32)
-    counts = np.zeros((depth,*padded[1:]),np.float32)
+    batch_state, report_batch = batch_diagnostics(workspace, device, batch)
+    target = workspace.create('logits',(classes,*padded),np.float32) if consume is None else None
+    if consume is None:
+        sums = np.zeros((classes,depth,*padded[1:]),np.float32)
+        counts = np.zeros((depth,*padded[1:]),np.float32)
+    else:
+        if classes*math.prod(padded[1:])*4>4*2**30:
+            raise MemoryError('单个概率平面超过4GiB独立数组上限')
+        sums = [np.zeros((classes,*padded[1:]),np.float32) for _ in range(depth)]
+        counts = [np.zeros(padded[1:],np.float32) for _ in range(depth)]
     weight = compute_importance_map(tuple(patch),mode=options['blend'],device=device,dtype=torch.float32)
     cpu_weight = weight.cpu().numpy()
-    writer = SlabWriter(workspace,target,sums,counts,runtime)
+    writer = SlabWriter(workspace,target,sums,counts,runtime,shape=(classes,*padded),consume=consume)
     if runtime is not None:
         runtime.executor.flush_output = lambda:workspace.release(force=True,required_bytes=runtime.executor.bytes)
     pending,pending_region = None,None
@@ -176,22 +203,29 @@ def slab_probabilities(image, model, patch, classes, options, device, workspace,
                     pending = None
                     write_wait_seconds += perf_counter()-began
                 began = perf_counter()
-                for offset,weighted,batch in weighted_windows(array,model,weight,device,classes,patch,batch):
+                for offset,weighted,batch in weighted_windows(array,model,weight,device,classes,patch,batch,
+                        report=report_batch):
                     network_seconds += perf_counter()-began
                     began = perf_counter()
                     for section,value in zip(sections[offset:offset+len(weighted)],weighted):
                         for native,ring in ring_sections(section[0].start,section[0].stop,depth):
                             source = slice(native.start-section[0].start,native.stop-section[0].start)
                             target_section = ring,*section[1:]
-                            sums[(slice(None),*target_section)] += value[:,source]
-                            counts[target_section] += cpu_weight[source]
+                            if consume is None:
+                                sums[(slice(None),*target_section)] += value[:,source]
+                                counts[target_section] += cpu_weight[source]
+                            else:
+                                for z in range(native.start,native.stop):
+                                    current = z-section[0].start
+                                    sums[z%depth][(slice(None),*section[1:])] += value[:,current]
+                                    counts[z%depth][section[1:]] += cpu_weight[current]
                     merge_seconds += perf_counter()-began
                     began = perf_counter()
                 del array,weighted,value
             done += len(sections)
             workspace.progress('sliding_window',done,len(windows),slab_bytes=layout['bytes'],window_batch=batch,
                 input_wait_seconds=input_seconds,network_seconds=network_seconds,merge_seconds=merge_seconds,
-                write_wait_seconds=write_wait_seconds,written_bytes=writer.bytes)
+                write_wait_seconds=write_wait_seconds,written_bytes=writer.bytes,**batch_state)
         if pending is not None:
             wait_pending()
         pause_inputs()
@@ -200,5 +234,7 @@ def slab_probabilities(image, model, patch, classes, options, device, workspace,
         raise ValueError('最终概率数组未完整写出或发生重复写出')
     workspace.progress('slabs_completed',len(windows),len(windows),slab_bytes=layout['bytes'],
         written_bytes=writer.bytes,write_seconds=writer.seconds,release_seconds=workspace.flush_seconds)
+    if consume is not None:
+        return None
     crop = tuple(slice(b,b+n) for b,n in zip(before,shape))
     return target[(slice(None),*crop)]

@@ -126,6 +126,16 @@ class PreparedCache:
         self.identity = identity
         self.log_dir = Path(config['run_dir'])/'cpu-prepare'
         self.guard = None
+        self.last_observation = None
+
+    def report(self,entry,started,lock_seconds,*,reused,compressed_bytes,compute_seconds=None,
+               write_seconds=None,read_seconds=None):
+        # 2026-12-02｜GPT-6｜代码助手2｜观测仅写事件与外层汇总，不进入缓存载荷和身份。
+        self.last_observation = dict(reused=reused,seconds=perf_counter()-started,lock_wait_seconds=lock_seconds,
+            compute_seconds=compute_seconds,write_seconds=write_seconds,read_seconds=read_seconds,
+            compressed_bytes=compressed_bytes)
+        event(self.log_dir,'q3_prepared_cache',case_id=entry['case_id'],payload=self.payload,
+              format='b2nd',**self.last_observation)
 
     def key(self,entry):
         return digest(dict(protocol=self.owner['protocol'],payload=self.payload,identity=self.identity,
@@ -133,14 +143,19 @@ class PreparedCache:
             shape=list(entry['image'].shape),spacing=entry['processed_spacing'],unknown=entry['unknown_classes']))
 
     def get(self,entry,produce,estimated_bytes):
+        self.last_observation = None
         if not self.settings['enabled']:
             return produce()
+        started = perf_counter()
         key = self.key(entry)
         self.root.mkdir(parents=True,exist_ok=True)
+        lock_started = perf_counter()
         with FileLock(self.root/'.directories.lock',timeout=self.settings['lock_timeout_seconds']):
+            lock_seconds = perf_counter()-lock_started
             ensure(self.path,self.owner)
-        started = perf_counter()
+        lock_started = perf_counter()
         with FileLock(self.path/(key+'.lock'),timeout=self.settings['lock_timeout_seconds']):
+            lock_seconds += perf_counter()-lock_started
             target,pending = self.path/key,self.path/(key+'.pending')
             hit = target.exists()
             if not hit:
@@ -167,15 +182,20 @@ class PreparedCache:
                         return dict(kind='tuple' if isinstance(value,tuple) else 'list',items=[encode(v) for v in value])
                     return dict(kind='scalar',value=json_data(value))
 
+                compute_started = perf_counter()
                 value = produce()
+                compute_seconds = perf_counter()-compute_started
+                write_started = perf_counter()
                 tree = encode(value)
                 write_json(pending/'record.json',dict(key=key,tree=tree,arrays=arrays))
                 os.replace(pending,target)
+                write_seconds = perf_counter()-write_started
                 if self.payload=='frozen':
                     value['coarse'] = BlockTensor(target/tree['items']['coarse']['name'])
-                event(self.log_dir,'q3_prepared_cache',case_id=entry['case_id'],payload=self.payload,reused=False,
-                      seconds=perf_counter()-started,compressed_bytes=sum(p.stat().st_size for p in target.iterdir()),format='b2nd')
+                self.report(entry,started,lock_seconds,reused=False,compute_seconds=compute_seconds,
+                    write_seconds=write_seconds,compressed_bytes=sum(p.stat().st_size for p in target.iterdir()))
                 return value
+            read_started = perf_counter()
             record = read_json(target/'record.json')
             if record['key']!=key:
                 raise ValueError('Q3准备缓存身份不同')
@@ -203,6 +223,7 @@ class PreparedCache:
                 return node['value']
 
             value = decode(record['tree'])
-            event(self.log_dir,'q3_prepared_cache',case_id=entry['case_id'],payload=self.payload,reused=hit,
-                  seconds=perf_counter()-started,compressed_bytes=sum(p.stat().st_size for p in target.iterdir()),format='b2nd')
+            read_seconds = perf_counter()-read_started
+            self.report(entry,started,lock_seconds,reused=True,read_seconds=read_seconds,
+                compressed_bytes=sum(p.stat().st_size for p in target.iterdir()))
             return value

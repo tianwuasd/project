@@ -7,10 +7,22 @@ def counts(patient,fields):
     return patient,{k:n for k,(_,n) in fields.items()}
 
 
+def read_patch(entry,window):
+    # 2026-12-02｜GPT-6｜代码助手2｜消费公共patch_region已固定的region/padding，不再次抽样。
+    if window is None:
+        raise ValueError('Q3基座重放需要预先固定的区域与补齐记录')
+    region,padding = window
+    image = np.pad(entry["image"][(slice(None), *region)], ((0, 0), *padding))
+    label = np.pad(entry["label"][region], padding, constant_values=-1)
+    return np.array(image, copy=True), np.array(label, dtype=np.int64, copy=True)
+
+
 def sample_counts(bundle,entry,rng):
-    from ...data.dataset import patch_start
     device = bundle.device
-    window = patch_start(entry,[bundle.config['patch']]*3,rng,.33) if bundle.stage=='base' else None
+    window = None
+    if bundle.stage=='base':
+        from ...data.dataset import patch_region
+        window = patch_region(entry,[bundle.config['patch']]*3,rng,.33)
     state = (deepcopy(rng.bit_generator.state),torch.get_rng_state(),
         torch.cuda.get_rng_state(device) if device.type=='cuda' else None)
     with torch.no_grad():

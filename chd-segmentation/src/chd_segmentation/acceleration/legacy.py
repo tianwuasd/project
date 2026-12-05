@@ -1,6 +1,7 @@
 from contextlib import contextmanager
 
 from .runtime import attach
+from .accounting import resident_bytes
 
 
 class SessionGuard:
@@ -17,8 +18,13 @@ class SessionGuard:
         with h.condition:
             capacity, reserved = h.state['capacity'], h.state['reserved']+h.state.get('fixed_rss',0)
             rss = h.state.get('task_rss', 0)
+            accounted = resident_bytes(h.state)
         free = max(0, min(capacity-reserved, value.headroom_bytes))
-        own = dict(accounted_bytes=rss, rss_bytes=rss, pss_bytes=None, uss_bytes=None, process_count=len(h.members))
+        own = dict(accounted_bytes=accounted, rss_bytes=rss, pss_bytes=None, uss_bytes=None, process_count=len(h.members))
+        if h.resources.get('memory_policy') == 'shared_host_95':
+            metric = h.state['shared_memory']['accounting_metric']
+            own['uss_bytes' if metric == 'uss_private_credit' else 'pss_bytes'] = accounted
+            own['accounting_metric'] = metric
         budget = dict(headroom_bytes=free, own_pending_bytes=0, own_claim_pending_bytes=0,
                       memory_limit_bytes=capacity, own=own, reason='memory_headroom' if value.paused else 'eligible')
         return dict(time_utc=value.sampled_at, monotonic=value.sampled_monotonic, host=value.host,

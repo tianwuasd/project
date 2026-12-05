@@ -28,10 +28,12 @@ DEFAULTS = {
                  "save_every_attempts": 250,
                  "early_stopping": {"enabled": False, "monitor": "validation_loss", "mode": "min",
                     "patience": 20, "min_delta": .0001, "unit": "completed_validation_epoch"}},
-    "prediction": {"overlap": 0.5, "window_batch": 1, "blend": "gaussian", "export_space": "source", "checkpoint": "latest",
+    "prediction": {"overlap": 0.5, "window_batch": 1, "blend": "gaussian", "export_space": "source", "checkpoint": "best",
                    "execution": "auto", "block_bytes": 64 * 1024 ** 2, "max_block_bytes": 512 * 1024 ** 2},
     "resources": {"device": "cpu", "cpu_threads": 2, "cache_bytes": 1024 ** 3, "cache_entries": 16,
                   "reserve_ram_bytes": 4 * 1024 ** 3, "cpu_fraction": 0.8, "ram_fraction": 0.8,
+                  "memory_policy": "project_limit",
+                  "host_max_wait": None,
                   "memory_margin_fraction": 0.5,
                   "validation_block_bytes": 64 * 1024 ** 2,
                   "localizer_block_bytes": 2 * 1024 ** 3,
@@ -106,6 +108,10 @@ def load_config(path, overrides=None):
     if overrides:
         explicit = {**explicit, **overrides.get('preprocessing', {})}
     config['_explicit_preprocessing'] = list(explicit)
+    explicit_prediction = source.get('prediction', {})
+    if overrides:
+        explicit_prediction = {**explicit_prediction, **overrides.get('prediction', {})}
+    config['_explicit_prediction'] = list(explicit_prediction)
     if type(prep["auto_blocks"]) is not bool or prep["max_block_bytes"] < prep["block_bytes"]:
         raise ValueError("自动分块开关无效或最大块预算小于起始值")
     if type(prep["max_case_threads"]) is not int or prep["max_case_threads"] < 0:
@@ -198,6 +204,11 @@ def load_config(path, overrides=None):
         raise ValueError('prediction.execution必须为auto、whole或blocks')
     if any(type(p[k]) is not int or p[k] < 1024 ** 2 for k in ('block_bytes', 'max_block_bytes')) or p['block_bytes'] > p['max_block_bytes']:
         raise ValueError('预测块预算必须为至少1MiB的整数，最大值不得小于起始值')
+    if r.get('memory_policy') == 'shared_host_95':
+        for group,keys in ((p,('block_bytes','max_block_bytes')),
+                           (config['preprocessing'],('block_bytes','read_block_bytes','max_block_bytes'))):
+            if any(group[key] > 4*2**30 for key in keys):
+                raise ValueError('本批预测与预处理工作块不能超过4GiB')
     if r["cpu_threads"] < 1 or r["cache_bytes"] < 0 or r["reserve_ram_bytes"] < 0:
         raise ValueError("资源预算无效")
     validate_resources(r,t['batch'])
@@ -205,6 +216,18 @@ def load_config(path, overrides=None):
 
 
 def validate_resources(r,batch):
+    if r.get('memory_policy','project_limit') not in ('project_limit','host_fraction','shared_host_95'):
+        raise ValueError('memory_policy必须为project_limit、host_fraction或shared_host_95')
+    host_wait = r.get('host_max_wait')
+    if host_wait is not None and (type(host_wait) not in (int,float) or not math.isfinite(host_wait) or host_wait <= 0):
+        raise ValueError('host_max_wait必须为正秒数或null')
+    if r.get('memory_policy') == 'shared_host_95':
+        r['host_max_wait'] = min(30.,host_wait) if host_wait is not None else 30.
+        cap = 4*2**30
+        if r.get('validation_max_block_bytes') is None:
+            r['validation_max_block_bytes'] = min(cap, r['memory_limit_bytes'])
+        if any(r.get(key,0)>cap for key in ('validation_block_bytes','validation_max_block_bytes','localizer_block_bytes')):
+            raise ValueError('本批公共计算块不能超过4GiB')
     if type(r.get('low_vram_block_bytes',128*1024**2)) is not int or r.get('low_vram_block_bytes',128*1024**2)<1:
         raise ValueError('低显存卷积块预算需要正整数')
     from .acceleration.gpu_query import query_settings
@@ -227,7 +250,8 @@ def validate_resources(r,batch):
         raise ValueError("缓存病例数上限必须为正整数")
     if r['memory_pressure_action'] not in ('wait', 'stop'):
         raise ValueError('memory_pressure_action必须为wait或stop')
-    if type(r["memory_limit_bytes"]) is not int or not 0 < r["memory_limit_bytes"] <= 100_000_000_000:
+    if type(r["memory_limit_bytes"]) is not int or r["memory_limit_bytes"] <= 0 or (
+            r.get('memory_policy') != 'shared_host_95' and r['memory_limit_bytes'] > 100_000_000_000):
         raise ValueError("项目内存上限必须为正整数字节，最多100GB十进制")
     if r["memory_sample_seconds"] != 1 or min(r["memory_snapshot_seconds"], r["memory_pressure_seconds"], r["memory_resume_seconds"]) <= 0:
         raise ValueError("内存采样最多间隔1秒，快照、压力和恢复窗口必须为正数")

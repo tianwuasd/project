@@ -1,6 +1,13 @@
 import math
 
 
+def memory_wait_limit(resources):
+    limit = resources.get('max_wait')
+    if resources.get('memory_policy') == 'shared_host_95':
+        return min([30.,*(value for value in (limit,resources.get('host_max_wait')) if value is not None)])
+    return limit
+
+
 def reserve_margin(required_bytes, budget_bytes, preferred_fraction=.5):
     if required_bytes < 0 or not math.isfinite(preferred_fraction) or preferred_fraction < 0:
         raise ValueError('原始内存需求和额外缓冲比例必须有效且非负')
@@ -15,12 +22,16 @@ def reserve_margin(required_bytes, budget_bytes, preferred_fraction=.5):
 
 
 def raw_capacity(resources, facts, occupied_bytes=0):
+    if resources.get('memory_policy') == 'shared_host_95':
+        return max(0,memory_ceiling(resources,facts)-int(occupied_bytes))
     limit = min(memory_ceiling(resources, facts),
                 facts['total_bytes']-resources.get('reserve_ram_bytes', 4*2**30))
     return max(0, int(limit)-int(occupied_bytes))
 
 
 def host_fraction(resources):
+    if resources.get('memory_policy') == 'shared_host_95':
+        return .95
     maximum = 1. if resources.get('technical_cpu', False) and resources.get('device') == 'cpu' and not resources.get('memory_burst',False) else .95
     return min(maximum, resources.get('ram_fraction', .8))
 
@@ -31,6 +42,8 @@ def burst_safety(resources, facts):
 
 
 def memory_ceiling(resources, facts):
+    if resources.get('memory_policy') == 'shared_host_95':
+        return min(int(facts['host_total_bytes']*.95),int(facts['total_bytes']))
     host_limit = int(facts['total_bytes']*host_fraction(resources))
     if resources.get('memory_policy') == 'host_fraction' or resources.get('memory_burst',False):
         return host_limit
@@ -38,6 +51,6 @@ def memory_ceiling(resources, facts):
 
 
 def project_usage(records, resources):
-    host_fraction = resources.get('memory_policy') == 'host_fraction' or resources.get('memory_burst',False)
+    host_fraction = resources.get('memory_policy') in ('host_fraction','shared_host_95') or resources.get('memory_burst',False)
     return sum(max(row.get('ram_bytes', 0), row.get('rss_bytes', 0)) for row in records
-               if host_fraction or row.get('memory_policy') != 'host_fraction')
+               if host_fraction or row.get('memory_policy') not in ('host_fraction','shared_host_95'))

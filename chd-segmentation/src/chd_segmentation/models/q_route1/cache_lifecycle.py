@@ -73,6 +73,7 @@ def complete(config,stage,summary):
     root = Path(config.get('work_root') or run)/'q-training-cache'
     outputs = []
     for name,protocol in (('local-prepared','q-local-prepared-b2nd-v1'),
+                          ('local-sparse-prepared','q-local-candidate-b2nd-v1'),
                           ('local-validation-prepared','q-validation-prepared-b2nd-v1')):
         owner = dict(protocol=protocol,run_dir=str(run.resolve()))
         parent = root/name
@@ -85,4 +86,20 @@ def complete(config,stage,summary):
     write_json(run/stage/'prepared-cleanup.json',dict(date='2026-12-01',model='模型未提供',
         identity='先心代码助手1-2',**result))
     event(run/stage,'q_input_cache_cleanup_completed',**result)
+    return result
+
+
+def complete_prediction(config):
+    if (config['model']!='q_route1' or 'q3' in config or
+            config.get('localizer',{}).get('mode')=='landmark_l1' or
+            not config.get('training_cache',{}).get('sparse_local',False)):
+        return dict(state='not_applicable')
+    run = Path(config['run_dir'])
+    owner = dict(protocol='q-local-candidate-b2nd-v1',run_dir=str(run.resolve()))
+    parent = Path(config.get('work_root') or run)/'q-training-cache'/'local-sparse-prepared'
+    path = parent/digest(owner)[:24]
+    if parent.is_symlink() or path.resolve().parent!=parent.resolve():
+        raise ValueError('预测准备清理目录被重定向')
+    result = dict(state='removed',path=str(path),**remove_namespace(path,owner))
+    event(run/'prediction','q_prediction_cache_cleanup_completed',**result)
     return result

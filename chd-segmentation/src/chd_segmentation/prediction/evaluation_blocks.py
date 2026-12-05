@@ -27,8 +27,10 @@ def local_image(path, name, workspace):
 
 def count_labels(prediction_path, reference_path, roi, classes, unknown, ignore, config, *, surface_mm=None, spacing=None,guard=None):
     block_bytes = config['prediction'].get('max_block_bytes', 64*1024**2)
+    policy = config['resources'].get('memory_policy')
     resources = dict(config['resources'],device='cpu',cpu_processes=1,gpu_ids=None,
-                     memory_policy='host_fraction',max_wait=config['resources']['wait_seconds'])
+                     memory_policy='shared_host_95' if policy=='shared_host_95' else 'host_fraction',
+                     max_wait=config['resources']['wait_seconds'])
     demand = ResourceDemand(fixed_bytes=math.ceil((512*1024**2+4*block_bytes)*
         (1+resources.get('memory_margin_fraction',.5))),cpu_slots=1)
     request = RuntimeRequest(str(prediction_path),'evaluation',Path(config['work_root'])/'resources',

@@ -100,6 +100,18 @@ class PreparedLocalCache(LocalCache):
             path.unlink()
         (self.path/(key+'.pending')).rmdir()
 
+    def open_existing(self,entry,guard=None):
+        if not self.path.exists():
+            return None
+        if self.path.is_symlink() or read_json(self.path/'owner.json') != self.owner:
+            raise ValueError('既有局部准备目录归属不同')
+        key = self.key(entry)
+        with self.lock():
+            target = self.path/(key+'.case')
+            if target.is_symlink():
+                raise ValueError('既有局部准备条目不能为链接')
+            return PreparedInputs(self,target,guard) if target.exists() else None
+
     def acquire(self,entry,build,guard=None):
         key = self.key(entry)
         if self.path.is_symlink():

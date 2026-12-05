@@ -16,6 +16,7 @@ from ..prediction.dice import supervised_dice
 from ..prediction.metrics import case_data_identity
 from ..prediction.restore import restore
 from ..preprocessing.prepare import load_prepared
+from ..preprocessing.inputs import preprocessing_history
 
 
 def prediction_rows(config, prepared, case_ids, test_set, test_group):
@@ -205,12 +206,16 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             if 'q3' in config:
                 from .q3.dataset import case_rows
                 bundle.rows = case_rows(prepared)
-            initialization = dict(kind='trained_checkpoint',identity=state['identity'])
+            initialization = dict(kind='initialized_checkpoint' if state.get('update')==0 else 'trained_checkpoint',
+                                  identity=state['identity'])
+            if 'update' in state:
+                initialization['training_updates'] = state['update']
         bundle.model.load_state_dict(state['model'],strict=True)
         if not run_path.exists():
             snapshot = root/'selected-model.pt'
             snapshot_state = {key:state[key] for key in (
-                'model','config','prepared','stage','scope','identity','initialization_sha256','spec') if key in state}
+                'model','config','prepared','stage','scope','identity','initialization_sha256','spec',
+                'update','initialization') if key in state}
             if config['model']=='q_route1':
                 snapshot_state['parent_models'] = bundle.parent_models
             if 'q3' in config:
@@ -256,8 +261,9 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                 completed[name] = dict(completed[name],source_case=previous_source)
                 write_json(progress_path,dict(cases=completed))
             reused += 1
-            results.append(dict(completed[name],reused=True))
-            event(log_dir, 'model_case_reused', case_id=name, file=completed[name]['file'])
+            reuse_timing = dict(receipt_and_file_check_seconds=perf_counter()-mark)
+            results.append(dict(completed[name],reused=True,reuse_timing=reuse_timing))
+            event(log_dir, 'model_case_reused', case_id=name, file=completed[name]['file'],reuse_timing=reuse_timing)
             feedback.update(done=len(results),new=len(results)-reused,reused=reused,
                 current_case=name,pending=len(rows)-len(results),active=0)
             feedback.snapshot(force=True)
@@ -267,7 +273,10 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             current_case=name,pending=len(rows)-len(results),active=1)
         feedback.snapshot()
         with memory.client.case(config['prediction_case_estimates'][name],purpose='prediction_read:'+name):
+            read_started = perf_counter()
             entry = dataset.get(name)
+            read_seconds = perf_counter()-read_started
+        preprocessing_timing,preprocessing_timing_source = preprocessing_history(entry)
         case_prompts, protocol = prompts, None
         truth = entry['label'] if label_mode else None
         if label_mode:
@@ -331,6 +340,7 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                     raise ValueError('模型概率的类别、网格或有限性无效')
                 from ..prediction.geometry import restore_source
                 native = restore_source(probability, entry)
+            prediction_seconds = perf_counter()-inference_started
             metrics = supervised_dice(probability.argmax(0), truth, classes, entry['unknown_classes'],
                 protocol['prompted_classes']) if label_mode else None
             path = root/(name+'.nii.gz')
@@ -343,7 +353,10 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                 reused=False,
                 source_case=prepared['storage']['cases'][name],
                 seconds=perf_counter()-mark, inference_seconds=inference_seconds, shape=list(native.shape),
-                timing=entry['timing'], roi_xyz=entry['roi_xyz'], prompt_protocol=protocol, classes=metrics,
+                timing=dict(load_seconds=read_seconds,prediction_seconds=prediction_seconds),
+                timing_scope='load opens cached input; prediction includes deferred reads and native restoration',
+                preprocessing_timing=preprocessing_timing,preprocessing_timing_source=preprocessing_timing_source,
+                roi_xyz=entry['roi_xyz'], prompt_protocol=protocol, classes=metrics,
                 test_set=row.get('test_set'), test_group=row.get('test_group'))
             companions = []
             if 'q3' in config:
@@ -356,6 +369,7 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                 receipt['diagnostics'] = dict(route='Q3-A',evidence_file=evidence_file)
                 if baseline_native is not None:
                     receipt['diagnostics']['baseline_file'] = companions[1][0]
+            write_started = perf_counter()
             commits.begin(name,receipt,path.name,pending.name,companions)
             if companions:
                 if baseline_native is not None:
@@ -367,6 +381,7 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                     stream.flush()
                     os.fsync(stream.fileno())
             nib.save(image,pending)
+            receipt['timing']['write_seconds'] = perf_counter()-write_started
             native_shape = list(native.shape)
             del probability,native,image
             if bounded:
@@ -407,4 +422,7 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
     event(log_dir,'model_prediction_completed',model=config['model'],cases=len(results),new=len(results)-reused,reused=reused)
     summary.update(finish_event_range(event_cursor))
     write_json(root/'summary.json', summary)
+    if config['model']=='q_route1':
+        from .q_route1.cache_lifecycle import complete_prediction
+        complete_prediction(config)
     return summary

@@ -47,7 +47,8 @@ def options(path,overrides=None):
                     work_root=None,execution={},logging=dict(heartbeat_seconds=15,case_details=True),
                     input_source={}, technical_roles={}, attempt_ledger=None, early_stopping={},
                     checkpoint_dir=None, updates_per_epoch=None, save_every_updates=250,
-                    save_every_seconds=300.,distributed_backend=None,training_cache={},resume_budget=False,cpu_preparation={})
+                    save_every_seconds=300.,distributed_backend=None,training_cache={},resume_budget=False,cpu_preparation={},
+                    technical_update_limit=2)
     if isinstance(raw,dict) and 'q3' in raw:
         defaults['q3'] = None
         defaults['prepared_cache'] = {}
@@ -56,14 +57,22 @@ def options(path,overrides=None):
     if not isinstance(raw, dict) or set(raw)-set(defaults):
         raise ValueError('模型配置字段无效')
     config = {**defaults, **raw}
+    if 'technical_update_limit' not in raw:
+        config.pop('technical_update_limit')
+    from ..training.attempts import diagnostic_limit
+    update_limit = diagnostic_limit(config)
     if type(config['resume_budget']) is not bool:
         raise ValueError('resume_budget必须为布尔值')
     from .q_route1.training_cache import cache_options
     config['training_cache'] = cache_options(config['training_cache'])
+    if config['training_cache'].get('sparse_local',False) and (
+            config['model']!='q_route1' or 'q3' in config or
+            config.get('localizer',{}).get('mode')=='landmark_l1'):
+        raise ValueError('sparse_local仅适用于普通Q的局部训练准备')
     from .q_route1.preparation import preparation_options
     config['cpu_preparation'] = preparation_options(config['cpu_preparation'])
     if config['technical'] and config['updates'] is None:
-        config['updates'] = 2
+        config['updates'] = update_limit
     from ..training.stopping import selection_options
     config['early_stopping'] = selection_options(config['early_stopping'], config['model'])
     if isinstance(config['logging'],dict):
@@ -85,8 +94,8 @@ def options(path,overrides=None):
             raise ValueError('模型配置需要正整数：'+key)
     if config['precision'] not in ('fp32','bf16'):
         raise ValueError('模型精度必须是fp32或bf16')
-    if config['technical'] and (config['updates'] > 2 or config['accumulation'] > 4):
-        raise ValueError('技术验证限定每阶段最多两次更新、每次最多四个输入')
+    if config['technical'] and (config['updates'] > update_limit or config['accumulation'] > 4):
+        raise ValueError(f'技术验证限定每阶段最多{update_limit}次更新、每次最多四个输入')
     if not config['technical'] and (config['patch'] != 128 or config['local_size'] != 128) and config['model']=='q_route1':
         raise ValueError('Q正式任务固定128读取尺寸')
     if config['model']=='medsam2' and config['resolution'] != 512:
@@ -294,6 +303,8 @@ def save_state(path, state):
 def model_identity(config,prepared,stage,initialization_sha256=None,code=None):
     scientific = {key:value for key,value in config.items() if key not in
                   ('run_dir','threads','dependency_root','official_root','execution','work_root','device','logging','distributed_backend','prepared_cache')}
+    if 'sparse_local' in scientific.get('training_cache',{}):
+        scientific['training_cache'] = {k:v for k,v in scientific['training_cache'].items() if k!='sparse_local'}
     return digest(dict(config=scientific, dataset=prepared['dataset'], stage=stage))
 
 
@@ -310,6 +321,8 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
     from ..training.stopping import resolve_budget
     config = dict(config, **resolve_budget(config, config['model'], stage))
     config.pop('unit', None)
+    from ..training.attempts import diagnostic_budget
+    diagnostic = diagnostic_budget(config, stage)
     if config['model']=='medsam2':
         from .medsam2.official import train_official
         return train_official(config,prepared_path,stage,resume,stop_after)
@@ -348,7 +361,7 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
         topology = read_json(root/'execution-topology.json') if resume else None
         with admitted(config,prepared,stage,topology) as (common,allocation):
             result = run_workers(dict(config=config,prepared=prepared,stage=stage,
-                resume=resume,stop_after=stop_after),common,allocation)
+                resume=resume,stop_after=stop_after,diagnostic_budget=diagnostic),common,allocation)
         if preparing:
             from .q3.prepare import complete
             result['prepared_cleanup'] = complete(config,prepared,stage,result)
@@ -374,6 +387,9 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
     np.random.seed(seed)
     rng = np.random.default_rng(np.random.SeedSequence([seed,rank]))
     previous = load_state(root/'latest.pt') if resume else None
+    diagnostic = payload.get('diagnostic_budget')
+    if previous is not None and previous.get('diagnostic_budget') != diagnostic:
+        raise ValueError('恢复的独立诊断台账或累计更新预算不同')
     q3_local = 'q3' in config and stage=='local'
     if 'q3' in config:
         from .q3.config import checkpoint_contract
@@ -398,6 +414,8 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
         parent_states=previous.get('parent_models') if previous else None)
     bundle.training_guard = memory
     model = bundle.model.to(device)
+    if diagnostic is not None and any(parameter.dtype != torch.float32 for parameter in model.parameters()):
+        raise ValueError('独立诊断的实际模型参数必须全部为FP32')
     if 'q3' in config:
         bundle.guard = memory
     model.train()
@@ -513,6 +531,8 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
             captured.update(q3_contract=q3_contract,q3_empty_batches=empty_batches,pending_validation=pending_validation)
         if stage=='local':
             captured['parent_models'] = bundle.parent_models
+        if diagnostic is not None:
+            captured['diagnostic_budget'] = diagnostic
         return captured
 
     def validate_update(validation):

@@ -12,6 +12,7 @@ from ...artifacts.cache import release_private_mapping
 from ...observability.events import event
 from ...prediction.blocks import window_probabilities, restore_blocks
 from ...prediction.slabs import slab_probabilities
+from ...prediction.frozen_windows import window_options, window_buffer_bytes
 from ..stunet.streaming import tiles
 from .validation import local_probability
 from .validation_store import ValidationWorkspace
@@ -33,12 +34,12 @@ def refreshed(guard):
     return guard.client.snapshot()
 
 
-def prediction_planner(planner, *, cpu=False, max_threads=None):
+def prediction_planner(planner, *, cpu=False, max_threads=None, reserve_available=True):
     def plan(**limits):
         result = planner(**limits)
         if result['admitted']:
             demand = result['demand']
-            quota = int(limits['memory_budget_bytes'])
+            quota = int(limits['memory_budget_bytes']) if reserve_available else demand.memory_bytes
             if quota < demand.memory_bytes:
                 raise MemoryError('Q预测的获准额度小于已核算工作集')
             slots = demand.cpu_slots
@@ -56,29 +57,34 @@ def prediction_planner(planner, *, cpu=False, max_threads=None):
     return plan
 
 
-def prediction_plan(shape, patch, original_shape, quota, storage='auto'):
+def prediction_plan(shape, patch, original_shape, quota, storage='auto', *, max_block_bytes=None):
     # 2026-12-02，模型未提供，先心代码助手1-2：预算与实际连续滑窗及分块恢复共同使用。
     padded = tuple(max(int(n),int(p)) for n,p in zip(shape,patch))
     voxel = math.prod(map(int,shape))
     coarse = math.prod(math.ceil(int(n)/32)*8 for n in shape)
     fixed = math.prod(patch)*512 + 256*MIB
+    minimum_block = max(16*MIB,window_buffer_bytes(patch,11))
     minimum_slab = patch[0]*math.prod(padded[1:])*48
-    minimum = fixed + minimum_slab + 8*16*MIB
+    minimum = fixed + minimum_slab + 8*minimum_block
     arrays = math.prod(padded)*48 + voxel*52 + coarse*1536 + math.prod(original_shape)
     if storage == 'auto':
-        storage = 'memory' if fixed+arrays+8*16*MIB <= quota else 'disk'
+        storage = 'memory' if fixed+arrays+8*minimum_block <= quota else 'disk'
     if storage not in ('memory','disk'):
         raise ValueError('Q预测存储配置无效')
     if storage == 'memory':
-        if fixed+arrays+8*16*MIB > quota:
+        if fixed+arrays+8*minimum_block > quota:
             raise MemoryError('Q预测显式内存存储超过当前获准额度')
-        block = max(16*MIB,(quota-fixed-arrays)//8)
+        block = max(minimum_block,(quota-fixed-arrays)//8)
         slab = 0
     else:
         slab = min(math.prod(padded)*48,max(minimum_slab,(quota-fixed)//3))
-        block = max(16*MIB,(quota-fixed-slab)//8)
+        block = max(minimum_block,(quota-fixed-slab)//8)
+    if max_block_bytes is not None:
+        if max_block_bytes < minimum_block:
+            raise MemoryError('预测最大块额度不足以容纳单窗口缓冲')
+        block = min(block,max_block_bytes)
     return dict(minimum_bytes=minimum,fixed_bytes=fixed,storage=storage,array_bytes=arrays,
-                slab_bytes=slab,block_bytes=block,quota_bytes=int(quota))
+                slab_bytes=slab,block_bytes=block,minimum_block_bytes=minimum_block,quota_bytes=int(quota))
 
 
 class PredictionWorkspace(ValidationWorkspace):
@@ -127,7 +133,7 @@ class PredictionWorkspace(ValidationWorkspace):
                 raise InterruptedError('Q预测已取消')
             if state.paused:
                 self.release(force=True)
-                self.block_bytes = max(16*MIB,self.block_bytes//2)
+                self.block_bytes = max(self.plan['minimum_block_bytes'],self.block_bytes//2)
                 if refreshed(guard).paused:
                     raise MemoryError('Q预测触及整机内存保护，保留已完成病例并停止')
         yield
@@ -162,6 +168,11 @@ def export_blocks(probability, dataset, workspace):
 
 @contextmanager
 def predict_source(bundle,entry):
+    from .streaming import enabled,full_stream
+    if enabled(bundle):
+        with full_stream(bundle,entry) as result:
+            yield result
+        return
     guard = getattr(bundle,'training_guard',None)
     shape,patch = entry['image'].shape[1:],bundle.spec['patch']
     minimum = prediction_plan(shape,patch,entry['source_shape_xyz'],0)['minimum_bytes']
@@ -188,12 +199,13 @@ def predict_source(bundle,entry):
         if quota < minimum:
             raise MemoryError(f'Q预测最小工作区需要{minimum}字节，当前可用{quota}字节')
         plan = prediction_plan(shape,patch,entry['source_shape_xyz'],quota,
-                               bundle.config['execution'].get('validation_storage','auto'))
+            bundle.config['execution'].get('validation_storage','auto'),max_block_bytes=(4*2**30
+            if bundle.config['execution'].get('memory_policy') == 'shared_host_95' else None))
         event(Path(bundle.config['run_dir'])/'prediction','q_prediction_plan',case_id=entry['case_id'],
               cpu_threads=torch.get_num_threads(),**plan)
         identity = dict(case_id=entry['case_id'],run_dir=bundle.config['run_dir'],operation='prediction')
         workspace = cleanup.enter_context(PredictionWorkspace(bundle.config,identity,plan,guard))
-        options = dict(overlap=.5,blend='gaussian',window_batch=1)
+        options = window_options(bundle.device,patch,11,bundle.config['execution'],workspace.block_bytes)
         with torch.inference_mode():
             if workspace.storage == 'memory':
                 probability = window_probabilities(entry['image'],bundle.base,patch,11,options,bundle.device,workspace)

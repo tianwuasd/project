@@ -89,6 +89,10 @@ def case_estimates(config,prepared,stage):
             if stage=='local' and 'q3' not in config:
                 records[-1].update(local_workspace_bytes=local_work,
                     local_disk_bytes=disk_plan(target,config['training']['patch'][0])['peak_bytes'])
+                if config.get('q_sparse_local',False) and not is_validation:
+                    from .q_route1.sparse_cache import PROBABILITY_LIMIT
+                    features = math.prod(math.ceil(int(n)/32)*2 for n in target)*256
+                    records[-1]['local_disk_bytes'] = PROBABILITY_LIMIT+features+128*2**10
             if 'q3' in config and stage in ('local','base','localizer','prediction'):
                 from .q3.resources import budget
                 if config['q3'].get('route')=='Q3-A' and config.get('q3_localizer_mode')=='landmark_l1':

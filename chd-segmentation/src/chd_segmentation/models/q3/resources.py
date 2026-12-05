@@ -62,8 +62,9 @@ def budget(shape,native_shape,patch,local_size,block,stage):
     disk = math.prod(max(int(n),p) for n,p in zip(shape,patch))*48 if base else 0
     disk += math.prod(shape)*48+math.prod(native_shape) if geometry else 0
     target_host = math.prod(map(int,shape))*192 if stage=='localizer' else 0
+    window_buffer = max(window,local if geometry else 0)*192 if base else 0
     return dict(rank_prediction_bytes=target_host+4*block+(pooled*96 if stage!='base' else 0)
-        +(max(window,local if geometry else 0)*192 if base else 0)+(ATLAS_BYTES if geometry else 0),
+        +window_buffer+(ATLAS_BYTES if geometry else 0),window_buffer_bytes=window_buffer,
         prediction_disk_bytes=int(disk)+65536 if disk else 0,block_workspace_bytes=4*block,
         locator_device_bytes=pooled*512 if stage!='base' else 0,
         local_device_estimate_bytes=local*1024 if geometry else 0,base_device_bytes=window*512 if base else 0)
@@ -250,7 +251,15 @@ def admit_case(entry,workspace,device,patch,local_size,stage,settings,copies=1,e
         for _,(path,size) in sorted(demands.items()):
             leases.enter_context(disk_lease(workspace.guard,path,size))
         with workspace.reserved_case():
-            yield estimate
+            previous = getattr(workspace,'q3_window_buffer_bytes',None)
+            workspace.q3_window_buffer_bytes = estimate['window_buffer_bytes']
+            try:
+                yield estimate
+            finally:
+                if previous is None:
+                    del workspace.q3_window_buffer_bytes
+                else:
+                    workspace.q3_window_buffer_bytes = previous
 
 
 def locate(model,image,device,boundary=None,block_bytes=16*2**20):

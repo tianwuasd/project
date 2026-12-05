@@ -17,7 +17,7 @@ from .network import LocalNetwork
 from .localizer import Localizer
 from .losses import segmentation_loss,event_loss
 from .targets import build_heatmap_targets,localizer_loss
-from .geometry import crop_local_input,sample_context
+from .geometry import crop_local_input,sample_context,crop_start
 from .candidates import select_candidates
 from .comparisons import infer_local
 from .fusion import ProbabilityFusion,core_weight
@@ -178,7 +178,7 @@ class QAdapter:
 
     def crop(self,entry,candidate,probability,parallel=True):
         size = self.config['local_size']
-        start = tuple(int(np.floor(c-(size-1)/2+.5)) for c in candidate.center)
+        start = crop_start(candidate,size)
         image = entry['image']
         inputs,editable = crop_local_input(image,probability,start,size)
         grids = np.meshgrid(*(np.arange(s,s+size) for s in start),indexing='ij')
@@ -391,7 +391,7 @@ class QAdapter:
         diagnostics = []
         size = self.config['local_size']; margin=size//8; core_size=size-2*margin
         for candidate in candidates:
-            start = tuple(int(np.floor(c-(size-1)/2+.5)) for c in candidate.center)
+            start = crop_start(candidate,size)
             inputs,editable = crop_local_input(image,probability,start,size)
             context = sample_context(located['features'].float().cpu(),candidate.center,samples=size//8)
             out = self.model(inputs.to(self.device),context.to(self.device),editable.to(self.device))

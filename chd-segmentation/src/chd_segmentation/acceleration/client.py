@@ -9,6 +9,7 @@ import psutil
 
 from .contracts import BoundaryDecision, Reservation, ResourceSnapshot
 from .accounting import add_claim, remove_claim, available
+from .limits import memory_wait_limit
 from .wait_diagnostics import reservation_snapshot,emit_reservation_wait
 
 
@@ -36,7 +37,7 @@ class ResourceClient:
         if value.paused or quota_full:
             self.wait_started = monotonic() if self.wait_started is None else self.wait_started
             elapsed = monotonic() - self.wait_started
-            limit = self.handle.resources.get('max_wait')
+            limit = memory_wait_limit(self.handle.resources)
             return BoundaryDecision('stop' if limit is not None and elapsed >= limit else 'wait',
                                     'resource_pressure', elapsed)
         self.wait_started = None
@@ -50,7 +51,7 @@ class ResourceClient:
                 raise InterruptedError('已持有额度的计算已取消')
             if not value.paused:
                 return
-            limit = self.handle.resources.get('max_wait')
+            limit = memory_wait_limit(self.handle.resources)
             if limit is not None and monotonic()-began >= limit:
                 raise TimeoutError('已持有额度的计算等待达到显式时限')
             if self.handle.cancel.wait(.2):
@@ -104,7 +105,7 @@ class ResourceClient:
                         acquired = True
                         clear_pending()
                         break
-                    limit = h.resources.get('max_wait')
+                    limit = memory_wait_limit(h.resources)
                     timed_out = limit is not None and monotonic()-began >= limit
                     if wait:
                         pending()
@@ -203,7 +204,7 @@ class ResourceClient:
                     acquired = True
                     clear_pending()
                     break
-                limit = h.resources.get('max_wait')
+                limit = memory_wait_limit(h.resources)
                 if limit is not None and monotonic()-began >= limit:
                     raise TimeoutError('已达到显式病例额度等待时限')
                 if not wait:
@@ -249,7 +250,7 @@ class ResourceClient:
                         raise RuntimeError('资源监控异常结束，重规划已停止')
                     if h.cancel.is_set():
                         raise InterruptedError('资源重规划等待已取消')
-                    limit = h.resources.get('max_wait')
+                    limit = memory_wait_limit(h.resources)
                     if minimum_memory_bytes is not None:
                         limit = min(30.,limit) if limit is not None else 30.
                     if limit is not None and monotonic()-began >= limit:
@@ -264,7 +265,7 @@ class ResourceClient:
                     h.condition.notify_all()
 
     def _wait(self,began):
-        limit = self.handle.resources.get('max_wait')
+        limit = memory_wait_limit(self.handle.resources)
         timeout = .2 if limit is None else max(.001,min(.2,limit-(monotonic()-began)))
         self.handle.condition.wait(timeout=timeout)
 

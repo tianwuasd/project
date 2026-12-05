@@ -13,7 +13,7 @@ from ...acceleration.accounting import expandable
 from ...artifacts.cache import release_mapping_range
 from ...prediction.blocks import window_probabilities
 from ...prediction.slabs import slab_probabilities
-from ...prediction.frozen_windows import select_window_batch
+from ...prediction.frozen_windows import window_options
 from .local_cache import LocalCache
 from .preparation import preparation, preparation_options
 from .validation import validity
@@ -194,8 +194,8 @@ def frozen_plan(shape, patch, settings, available_bytes, window_batch=1):
 @contextmanager
 def local_resources(bundle, entry, guard):
     settings = preparation_options(bundle.config.get('cpu_preparation',{}))
-    batch = select_window_batch(bundle.device,bundle.spec['patch'],11,
-        bundle.config['execution'].get('vram_reserve_bytes',2**30))
+    batch = window_options(bundle.device,bundle.spec['patch'],11,
+        bundle.config['execution'],settings['block_bytes'])['window_batch']
     with ExitStack() as stack:
         ticket = None
         if guard is None:
@@ -246,6 +246,9 @@ def local_resources(bundle, entry, guard):
 
 
 def frozen_inputs(bundle, entry):
+    if bundle.training_cache.settings.get('sparse_local', False):
+        from .sparse_inputs import sparse_frozen_inputs
+        return sparse_frozen_inputs(bundle, entry)
     if bundle.training_cache.settings['enabled'] and bundle.training_cache.settings['persistent_local']:
         from .prepared_cache import PreparedLocalCache
         cache = PreparedLocalCache(bundle.training_cache)

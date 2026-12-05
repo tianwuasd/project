@@ -53,7 +53,7 @@ def verify(args):
                       target_spacing_xyz=cases[0]['spacing_xyz']),
         preprocessing=dict(root=str(root/'data'),statistics_source='technical-train'),
         training=dict(patch=[32]*3,batch=1,attempts=1),
-        prediction=dict(block_bytes=1024**2,max_block_bytes=2*1024**2),
+        prediction=dict(block_bytes=1024**2,max_block_bytes=2*1024**2,checkpoint='latest'),
         resources=dict(device='cpu',cpu_threads=1,workers=0,max_workers=1,cache_bytes=0,prefetch=1,
             max_readers=1,reserve_ram_bytes=256*1024**2,wait_seconds=30),
         logging=dict(heartbeat_seconds=15,case_details=False))

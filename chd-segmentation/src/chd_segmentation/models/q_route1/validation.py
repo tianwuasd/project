@@ -7,10 +7,11 @@ import torch
 
 from ...observability.events import event
 from ...prediction.blocks import window_probabilities
+from ...prediction.frozen_windows import window_options, window_buffer_bytes
 from ..stunet.streaming import tiles
 from .comparisons import infer_local
 from .fusion import core_weight
-from .geometry import crop_local_input, sample_context
+from .geometry import crop_local_input, sample_context, crop_start
 from .validation_candidates import bounded_candidates
 from .validation_loss import segmentation_statistics
 from .validation_network import LayerInference, localizer_forward
@@ -74,7 +75,7 @@ def local_probability(bundle, entry, probability, workspace, frozen=None, *, dia
     margin, core_size = size//8, size-2*(size//8)
     for index, candidate in enumerate(candidates, 1):
         with workspace.boundary(), torch.inference_mode():
-            start = tuple(int(np.floor(c-(size-1)/2+.5)) for c in candidate.center)
+            start = crop_start(candidate,size)
             inputs, editable = crop_local_input(image, base, start, size)
             context = sample_context(context_map, candidate.center, samples=size//8)
             output = bundle.model(inputs.to(bundle.device), context.to(bundle.device), editable.to(bundle.device))
@@ -126,6 +127,8 @@ def validate_records(bundle, dataset, names):
                         run_dir=config['run_dir'])
         policy = getattr(bundle, 'validation_policy', None)
         block_bytes = settings.get('validation_block_bytes', 64*1024**2)
+        if bundle.stage != 'localizer':
+            block_bytes = max(block_bytes,window_buffer_bytes(bundle.spec['patch'],11))
         if bundle.stage == 'localizer' and policy is None:
             block_bytes = settings.get('localizer_block_bytes',2*1024**3)
         array_budget, storage, rank, quota = 0, 'disk', 0, 0
@@ -142,6 +145,15 @@ def validate_records(bundle, dataset, names):
             minimum = demand['minimum']
         guard = getattr(bundle, 'validation_guard', None)
         root = Path(config['run_dir']) / bundle.stage
+        from .streaming import enabled,full_stream
+        if enabled(bundle):
+            with full_stream(bundle,entry,validation=True,quota_bytes=quota or None) as (value,diagnostics):
+                records.append(dict(case_id=name,loss=value))
+            event(root,'q_validation_case_completed',case_id=name,rank=rank,cases_completed=completed,
+                  cases_total=len(names),loss=value,seconds=perf_counter()-started,**diagnostics)
+            if hasattr(dataset,'clear'):
+                dataset.clear()
+            continue
         with case_quota(guard,quota,minimum,name,root) as actual_quota:
             quota = actual_quota
             if policy is not None:
@@ -169,6 +181,7 @@ def validate_records(bundle, dataset, names):
 
 
 def _validate_case(bundle,entry,workspace,name,*,reuse=True):
+    options = window_options(bundle.device,bundle.spec['patch'],11,bundle.config['execution'],workspace.block_bytes)
     with torch.no_grad():
         if bundle.stage == 'localizer':
             valid = validity(entry, workspace, True)
@@ -179,7 +192,7 @@ def _validate_case(bundle,entry,workspace,name,*,reuse=True):
             from .validation_cache import ValidationCache
             def produce():
                 probability = window_probabilities(entry['image'],bundle.base,bundle.spec['patch'],11,
-                    dict(overlap=.5,blend='gaussian',window_batch=1),bundle.device,workspace)
+                    options,bundle.device,workspace)
                 features,candidates = frozen_local(bundle,entry,workspace)
                 return probability,features,candidates
             with ValidationCache(bundle).acquire(entry,workspace,produce) as frozen:
@@ -189,7 +202,7 @@ def _validate_case(bundle,entry,workspace,name,*,reuse=True):
         else:
             model = bundle.model if bundle.stage == 'base' else bundle.base
             probability = window_probabilities(entry['image'], model, bundle.spec['patch'], 11,
-                dict(overlap=.5, blend='gaussian', window_batch=1), bundle.device, workspace)
+                options, bundle.device, workspace)
             if bundle.stage == 'local':
                 probability = local_probability(bundle, entry, probability, workspace)
             value = segmentation_statistics(probability, entry['label'], entry['unknown_classes'],

@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +14,12 @@ LABELS = {
 def load_manifest(path, dataset, scope, allow_unassigned=False):
     path = Path(path).resolve(strict=True)
     value = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_manifest_value(value, dataset, scope, allow_unassigned)
+
+
+def load_manifest_value(value, dataset, scope, allow_unassigned=False):
+    # 2026-12-03｜模型未提供｜代码助手1-2：路径展开只修改独立内存视图。
+    value = deepcopy(value)
     if value.get("binding_required"):
         raise ValueError("迁移清单尚未绑定数据目录，请先执行 bind-inputs")
     if value["dataset"] != dataset or value["scope"] != scope:

@@ -7,6 +7,13 @@ from ..artifacts.store import read_json
 from .arrays import open_array
 
 
+def preprocessing_history(entry):
+    for field in ('preprocessing_timing', 'timing'):
+        if field in entry:
+            return deepcopy(entry[field]), 'offline_case_record.'+field
+    return None, 'not_recorded_in_offline_case'
+
+
 class OfflineDataset:
     def __init__(self, root, catalog, cases, dataset):
         self.root, self.catalog, self.cases, self.dataset = root, catalog, cases, dataset

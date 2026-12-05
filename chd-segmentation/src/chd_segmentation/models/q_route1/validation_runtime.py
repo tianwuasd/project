@@ -54,6 +54,13 @@ def case_demand(stage, shape, patch, settings, spacing=None):
     if not settings.get('validation_auto_blocks', True):
         transient = min(transient, settings.get('validation_block_bytes', 64*MIB))
     minimum = min(max(MIB, transient), settings.get('validation_block_bytes', 64*MIB))
+    if stage != 'localizer':
+        from ...prediction.frozen_windows import window_buffer_bytes
+        window = window_buffer_bytes(patch,11)
+        if maximum is not None and maximum < window:
+            raise MemoryError(f'验证最大块不足以容纳单窗口CPU缓冲：至少{window}字节')
+        minimum = max(minimum,window)
+        transient = max(transient,minimum)
     if stage == 'localizer':
         from .training_inputs import input_plan
         if spacing is None:
@@ -124,6 +131,19 @@ def validate_parallel(bundle, dataset, names, rank, common, allocation, gate, de
     spacing = bundle.prepared['plan']['configurations']['3d_fullres']['spacing']
     demand_by_case = {name: case_demand(bundle.stage, shapes[name], bundle.spec['patch'], common['resources'],spacing)
                       for name in names}
+    from .streaming import enabled,stream_plan
+    if enabled(bundle):
+        demand_by_case = {}
+        for name in names:
+            shape = shapes[name]
+            plan = stream_plan(shape,bundle.spec['patch'],min(24,bundle.config['max_candidates']),
+                2**63-1,bundle.config['execution'])
+            features = math.prod(math.ceil(n/32)*2 for n in shape)*64*4
+            compression = bundle.training_cache.settings['compression_chunk_bytes']*16+128*MIB
+            read = features+128**3*192+compression
+            minimum = plan['minimum_bytes']+read
+            demand_by_case[name] = dict(arrays=0,transient=minimum,minimum=minimum,
+                                        desired=plan['quota_bytes']+read)
     demands = [max((demand_by_case[name] for name in group), key=lambda item:item['desired']) if group else None
                for group in groups]
     dataset.clear()

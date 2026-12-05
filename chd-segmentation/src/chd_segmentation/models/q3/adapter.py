@@ -25,7 +25,6 @@ from .space import VESSELS
 from ..q_route1.adapter import allowed
 from ..q_route1.targets import localizer_loss
 from ..q_route1.losses import segmentation_loss
-from ...data.dataset import sample_window
 from .dataset import native_labels,canonical_labels,project_probabilities,export_blocks,case_rows
 
 
@@ -113,9 +112,9 @@ class DenseAdapter(QAdapter):
                 return consume(patient,fields)
 
     def base_fields(self,entry,window,consume):
+        from .training_replay import read_patch
         patient = self.rows[entry['case_id']]['patient']
-        size = self.config['patch']
-        image,label = sample_window(entry,[size]*3,window)
+        image,label = read_patch(entry,window)
         cropped = self.canonical_entry(dict(entry,label=label))
         label = cropped['label']
         support = torch.as_tensor(allowed(label,cropped['unknown_classes'],'chd1282'),device=self.device)[None]
@@ -185,10 +184,19 @@ class DenseAdapter(QAdapter):
             phase=phase,rank_device=str(self.device),rank=torch.distributed.get_rank(),
             run_dir=self.config['run_dir']),16*2**20,self.guard)
 
+    def window_options(self,workspace):
+        from ...prediction.frozen_windows import window_options
+        # 2026-12-02｜GPT-6｜代码助手2｜窗口缓冲使用病例已申请额度，IO块继续独立限制。
+        amount = getattr(workspace,'q3_window_buffer_bytes',0)
+        if not workspace.held_cases or amount<=0:
+            raise ValueError('Q3冻结滑窗需要活动病例中已申请的CPU窗口缓冲')
+        return window_options(self.device,self.spec['patch'],11,workspace.config['resources'],amount)
+
     def candidates(self,entry,workspace):
         from ...prediction.blocks import window_probabilities
+        options = self.window_options(workspace)
         probabilities = window_probabilities(entry['image'],self.base,self.spec['patch'],11,
-            dict(overlap=.5,blend='gaussian',window_batch=1),self.device,workspace)
+            options,self.device,workspace)
         coarse = torch.from_numpy(probabilities)[None]
         with torch.no_grad():
             located = self._locate(self.locator,entry)
@@ -361,7 +369,7 @@ class DenseAdapter(QAdapter):
             with self.workspace(entry,'validation') as workspace,self.case_scope(entry,workspace,self.stage):
                 if self.stage=='base':
                     prob = window_probabilities(entry['image'],self.model,self.spec['patch'],11,
-                        dict(overlap=.5,blend='gaussian',window_batch=1),self.device,workspace)
+                        self.window_options(workspace),self.device,workspace)
                 else:
                     prob,_ = self.predict_admitted(entry,workspace)
                 total,count = 0.,0

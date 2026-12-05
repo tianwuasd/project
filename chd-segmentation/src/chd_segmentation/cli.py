@@ -58,6 +58,8 @@ def main(argv=None):
     predict.add_argument("--inputs")
     predict.add_argument('--checkpoint', choices=('best','latest'))
     predict.add_argument('--preprocessed-source')
+    predict.add_argument('--frozen-prediction',help='已有CHT冻结预测目录')
+    predict.add_argument('--prepared',help='冻结预测模式的真实输入与标签合同')
     predict.add_argument("--case", action="append")
     evaluate = commands.add_parser("evaluate")
     evaluate.add_argument("--config", required=True)
@@ -120,6 +122,10 @@ def main(argv=None):
                 training[key] = value
         overrides.update(resources=resources, training=training)
     if args.command == 'predict':
+        if bool(args.frozen_prediction)!=bool(args.prepared):
+            parser.error('--frozen-prediction与--prepared必须同时指定')
+        if args.frozen_prediction and args.checkpoint is not None:
+            parser.error('冻结预测模式沿原权重选择记录，不再指定--checkpoint')
         if args.checkpoint is not None:
             overrides['prediction'] = dict(checkpoint=args.checkpoint)
         if args.preprocessed_source is not None:
@@ -164,7 +170,11 @@ def main(argv=None):
     elif args.command == "predict":
         with stage(config, "load_prediction_modules"):
             from .prediction.infer import predict
-        result = predict(config, args.output, args.inputs, args.case)
+        if args.frozen_prediction:
+            result = predict(config,args.output,args.inputs,args.case,
+                             frozen_prediction=args.frozen_prediction,prepared_path=args.prepared)
+        else:
+            result = predict(config, args.output, args.inputs, args.case)
     elif args.command == "test":
         with stage(config, "load_test_modules"):
             from .prediction.testing import run_test

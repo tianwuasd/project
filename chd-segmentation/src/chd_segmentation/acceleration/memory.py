@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import math
+import os
 from pathlib import Path
 import threading
 import time
@@ -46,6 +47,23 @@ def alive(record):
         return False
 
 
+def inaccessible_state(member):
+    # Windows退出期间读取内存可先返回AccessDenied，再失去进程身份。
+    try:
+        process = psutil.Process(member['pid'])
+        if process.create_time() != member['birth']:
+            return 'pid_reused'
+        if not process.is_running():
+            return 'exited'
+        if os.name == 'nt' and process.wait(timeout=0) is not None:
+            return 'exited'
+        return 'access_denied'
+    except (psutil.NoSuchProcess, psutil.ZombieProcess):
+        return 'exited'
+    except (psutil.AccessDenied, psutil.TimeoutExpired):
+        return 'access_denied'
+
+
 def registered_members(record):
     members, missing = {}, []
     for member in (record, *record.get("members", [])):
@@ -59,31 +77,34 @@ def registered_members(record):
         except (psutil.NoSuchProcess, psutil.ZombieProcess):
             continue
         except psutil.AccessDenied:
-            missing.append({"pid": member["pid"], "field": "descendants", "reason": "access_denied"})
+            if inaccessible_state(member) == 'access_denied':
+                missing.append({"pid": member["pid"], "birth": member['birth'],
+                                "field": "identity", "reason": "access_denied"})
     return list(members.values()), missing
 
 
-def process_memory(member):
+def process_memory(member, *, full=False):
     result = {**member, "rss_bytes": None, "pss_bytes": None, "uss_bytes": None,
               "accounted_bytes": None, "accounting_metric": None, "missing": []}
     try:
         process = psutil.Process(member["pid"])
         if process.create_time() != member["birth"]:
             return {**result, "state": "pid_reused"}
-        information = process.memory_info()
+        information = process.memory_full_info() if full else process.memory_info()
         for metric in ("rss", "pss", "uss"):
             value = getattr(information, metric, None)
             result[metric + "_bytes"] = value
             if value is None:
                 result["missing"].append({"field": metric + "_bytes", "reason": "unavailable"})
-        result["accounting_metric"] = "rss"
+        result["accounting_metric"] = ('uss' if os.name == 'nt' else 'pss') if full else 'rss'
         result["accounted_bytes"] = result[result["accounting_metric"] + "_bytes"]
         result["state"] = "measured"
     except (psutil.NoSuchProcess, psutil.ZombieProcess):
         result["state"] = "exited"
     except psutil.AccessDenied:
-        result["state"] = "access_denied"
-        result["missing"].append({"field": "memory", "reason": "access_denied"})
+        result["state"] = inaccessible_state(member)
+        if result['state'] == 'access_denied':
+            result["missing"].append({"field": "memory", "reason": "access_denied"})
     return result
 
 
@@ -100,7 +121,7 @@ def aggregate(processes, missing=()):
     return result
 
 
-def fresh_snapshot(records, facts=None):
+def fresh_snapshot(records, facts=None, *, full=False):
     facts = host_capacity() if facts is None else facts
     membership, missing, unique = [], [], {}
     for record in records:
@@ -108,18 +129,22 @@ def fresh_snapshot(records, facts=None):
         membership.append(members)
         missing.append(absent)
         unique.update({(member["pid"], member["birth"]): member for member in members})
-    measured = {key: process_memory(value) for key, value in unique.items()}
+    measured = {key: process_memory(value,full=full) for key, value in unique.items()}
     tasks = []
     for record, members, absent in zip(records, membership, missing):
         rows = [measured[(member["pid"], member["birth"])] for member in members]
         tasks.append({"owner": {"pid": record["pid"], "birth": record["birth"]},
                       "members": members, **aggregate(rows, absent)})
-    return {"time_utc": datetime.now(timezone.utc).isoformat(), "monotonic": time.monotonic(),
+    result = {"time_utc": datetime.now(timezone.utc).isoformat(), "monotonic": time.monotonic(),
             "host": facts, "system": {"used_bytes": facts["host_total_bytes"] - facts["host_available_bytes"],
             "rss_bytes": None, "pss_bytes": None, "uss_bytes": None,
             "missing": "system_capacity_has_no_process_rss_pss_uss"}, "tasks": tasks,
             "project": aggregate(list(measured.values()), [value for values in missing for value in values]),
             "processes": list(measured.values())}
+    if full:
+        for value in (*tasks,result['project']):
+            value['accounting_metric'] = 'uss_sum' if os.name == 'nt' else 'pss_sum'
+    return result
 
 
 def system_headroom(facts, target, reserve):

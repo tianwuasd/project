@@ -98,7 +98,12 @@ class Preparation:
 
     def __init__(self,config,guard,entry,stage=None):
         settings = preparation_options(config.get('cpu_preparation',{}))
-        if settings['max_block_bytes'] is None:
+        if guard.client.handle.resources.get('memory_policy') == 'shared_host_95':
+            if settings['block_bytes'] > 4*2**30 or (settings['max_block_bytes'] is not None and settings['max_block_bytes'] > 4*2**30):
+                raise ValueError('本批准备block_bytes/max_block_bytes不能超过4GiB')
+            if settings['max_block_bytes'] is None:
+                settings['max_block_bytes'] = 4*2**30
+        elif settings['max_block_bytes'] is None:
             settings['max_block_bytes'] = guard.client.handle.state['project_limit_bytes']
         self.guard,self.case_id = guard,entry['case_id']
         self.entry = entry

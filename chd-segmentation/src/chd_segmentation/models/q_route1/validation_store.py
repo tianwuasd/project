@@ -13,11 +13,14 @@ from ...observability.events import event
 
 class ValidationWorkspace(PredictionWorkspace):
     def __init__(self, config, identity, block_bytes, guard=None, *, storage='disk', array_budget_bytes=0, rank=0,
-                 reserved_bytes=0):
+                 reserved_bytes=0, operation='validation'):
+        if operation not in ('validation','prediction'):
+            raise ValueError('工作区日志操作名称无效')
         applied = dict(config, work_root=config['work_root'] or str(Path(config['run_dir']).parent))
         super().__init__(applied, dict(task='q-validation', **identity), block_bytes, guard)
         self.slots = set()
         self.storage, self.array_budget_bytes, self.rank = storage, int(array_budget_bytes), rank
+        self.operation = operation
         self.started = perf_counter()
         self.identity = identity
         self.reserved_bytes = reserved_bytes
@@ -114,10 +117,10 @@ class ValidationWorkspace(PredictionWorkspace):
         now = perf_counter()
         if now - self.last_log < self.config['logging']['heartbeat_seconds'] and completed != total:
             return
-        record = dict(state='running', rank=self.rank, case_id=self.identity.get('case_id'),
+        record = dict(state='running', rank=self.rank, operation=self.operation, case_id=self.identity.get('case_id'),
                       phase=phase, completed=completed, total=total, block_bytes=self.block_bytes,
                       storage=self.storage, seconds=now-self.started, started_monotonic=self.started, **fields)
-        write_json(Path(self.config['run_dir']) / f'validation-rank{self.rank}.json', record, durable=False)
+        write_json(Path(self.config['run_dir']) / f'{self.operation}-rank{self.rank}.json', record, durable=False)
         event(self.config['run_dir'], 'prediction_blocks', **record)
         self.last_log = now
 
@@ -128,8 +131,8 @@ class ValidationWorkspace(PredictionWorkspace):
                 value._mmap.close()
         self.maps.clear()
         self._remove_files()
-        write_json(Path(self.config['run_dir']) / f'validation-rank{self.rank}.json',
-                   dict(state='failed' if error[0] else 'completed', rank=self.rank,
+        write_json(Path(self.config['run_dir']) / f'{self.operation}-rank{self.rank}.json',
+                   dict(state='failed' if error[0] else 'completed', rank=self.rank, operation=self.operation,
                         case_id=self.identity.get('case_id'), seconds=perf_counter()-self.started), durable=False)
         return False
 
