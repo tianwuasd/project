@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import wraps
 import json
@@ -8,9 +9,39 @@ import threading
 from time import perf_counter
 import traceback
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 from ..artifacts.store import require_output,json_dumps
+
+
+_event_guards = {}
+_event_guards_lock = threading.Lock()
+
+
+def _reset_event_guards():
+    global _event_guards, _event_guards_lock
+    _event_guards = {}
+    _event_guards_lock = threading.Lock()
+
+
+if hasattr(os, 'register_at_fork'):
+    os.register_at_fork(after_in_child=_reset_event_guards)
+
+
+@contextmanager
+def _event_lock(path):
+    lock_path = path.parent.resolve()/path.name
+    key = os.path.normcase(str(lock_path))
+    with _event_guards_lock:
+        guard = _event_guards.setdefault(key, threading.RLock())
+    deadline = perf_counter()+30
+    if not guard.acquire(timeout=30):
+        raise Timeout(key)
+    try:
+        with FileLock(str(lock_path), timeout=30, is_singleton=True).acquire(timeout=max(0, deadline-perf_counter())):
+            yield
+    finally:
+        guard.release()
 
 
 def event(directory, kind, console=True, **fields):
@@ -20,8 +51,8 @@ def event(directory, kind, console=True, **fields):
     if directory is not None:
         path = Path(directory) / "events.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        # 所有 rank 和供数进程共用文件锁，轮转与追加构成一次完整操作。
-        with FileLock(str(path.with_suffix(".lock")), timeout=30):
+        # 同路径线程先互斥；进程间文件锁仍覆盖完整轮转和追加。
+        with _event_lock(path.with_suffix('.lock')):
             if path.exists() and path.stat().st_size + len(line.encode("utf-8")) > 16 * 1024 ** 2:
                 for index in range(3, 0, -1):
                     old = path.with_suffix(f".jsonl.{index}")
@@ -77,15 +108,28 @@ class Stage:
 
     def __exit__(self, exception_type, exception, trace):
         if self.enabled:
+            heartbeat_error = None
             if self.interval > 0:
                 self.stop.set()
                 self.executor.shutdown(wait=True)
-                # 日志线程的写入错误也必须传播给调用方。
-                self.future.result()
-            fields = {} if exception is None else {
-                "error_type": exception_type.__name__, "error": str(exception),
-                "traceback": "".join(traceback.format_exception(exception_type, exception, trace))}
-            self.emit("stage_completed" if exception is None else "stage_failed", **fields)
+                heartbeat_error = self.future.exception()
+            primary = exception if exception is not None else heartbeat_error
+            if exception is not None and heartbeat_error is not None:
+                exception.add_note('阶段心跳同时失败：\n'+''.join(traceback.format_exception(heartbeat_error)))
+            fields = {} if primary is None else {
+                'error_type': type(primary).__name__, 'error': str(primary),
+                'traceback': ''.join(traceback.format_exception(primary))}
+            if heartbeat_error is not None:
+                fields['heartbeat_error'] = dict(type=type(heartbeat_error).__name__, message=str(heartbeat_error))
+            if primary is None:
+                self.emit('stage_completed' if primary is None else 'stage_failed', **fields)
+            else:
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix='progress-close') as executor:
+                    log_error = executor.submit(self.emit, 'stage_failed', **fields).exception()
+                if log_error is not None:
+                    primary.add_note('阶段结束日志同时失败：\n'+''.join(traceback.format_exception(log_error)))
+            if exception is None and heartbeat_error is not None:
+                raise heartbeat_error
         return False
 
 
