@@ -58,6 +58,24 @@ DEFAULTS = {
 }
 
 
+# 2026-12-06｜GPT-6｜代码助手2：运行时来源标记不写入可再次加载的配置。
+RUNTIME_METADATA = {'_explicit_preprocessing':'preprocessing','_explicit_prediction':'prediction'}
+
+
+def config_source(config):
+    if not isinstance(config,dict):
+        raise ValueError('配置需要映射类型')
+    source = deepcopy(config)
+    for key,group in RUNTIME_METADATA.items():
+        if key not in source:
+            continue
+        fields = source.pop(key)
+        if not isinstance(fields,list) or any(not isinstance(name,str) for name in fields) or (
+                len(set(fields))!=len(fields) or set(fields)-DEFAULTS[group].keys()):
+            raise ValueError('运行时配置来源标记无效：'+key)
+    return source
+
+
 def _merge(base, override):
     result = deepcopy(base)
     for key, value in override.items():
@@ -74,6 +92,11 @@ def load_config(path, overrides=None):
     path = Path(path).resolve(strict=True)
     content = path.read_text(encoding="utf-8")
     source = json.loads(content) if path.suffix.lower() == ".json" else yaml.safe_load(content)
+    return load_config_value(source,path,overrides)
+
+
+def load_config_value(source,path,overrides=None):
+    path = Path(path).resolve()
     required = {"dataset", "manifest", "pretrained", "work_root", "run_dir"}
     if not isinstance(source, dict) or not required <= source.keys():
         raise ValueError("配置缺少数据集、清单、权重或工作路径")

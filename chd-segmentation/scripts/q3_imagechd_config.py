@@ -81,12 +81,28 @@ def write_config(path,value):
     write_json(path,value)
 
 
+def write_evaluation_config(path,value):
+    # 2026-12-06｜GPT-6｜代码助手2：旧文件仅允许已核实的运行时标记差异。
+    from chd_segmentation.artifacts.store import read_json,write_json
+    from chd_segmentation.config import config_source,load_config_value
+    source = config_source(value)
+    load_config_value(source,path)
+    if path.exists():
+        previous = read_json(path)
+        if config_source(previous)!=source:
+            raise FileExistsError('已有评价配置的科学、路径或资源设置不同，保留原文件：'+str(path))
+        if previous!=source:
+            write_json(path,source)
+        return
+    write_json(path,source)
+
+
 def configure(args,p,saved,prepared):
     from chd_segmentation.artifacts.store import read_json
     from chd_segmentation.models.q3.l1.configure import configure as configure_l1
     from chd_segmentation.models.q3.l1.launch import gpu_configuration
     from chd_segmentation.models.workflow import options
-    from chd_segmentation.config import load_config
+    from chd_segmentation.config import load_config,config_source,load_config_value
     if not p['origin'].exists():
         configure_l1(p['r2']/'local.json',p['r2']/'prepared.json',p['base'],p['run'],p['origin'])
     model = options(p['origin'])
@@ -104,7 +120,6 @@ def configure(args,p,saved,prepared):
     model['prepared_cache'] = dict(model['prepared_cache'],enabled=True,cleanup_after_training=True)
     if model['precision']!=saved['precision']:
         raise ValueError('L1与已冻结r2精度不同')
-    write_config(p['config'],model)
     # 评价入口消费原STU冻结的公共资源配置；模型路线取自真实Q3预测收据。
     frozen = read_json(p['course']/'runs/ImageCHD-STUNet-20261115_fold0/run.json')
     if frozen['prepared']['identity']!=prepared['identity']:
@@ -115,7 +130,9 @@ def configure(args,p,saved,prepared):
         gpu_count=1,gpu_ids=None,min_gpus=None,batch_layout=None,share=False,cpu_processes=1,
         validation_block_bytes=64*2**20,validation_max_block_bytes=None,
         workers=0,max_wait=30,wait_seconds=30,host_max_wait=30)
-    write_config(p['evaluation'],evaluation)
+    load_config_value(config_source(evaluation),p['evaluation'])
+    write_config(p['config'],model)
+    write_evaluation_config(p['evaluation'],evaluation)
     options(p['config'])
     load_config(p['evaluation'])
 
