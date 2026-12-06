@@ -93,7 +93,7 @@ def technical_spec(technical, max_attempts):
         roi = technical['roi']
         if (not isinstance(roi,dict) or set(roi) != {'policy','width_xy','source_data_root','derived_sha256'} or
                 roi['policy'] != 'central-xy-full-z-v1' or type(roi['width_xy']) is not int or
-                roi['width_xy'] not in (256,320) or not Path(roi['source_data_root']).is_absolute() or
+                roi['width_xy'] not in (192,256,320) or not Path(roi['source_data_root']).is_absolute() or
                 set(roi['derived_sha256']) != set(technical['case_ids']) or any(
                     set(hashes) != {'image','label'} or any(not isinstance(value,str) or len(value) != 64 or
                         any(character not in '0123456789abcdef' for character in value) for value in hashes.values())
