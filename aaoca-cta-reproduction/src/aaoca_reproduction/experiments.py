@@ -10,6 +10,7 @@ import numpy as np
 
 from .classification import LABEL_MAPS
 from .data import guard_inputs
+from .exclusions import usable_cases
 from .inputs import save_frozen
 from .records import CLASSIFICATION_TARGET, RELEASE, admit_stage, event, read_json, signature, write_json
 
@@ -196,6 +197,14 @@ def corrected_evaluation_context(config, manifest):
         "diagnoses_sha256": hashlib.sha256(Path(config["diagnoses"]).read_bytes()).hexdigest()})
 
 
+def validate_retrained_patients(rows, training_patients, validation_patients, split):
+    patients = {row["patient_key"] for row in rows}
+    if split == "validation" and not patients.issubset(set(validation_patients)):
+        raise ValueError("阈值选择病例不属于本模型实际验证患者")
+    if split == "test" and patients.intersection(training_patients + validation_patients):
+        raise ValueError("新重训测试病例与本模型训练/验证患者重叠")
+
+
 def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
     from .classification import validate_descriptor
     from .prediction import metrics, predict
@@ -223,12 +232,11 @@ def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
         validate_descriptor(descriptor, "aaoca_present")
     role = "candidate_validation" if split == "validation" else "predict"
     selected = [row for row in manifest["cases"] if row["role"] == role]
+    usable, exclusions = usable_cases(selected, local)
+    if not usable:
+        raise ValueError("所选预测病例均因定位分割缺失或为空而被排除")
     if group == "local_retrained":
-        patients = {row["patient_key"] for row in selected}
-        if split == "validation" and not patients.issubset(set(record["validation_patients"])):
-            raise ValueError("阈值选择病例不属于本模型实际验证患者")
-        if split == "test" and patients.intersection(record["train_patients"] + record["validation_patients"]):
-            raise ValueError("新重训测试病例与本模型训练/验证患者重叠")
+        validate_retrained_patients(usable, record["train_patients"], record["validation_patients"], split)
     root = Path(settings["run_directory"])
     directory = root / ("validation-ensemble" if split == "validation" else "test-ensemble")
     calibration = root / "validation-ensemble" / "calibration.json"
@@ -248,7 +256,8 @@ def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
                     evaluation_role=split, prediction_case_ids=[row["case_id"] for row in selected],
                     prediction_directory=str(directory), decision_threshold=threshold)
     if check:
-        return {"check_only": True, "group": group, "split": split, "members": len(descriptors), "cases": len(selected),
+        return {"check_only": True, "group": group, "split": split, "members": len(descriptors), "cases": len(usable),
+                "requested_cases": len(selected), "skipped": len(exclusions),
                 "device": device, "threshold": threshold, "output": str(directory / "predictions.json")}
     result = predict(local, manifest)
     if split == "validation" and not result["test_only"]:
