@@ -119,9 +119,14 @@ class Preparation:
     def release_pages(self):
         from ...artifacts.cache import release_private_mapping
         import numpy as np
+        flush = getattr(self.executor,'flush_output',None)
+        if flush is not None:
+            flush()
         for value in (self.entry['image'],self.entry.get('label')):
             if isinstance(value,np.memmap):
                 release_private_mapping(value)
+            elif hasattr(value,'release_pages'):
+                value.release_pages()
 
     def report(self,phase,completed,total):
         now = perf_counter()
@@ -174,6 +179,7 @@ class Preparation:
                 continue
             done += sum(job[2] for job in jobs)
             self.release_pages()
+            self.guard.client.release_idle_grant(purpose='q_prepare_blocks_completed',wait=False)
             self.report('blocks',done,total)
 
     def map(self,items,amount,operation,consume):
@@ -195,6 +201,8 @@ class Preparation:
             runner.applied_bytes = amount
             runner.peak_job_bytes = max(runner.peak_job_bytes,amount)
             runner.peak_bytes = max(runner.peak_bytes,amount)
+            self.release_pages()
+            self.guard.client.release_idle_grant(purpose='q_prepare_small_items_completed',wait=False)
             self.report('small_items',total,total)
             return
         while pending:
@@ -209,6 +217,8 @@ class Preparation:
                             raise InterruptedError('Q局部准备等待已取消')
                 continue
             done += len(jobs)
+            self.release_pages()
+            self.guard.client.release_idle_grant(purpose='q_prepare_items_completed',wait=False)
             self.report('items',done,total)
 
 

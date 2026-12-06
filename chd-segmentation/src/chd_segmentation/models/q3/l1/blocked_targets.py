@@ -213,7 +213,11 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
                     with guard.admit(amount,label='q3_l1_target_block'):
                         consume(section,produce(section))
             else:
-                runtime.sections(domain,halo,produce,consume,per_voxel=192)
+                runtime.executor.flush_output = flush
+                try:
+                    runtime.sections(domain,halo,produce,consume,per_voxel=192)
+                finally:
+                    del runtime.executor.flush_output
             flush()
             if reviewed is None:
                 centers = components.centers()

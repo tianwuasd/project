@@ -223,6 +223,9 @@ class ResourceSession:
                         self.capacity,self.cpu_slots,self.gpus = amount,cpu_slots,gpus
                         self.rows = rows
                     self.applied_demand = selected
+                    self.minimum_memory_commitment = selected.memory_bytes
+                    if hasattr(self,'state'):
+                        self.state['minimum_memory_commitment'] = self.minimum_memory_commitment
                     self.applied_plan = dict(layout=applied_layout,supply=plan['supply'])
                     self.world,self.shares = world,shares
                     self.admission_decision = decision
@@ -353,8 +356,9 @@ class ResourceSession:
                 self.condition.notify_all()
 
             if hasattr(self, 'allocation'):
-                from .elastic_memory import grow_memory
+                from .elastic_memory import grow_memory,shrink_idle_memory
                 try:
+                    shrink_idle_memory(self)
                     grow_memory(self, spare)
                 except Timeout:
                     self.state['registry_delayed'] = True
@@ -388,7 +392,9 @@ class ResourceSession:
                 layout=self.requested_layout,plan_generation=0,replanning=False,replan_request=None,replan_result=None,
                 cpu_slots=self.cpu_slots,gpus=self.gpus,world=self.world,shares=self.shares,
                 precision=self.request.resources.get('precision'))
-            self.state.update(claims={},unrealized_bytes=0,waiting={})
+            self.state.update(claims={},unrealized_bytes=0,waiting={},
+                              memory_reclaim_requested=0,memory_reclaim_completed=0,
+                              minimum_memory_commitment=self.minimum_memory_commitment)
             self.state['diagnostics_dir'] = str(self.request.run_dir)
             manager_member = identity(psutil.Process(self.manager._process.pid))
             manager_member['baseline_rss'] = psutil.Process(manager_member['pid']).memory_info().rss

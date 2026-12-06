@@ -13,6 +13,70 @@ from .shared_memory import shared_budget, scope_ids
 from .accounting import resident_bytes
 
 
+def shrink_idle_memory(session):
+    h = session.handle
+    with h.condition:
+        requested = h.state.get('memory_reclaim_requested',0)
+        explicit = requested>h.state.get('memory_reclaim_completed',0)
+        if not explicit and not h.state.get('paused',False):
+            return
+        if h.cancel.is_set() or h.state.get('replanning',False):
+            return
+        if h.resources.get('memory_policy')!='shared_host_95':
+            h.state['memory_reclaim_completed'] = requested
+            h.condition.notify_all()
+            return
+    root = Path(session.request.registry_root)
+    with FileLock(str(root/'.resource.lock'),timeout=0), h.condition:
+        if h.cancel.is_set() or h.state.get('replanning',False):
+            return
+        rows = [row for row in read_json(root/'active.json') if alive(row)]
+        own = next(row for row in rows if row['pid']==session.owner['pid'] and row['birth']==session.owner['birth'])
+        facts = host_capacity()
+        shared = shared_budget(facts,rows,session.owner,members=list(session.members.values()),capacity=session.capacity)
+        previous_shared = shared
+        previous_pressure = list(h.state.get('pressure_reasons',[]))
+        resident = shared['resident_bytes']
+        idle_pool = max(0,h.state['workspace_capacity']-h.state['workspace_reserved'])
+        claims = h.state.get('claims',{})
+        # 保留全部活票据和病例池；真实驻留与已兑现票据采用同一份信用。
+        live = h.state.get('fixed_rss',0)+sum(row['amount'] for row in claims.values())
+        retained = max(resident+h.state['unrealized_bytes'],live)+idle_pool
+        nonfixed = session.applied_demand.memory_bytes-session.applied_demand.fixed_bytes
+        protected = session.minimum_memory_commitment+sum(row['amount'] for row in claims.values()
+            if row['kind']=='ordinary')
+        target = min(session.capacity,max(retained,nonfixed,protected,1))
+        previous = session.capacity
+        if target<previous:
+            generation = h.state['plan_generation']+1
+            own.update(ram_bytes=target,rss_bytes=shared['rss_sum_bytes'],accounted_bytes=resident,
+                memory_scope_ids=scope_ids(facts),accounting_metric=shared['accounting_metric'],plan_generation=generation)
+            write_json(root/'active.json',rows,durable=False)
+            session.rows,session.capacity = rows,target
+            session.applied_demand = replace(session.applied_demand,
+                fixed_bytes=target-nonfixed)
+            h.state.update(capacity=target,plan_generation=generation)
+            shared = shared_budget(facts,rows,session.owner,members=list(session.members.values()),capacity=target)
+        reasons = ['host_reservation_headroom'] if shared['overcommitted'] else []
+        if shared['resident_bytes']>target:
+            reasons.append('task_capacity')
+        h.state.update(shared_memory=shared,new_commit_headroom_bytes=shared['new_commit_headroom_bytes'],
+            task_accounted_bytes=shared['resident_bytes'],task_rss=shared['rss_sum_bytes'],
+            memory_scopes=shared['memory_scopes'],system_headroom_bytes=shared['new_commit_headroom_bytes'],
+            pending_bytes=shared['self_unrealized_bytes']+shared['peer_unrealized_bytes'],
+            headroom=max(0,target-shared['resident_bytes']) if not shared['overcommitted'] else 0,
+            paused=bool(reasons),pressure_reasons=reasons,memory_reclaim_completed=requested)
+        session.allocation.memory_bytes = target
+        session.allocation.applied = session._applied()
+        h.condition.notify_all()
+    if target<previous:
+        event(session.request.run_dir,'memory_capacity_released',previous_bytes=previous,memory_bytes=target,
+            released_bytes=previous-target,retained_live_bytes=live,idle_pool_bytes=idle_pool,
+            live_claim_count=len(claims),shared_memory=shared,pressure_reasons=reasons,
+            previous_pressure_reasons=previous_pressure,previous_shared_memory=previous_shared,
+            minimum_memory_commitment=session.minimum_memory_commitment,protected_commitment_bytes=protected)
+
+
 def memory_floor(state):
     idle = max(0, state['workspace_capacity'] - state['workspace_reserved'])
     used = resident_bytes(state) + state['unrealized_bytes']
@@ -108,10 +172,13 @@ def grow_memory(session, spare):
             headroom=max(0, min(target-rss, spare-peer_pending)),
             paused=bool(pressure), pressure_reasons=pressure)
         if shared is not None:
+            reasons = ['host_reservation_headroom'] if shared['overcommitted'] else []
+            if rss>target:
+                reasons.append('task_capacity')
             h.state.update(new_commit_headroom_bytes=max(0,shared['new_commit_headroom_bytes']-
                            (target-fields['previous_bytes'])),
                 headroom=max(0,target-rss) if not shared['overcommitted'] else 0,
-                paused=shared['overcommitted'],pressure_reasons=['host_reservation_headroom'] if shared['overcommitted'] else [])
+                paused=bool(reasons),pressure_reasons=reasons)
         session.allocation.memory_bytes = target
         session.allocation.applied = session._applied()
         h.condition.notify_all()

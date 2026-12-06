@@ -42,6 +42,11 @@ class CanonicalLabelArray:
         value = self[tuple(slice(None) for _ in self.shape)]
         return value.astype(dtype,copy=True) if dtype is not None else value
 
+    def release_pages(self):
+        from ...artifacts.cache import release_private_mapping
+        if isinstance(self.array,np.memmap):
+            release_private_mapping(self.array)
+
 
 # 2026-11-30｜GPT-6｜代码助手2｜规范标签的许可集合及显式输出通道。
 def canonical_support(label,unknown,*,order=LABELS,parallel=None):

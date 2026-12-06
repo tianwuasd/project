@@ -152,17 +152,20 @@ class BlockExecution:
 
     def _capacity(self, *, block_bytes=None):
         facts, available = self._available()
+        minimum = min(4096, self.settings["block_bytes"])
         flush = getattr(self,'flush_output',None)
-        if flush is not None and available<min(self.bytes,block_bytes or self.bytes):
+        if flush is not None and not facts['paused'] and available<min(self.bytes,block_bytes or self.bytes):
             flush()
             facts, available = self._available()
         if facts["paused"]:
+            self.wanted = max(1,self.wanted//2)
+            self.bytes = max(minimum,self.bytes//2)
             self.workspace.release_pages()
-            with self.guard.admit(0, label="block_pressure_wait", release=self.workspace.release_pages) as ready:
+            self.guard.client.release_idle_grant(purpose='block_pressure_reclaim',wait=True)
+            with self.guard.admit(0, label="block_pressure_wait") as ready:
                 if ready is None:
                     raise MemoryError("病例等待已取消或按配置停止")
             facts, available = self._available()
-        minimum = min(4096, self.settings["block_bytes"])
         factor = 1 if getattr(self.workspace,'expand_memory',False) else 2
         memory_threads = self.ceiling
         if block_bytes is not None:

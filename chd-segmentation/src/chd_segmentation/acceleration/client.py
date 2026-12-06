@@ -45,6 +45,7 @@ class ResourceClient:
 
     def wait_active(self):
         began = monotonic()
+        last_log = -float('inf')
         while True:
             value = self.snapshot()
             if value.cancelled:
@@ -52,10 +53,42 @@ class ResourceClient:
             if not value.paused:
                 return
             limit = memory_wait_limit(self.handle.resources)
-            if limit is not None and monotonic()-began >= limit:
+            timed_out = limit is not None and monotonic()-began >= limit
+            if timed_out or monotonic()-last_log>=15:
+                with self.handle.condition:
+                    record = reservation_snapshot(self.handle.state,0,'active_memory_pressure',
+                        available(self.handle.state),began,limit)
+                emit_reservation_wait(record,timed_out)
+                last_log = monotonic()
+            if timed_out:
                 raise TimeoutError('已持有额度的计算等待达到显式时限')
             if self.handle.cancel.wait(.2):
                 raise InterruptedError('已持有额度的计算已取消')
+
+    def release_idle_grant(self, *, purpose, wait=False):
+        h, began = self.handle, monotonic()
+        record = None
+        with h.condition:
+            token = h.state.get('memory_reclaim_requested',0)+1
+            h.state['memory_reclaim_requested'] = token
+            h.state['memory_reclaim_purpose'] = purpose
+            h.condition.notify_all()
+            while wait and h.state.get('memory_reclaim_completed',0)<token:
+                if h.state.get('monitor_failed'):
+                    raise RuntimeError('资源监控异常结束，停止闲置额度回收')
+                if h.cancel.is_set():
+                    raise InterruptedError('闲置额度回收已取消')
+                limit = memory_wait_limit(h.resources)
+                if limit is not None and monotonic()-began>=limit:
+                    record = reservation_snapshot(h.state,0,purpose,available(h.state),began,limit)
+                    break
+                self._wait(began)
+            result = dict(request=token,completed=h.state.get('memory_reclaim_completed',0),
+                          capacity=h.state['capacity'])
+        if record is not None:
+            emit_reservation_wait(record,True)
+            raise TimeoutError('闲置额度回收等待达到显式时限')
+        return result
 
     @contextmanager
     def _pending(self, token, amount, purpose, kind):
@@ -98,11 +131,12 @@ class ResourceClient:
                     if h.cancel.is_set():
                         raise InterruptedError('资源等待已取消')
                     free = available(h.state,protect_pool=amount_bytes>0)
-                    if not h.state['paused'] and not h.state.get('replanning',False) and amount_bytes <= free and (amount_bytes > 0 or free > 0):
+                    if not h.state['paused'] and not h.state.get('replanning',False) and amount_bytes <= free:
                         h.state['reserved'] += amount_bytes
                         if amount_bytes:
                             add_claim(h.state,token,amount_bytes,'ordinary')
                         acquired = True
+                        self.wait_started = None
                         clear_pending()
                         break
                     limit = memory_wait_limit(h.resources)

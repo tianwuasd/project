@@ -9,7 +9,9 @@ def reservation_snapshot(state, amount, purpose, free, began, limit):
     fields = ('capacity','task_rss','fixed_rss','reserved','unrealized_bytes','workspace_capacity',
               'workspace_reserved','active_readers','reader_slots','paused','replanning','monitor_failed',
               'headroom','project_bytes','system_headroom_bytes','pending_bytes','limited_project_bytes',
-              'project_limit_bytes','sampled_at','sampling_seconds')
+              'project_limit_bytes','sampled_at','sampling_seconds','pressure_reasons','task_accounted_bytes',
+              'memory_policy','new_commit_headroom_bytes','registry_delayed','memory_reclaim_requested',
+              'memory_reclaim_completed','minimum_memory_commitment','shared_memory')
     value = {key:state.get(key) for key in fields}
     claims,waiting = state.get('claims',{}),state.get('waiting',{})
     aggregates = {}
@@ -24,7 +26,9 @@ def reservation_snapshot(state, amount, purpose, free, began, limit):
         elapsed_seconds=monotonic()-began,timeout_seconds=limit,
         sample_age_seconds=monotonic()-state['sampled_monotonic'],
         idle_pool_bytes=max(0,state.get('workspace_capacity',0)-state.get('workspace_reserved',0)),
-        aggregates=aggregates,memory_scopes=state.get('memory_scopes',[]))
+        aggregates=aggregates,memory_scopes=state.get('memory_scopes',[]),
+        live_claims=[dict(token=token,**row) for token,row in claims.items()],
+        waiting_requests=[dict(token=token,**row) for token,row in waiting.items()])
     return state.get('diagnostics_dir'),value
 
 
