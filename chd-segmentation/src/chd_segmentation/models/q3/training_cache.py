@@ -9,6 +9,7 @@ from ..q_route1.candidates import Candidate
 class Q3TrainingCache:
     def __init__(self,config,prepared,stage,parents=None):
         self.compressed = config.get('localizer',{}).get('mode')=='landmark_l1'
+        numerical = {k:config[k] for k in ('tf32','cudnn_benchmark') if config.get(k) is not None}
         if self.compressed:
             from .cache import PreparedCache
             cpu = dict(protocol='q3-l1-cpu-v1',labels=prepared['dataset_json'],plan=prepared['plan'],
@@ -20,6 +21,8 @@ class Q3TrainingCache:
             self.frozen_cache = PreparedCache(config,prepared,'frozen',dict(cpu,settings=config['q3'],
                 localizer=config['localizer'],geometry=target['geometry'],parents=parents,
                 precision=config['precision'],device=config['device']))
+            if numerical:
+                self.frozen_cache.identity = dict(self.frozen_cache.identity,numerical_execution=numerical)
             from .l1.space import coordinate_contract
             coordinates = coordinate_contract(config,prepared)
             if coordinates:
@@ -33,9 +36,16 @@ class Q3TrainingCache:
             parents=parents)
         if 'localizer' in config:
             identity['localizer'] = config['localizer']
+        if numerical:
+            identity['numerical_execution'] = numerical
         self.candidate_type = Candidate
         self.cache = TrainingCache(config,prepared,stage,identity)
         self.pool_cache = TrainingCache(config,prepared,stage,dict(identity,payload='q3-image-fov-pooled-v1')) if stage=='localizer' else None
+
+    def clear(self):
+        if self.compressed:
+            for cache in (self.cache,self.pool_cache,self.frozen_cache):
+                cache.clear()
 
     def pooled(self,entry,produce):
         pooled = math.prod(math.ceil(n/32)*8 for n in entry['image'].shape[1:])
@@ -53,8 +63,7 @@ class Q3TrainingCache:
         # 同时覆盖缓存读取结果及序列化缓冲，不复用病例工作区的预留。
         amount = 2*(44*math.prod(shape)+4*pooled+2**20)
         caching = cache.settings['enabled'] and 0<amount<=cache.limit
-        host = (2*math.prod(math.ceil(n/16) for n in shape)*64*4+
-                2*cache.settings['compression_chunk_bytes']+2**20) if self.compressed else amount
+        host = (2*math.prod(math.ceil(n/16) for n in shape)*64*4+2**20) if self.compressed else amount
         reservation = workspace.guard.admit(host,label='q3_frozen_cache') if caching else nullcontext(True)
         with reservation as ticket:
             if ticket is None:

@@ -105,6 +105,10 @@ def cpu_plan(config, prepared, world, peers=(), stage="train", own=(), estimates
             facts['available_bytes']+credit-r['reserve_ram_bytes'])-pending)
         cores = max(0,max(1,math.floor(facts['cores']*r['cpu_fraction']))-sum(p['cpu_slots'] for p in peers))
     available_budget = budget
+    compute_slots = 0
+    if 'q3' in config and r['device']=='cuda':
+        compute_slots = world*(max(1,min(8,cores//world))-1)
+        cores -= compute_slots
     requested_margin = r.get('memory_margin_fraction', .5)
     margin = requested_margin
     budget = math.floor(budget / (1 + margin))
@@ -114,6 +118,9 @@ def cpu_plan(config, prepared, world, peers=(), stage="train", own=(), estimates
         margin = planned['memory_margin_fraction']
         budget = max(0, int(available_budget)*minimum//planned['memory_bytes']) if minimum else max(0,int(available_budget))
     def finish(result):
+        result['cpu_slots'] += compute_slots
+        if 'q3' in config and r['device']=='cuda':
+            result['compute_threads_per_rank'] = 1+compute_slots//world
         minimum = reserve_margin(result['minimum_bytes'],available_budget,requested_margin)
         result.update(budget_bytes=available_budget, planning_budget_bytes=budget,
                       requested_memory_margin_fraction=requested_margin, memory_margin_fraction=margin,

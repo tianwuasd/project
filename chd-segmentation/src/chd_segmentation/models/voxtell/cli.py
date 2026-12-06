@@ -29,6 +29,11 @@ def main(argv=None):
     prepare.add_argument('--ram-bytes', type=int, default=32*2**30)
     prepare.add_argument('--vram-bytes', type=int, default=20*2**30)
     prepare.add_argument('--cpu-threads', type=int, default=8)
+    prepare.add_argument('--precision',choices=('fp32','bf16'),default='fp32')
+    prepare.add_argument('--tf32',action=argparse.BooleanOptionalAction,default=True)
+    prepare.add_argument('--cudnn-benchmark',action=argparse.BooleanOptionalAction,default=True)
+    prepare.add_argument('--inference-precision',choices=('author','fp32','bf16'),default='author')
+    prepare.add_argument('--accumulation-policy',choices=('auto','cpu','cuda'),default='auto')
     prepare.add_argument('--technical-cases', nargs='+',help='原冻结角色中的1至2例，显式技术协议')
     prepare.add_argument('--data-root',help='技术原件实际根目录；原清单不修改')
     prepare.add_argument('--trainable',choices=('decoders','final_mask_projection'),default='decoders')
@@ -37,6 +42,12 @@ def main(argv=None):
         evaluation.add_argument('--'+name, required=True)
     evaluation.add_argument('--role', choices=('validation', 'test'), default='test')
     evaluation.add_argument('--case', action='append', help='技术子集评价；省略时要求当前角色的完整冻结队列')
+    verification = commands.add_parser('verify-predictions',help='只读核对完整预测合同及所有病例，成功后可直接评价')
+    for name in ('config','prediction-dir'):
+        verification.add_argument('--'+name,required=True)
+    verification.add_argument('--role',choices=('validation','test'),default='test')
+    verification.add_argument('--case',action='append')
+    verification.add_argument('--checkpoint')
     for name in ('train', 'predict'):
         command = commands.add_parser(name, help='默认仅核对；本批许可后使用--execute运行')
         command.add_argument('--config', required=True)
@@ -54,6 +65,9 @@ def main(argv=None):
     if args.command == 'prepare-imagechd':
         from .experiment import prepare as prepare_imagechd
         result = prepare_imagechd(args.root, **{key:value for key,value in vars(args).items() if key not in ('root','command')})
+    elif args.command == 'verify-predictions':
+        from .experiment_evaluation import verify_predictions
+        result = verify_predictions(args.config,args.prediction_dir,role=args.role,names=args.case,checkpoint=args.checkpoint)
     elif args.command == 'evaluate':
         from .experiment_evaluation import evaluate
         result = evaluate(args.config, args.prediction_dir, args.output, role=args.role, names=args.case)
@@ -80,6 +94,7 @@ def main(argv=None):
                       runtime_verified=False, updates=0)
         if 'experiment' in config:
             result.update(counts=record['counts'],experiment_contract=record['contract'],
+                          native_environment=record['native_environment'],
                           split_unit='case',patient_level_verified=False)
         if getattr(args,'resume',False) or getattr(args,'checkpoint',None):
             if 'experiment' not in config:

@@ -1,6 +1,6 @@
 # 2026-12-04，模型未提供，代码助手3：原生实验编排；网络、前处理与完整状态均调用N4接口。
-from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import random
 import shutil
@@ -11,35 +11,25 @@ from uuid import uuid4
 import psutil
 
 from ...artifacts.store import digest, file_digest, read_json, write_json
-from .backend import inspect_backend
+from .backend import configure_torch, inspect_backend
 from .experiment import PROTOCOL, checkpoint_pointer, sampling_order
 from .export import freeze_prediction
 
 
-def predict_case(model, embeddings, case, *, directory, device, boundary, predict):
-    if file_digest(case['image'],boundary=boundary) != case['sha256']['image']:
-        raise ValueError('实际预测CT与冻结原件摘要不同，未执行前向')
+def predict_case(model, embeddings, case, *, directory, device, boundary, predict,
+                 inference_precision='author', accumulation_policy='auto', vram_budget_bytes=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=False)
-    combined, masks, completed, total = None, [], 0, 0
-    for index, target in enumerate(case['targets']):
-        boundary()
-        result = predict(model, image_path=case['image'], text_embeddings=embeddings[:,index:index+1],
-            output_paths=[str(directory/f'class-{target["class_id"]:02d}.nii.gz')],
+    boundary()
+    combined = predict(model, image_path=case['image'], text_embeddings=embeddings,
+            output_paths=[str(directory/f'class-{target["class_id"]:02d}.nii.gz') for target in case['targets']],
             device=device, tile_step_size=.5, progress_callback=boundary,
             geometry_policy=case['native_geometry_policy'],dataset='imagechd',spacing_xyz=case['spacing_xyz'],
             spacing_source=json.dumps(case['spacing_evidence'],sort_keys=True,ensure_ascii=False,separators=(',',':')),
-            source_contract=case['source_contract'])
-        if combined is None:
-            combined = deepcopy(result)
-        elif any(result[key] != combined[key] for key in ('input_sha256','input_shape','input_affine','reader')):
-            raise ValueError('同一原CT的逐query输入或网格发生变化')
-        masks.extend(result['masks'])
-        completed += result['sliding_windows']['completed']
-        total += result['sliding_windows']['total']
-    combined.update(masks=masks, tensor_shape=[len(masks), *combined['tensor_shape'][1:]],
-                    sliding_windows=dict(completed=completed, total=total))
-    combined['inference_policy']['query_execution'] = 'sequential-independent-single-query'
+            source_contract=case['source_contract'],expected_input_sha256=case['sha256']['image'],
+            inference_precision=inference_precision,accumulation_policy=accumulation_policy,
+            vram_budget_bytes=vram_budget_bytes)
+    combined['inference_policy']['query_execution'] = 'joint-multi-query-single-pass'
     if combined['input_sha256'] != case['sha256']['image']:
         raise ValueError('完整预测的实际CT摘要与冻结来源不同')
     return combined
@@ -82,7 +72,8 @@ def execute(payload, worker_identity):
                                          [item['prompt'] for item in config['targets']], device='cpu')
     device = torch.device(native['training']['device'])
     if device.type == 'cuda':
-        torch.cuda.init()
+        configure_torch(torch, device, native['training']['precision'], config['experiment'].get('execution',
+            dict(matmul_tf32=False,cudnn_tf32=True,cudnn_benchmark=False)))
         torch.cuda.reset_peak_memory_stats(device)
     print(json.dumps(dict(event='native_model_loading', worker_identity=worker_identity, device=str(device))), flush=True)
     restored = None
@@ -105,7 +96,9 @@ def execute(payload, worker_identity):
         native_model_loaded=True, backend_commit=payload['backend_commit'], precision=native['training']['precision'],
         input_patch_size=[192]*3, cases=[], updates=0, validation_cases=0, checkpoint=None,
         split_unit='case',scope='technical' if 'technical' in config['experiment'] else 'formal',
+        input_extent='source_array_roi' if 'roi' in config['experiment'].get('technical',{}) else 'source_full_volume',
         patient_level_verified=False, experiment_contract=payload['experiment_contract'])
+    inference = config['experiment'].get('execution',dict(inference_precision='author',accumulation_policy='cpu'))
     if payload['action'] == 'train':
         result.update(train(model, embeddings, payload, boundary, predict_native_nifti, restored))
     else:
@@ -115,7 +108,9 @@ def execute(payload, worker_identity):
         result.update(training_scope='inference_only', trainable_parameters=0)
         for case in payload['cases']:
             prediction = predict_case(model, embeddings, case, directory=root/case['case_id'],
-                                      device=device, boundary=boundary, predict=predict_native_nifti)
+                device=device,boundary=boundary,predict=predict_native_nifti,
+                inference_precision=inference['inference_precision'],accumulation_policy=inference['accumulation_policy'],
+                vram_budget_bytes=config['estimated_vram_bytes'])
             result['cases'].append(dict(case_id=case['case_id'], label_ids=[item['class_id'] for item in case['targets']],
                                        prediction=prediction, sliding_windows=prediction['sliding_windows']))
     memory = psutil.Process().memory_info()
@@ -123,20 +118,25 @@ def execute(payload, worker_identity):
         process_peak_working_set_bytes=getattr(memory,'peak_wset',None),
         torch_peak_allocated_bytes=torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
         torch_peak_reserved_bytes=torch.cuda.max_memory_reserved(device) if device.type == 'cuda' else None,
-        runtime_environment=dict(python=sys.version.split()[0], torch=torch.__version__, numpy=np.__version__, device=str(device)))
+        runtime_environment=dict(python=sys.version.split()[0], torch=torch.__version__, numpy=np.__version__, device=str(device),
+            cpu_threads=torch.get_num_threads(),matmul_tf32=torch.backends.cuda.matmul.allow_tf32,
+            cudnn_tf32=torch.backends.cudnn.allow_tf32,cudnn_benchmark=torch.backends.cudnn.benchmark,
+            thread_environment={key:os.environ.get(key) for key in ('OMP_NUM_THREADS','MKL_NUM_THREADS',
+                'OPENBLAS_NUM_THREADS','NUMEXPR_NUM_THREADS','ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS')}))
     write_json(root/'result.json', result)
 
 
 def train(model, embeddings, payload, boundary, predict, restored):
     import torch
     from hc06.native_experiment import NativeExperimentSession
-    from hc06.native_io import prepare_native_patch
     from .experiment_evaluation import aggregate, case_counts
+    from .training_supply import PreparedSupply
 
     config, native, root = payload['config'], payload['native'], Path(payload['output'])
     spec, contract = config['experiment'], payload['experiment_contract']
     native_contract = dict(protocol=PROTOCOL, scientific_sha256=contract)
     training = native['training']
+    inference = spec.get('execution',dict(inference_precision='author',accumulation_policy='cpu'))
     device = next(model.parameters()).device
     sources = {case['case_id']:case for case in native['cases']}
     pairs = [(case['case_id'], target['label_id']) for case in native['cases'] if case['role'] == 'train'
@@ -150,6 +150,7 @@ def train(model, embeddings, payload, boundary, predict, restored):
     invocation = uuid4().hex
     restore_verification = None
     last_committed = None
+    supply = None
 
     def save(*, best=False):
         nonlocal last_save,last_committed
@@ -190,6 +191,8 @@ def train(model, embeddings, payload, boundary, predict, restored):
                 raise ValueError('训练期间实际输入文件发生变化')
 
     def validate():
+        if supply is not None:
+            supply.clear()
         pending = state['pending_validation']
         if pending != session.updates:
             raise ValueError('待验证阶段与实际恢复更新数不同')
@@ -200,9 +203,10 @@ def train(model, embeddings, payload, boundary, predict, restored):
         records = []
         try:
             for binding in payload['validation_cases']:
-                check_source(sources[binding['case_id']], label=True)
                 predicted = predict_case(model, embeddings, binding, directory=folder/binding['case_id'],
-                                          device=device, boundary=boundary, predict=predict)
+                    device=device,boundary=boundary,predict=predict,
+                    inference_precision=inference['inference_precision'],accumulation_policy=inference['accumulation_policy'],
+                    vram_budget_bytes=config['estimated_vram_bytes'])
                 receipt = freeze_prediction(predicted, binding, output=folder/binding['case_id'],
                     work_root=config['work_root'], protected=[config['manifest'],config['cohort'],*payload['config'].get('protected',[])],
                     model_identity=dict(contract=contract, update=session.updates),
@@ -220,6 +224,7 @@ def train(model, embeddings, payload, boundary, predict, restored):
             metric = dict(update=session.updates, experiment_contract=contract,classes=by_class, macro_mean_dice=score,
                           cases=records, seconds=monotonic()-mark, source_role='validation', split_unit='case',
                           metric=spec['validation'],scope='technical' if 'technical' in spec else 'formal',
+                          input_extent='source_array_roi' if 'roi' in spec.get('technical',{}) else 'source_full_volume',
                           patient_level_verified=False)
             metric_path = root/'validation'/(folder.name+'.json')
             write_json(metric_path, metric)
@@ -286,6 +291,7 @@ def train(model, embeddings, payload, boundary, predict, restored):
             raise ValueError('绝对更新停止点小于当前检查点进度')
         if state['pending_validation'] is not None:
             validate()
+        supply = PreparedSupply(config,sources,pairs,device=device,check_source=check_source,boundary=boundary)
         with (root/'training-events.jsonl').open('a' if payload['resume'] else 'x', encoding='utf-8') as log:
             while session.updates < stop:
                 boundary()
@@ -293,15 +299,12 @@ def train(model, embeddings, payload, boundary, predict, restored):
                 if not 0 <= state['cursor'] < len(order):
                     raise ValueError('训练采样游标越界')
                 name, label_id = order[state['cursor']]
-                case = sources[name]
-                check_source(case, label=True)
-                crop_seed = int(digest([config['seed'],state['epoch'],state['cursor'],name,label_id])[:8],16)
-                batch, geometry = prepare_native_patch(case['image'],case['label'],label_ids=[label_id],known=[True],
-                    annotation_coverage=case['annotation_coverage'], crop_seed=crop_seed,
-                    ignore_label_ids=case['ignore_label_ids'],
-                    geometry_policy=case['geometry_policy'],dataset=case['dataset'],
-                    spacing_xyz=case['spacing_xyz'],spacing_source=case['spacing_source'],
-                    source_contract=case['source_contract'])
+                prepared = supply.take(session.attempts,spec['max_attempts'])
+                if (prepared['epoch'],prepared['cursor'],prepared['name'],prepared['label_id']) != (
+                        state['epoch'],state['cursor'],name,label_id):
+                    raise ValueError('预取的确定性采样位置与已提交游标不同')
+                batch,geometry,crop_seed = prepared['batch'],prepared['geometry'],prepared['crop_seed']
+                del prepared
                 batch = {key:value.to(device,non_blocking=True) for key,value in batch.items()}
                 biases = {name:parameter for name,parameter in model.named_parameters() if 'technical' in spec and
                     parameter.requires_grad and name.startswith('project_to_decoder_channels.0.') and name.endswith('.bias')}
@@ -339,6 +342,15 @@ def train(model, embeddings, payload, boundary, predict, restored):
             validation_cases_planned=len(payload['validation_cases']),restore_verification=restore_verification,
             checkpoint=dict(path=str(root/'checkpoints.json'),optimizer_rng_saved=True),
             best_update=state['best_update'],best_score=state['best_score'],sampling_state=state,
+            supply=dict(cache_hits=supply.hits,volume_loads=supply.loads,evictions=supply.evictions,
+                        max_resident_bytes=supply.max_bytes,peak_resident_bytes=supply.peak_resident_bytes,
+                        peak_cached_cases=supply.peak_cached_cases,load_seconds=supply.load_seconds,
+                        patch_bytes=supply.patch_bytes,patch_reservation_bytes=supply.patch_reservation_bytes,
+                        sample_seconds=supply.sample_seconds,sample_threads=sorted(supply.sample_threads),prefetch_workers=2),
             technical_stop='technical' in spec or session.updates < spec['updates'],cases=[])
     finally:
-        session.close()
+        try:
+            if supply is not None:
+                supply.close()
+        finally:
+            session.close()

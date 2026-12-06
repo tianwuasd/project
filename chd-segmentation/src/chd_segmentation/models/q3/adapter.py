@@ -19,7 +19,7 @@ from .candidates import extend_candidates
 from .dense import DenseModel
 from .space import LABELS,channel_order,patient_affine
 from .evidence import aggregate,export_value
-from .supervision import field_losses
+from .supervision import field_losses,prepare_field_supervision
 from .anatomy import FIELDS,SUPPORT_KEYS
 from .space import VESSELS
 from ..q_route1.adapter import allowed
@@ -59,6 +59,7 @@ class DenseAdapter(QAdapter):
         super().__init__(config,prepared,stage,initialize,parent_states)
         if stage=='local':
             self.model = DenseModel(self.settings,LABELS).to(self.device)
+            self.model.backbone_precision = config['precision']
             for key,state in parent_states.items():
                 self.parent_models[key]['q3_parent_sha256'] = state['q3_parent_sha256']
         self.sample_cursor = 0
@@ -172,6 +173,39 @@ class DenseAdapter(QAdapter):
             self.reference = reference_cases(self.settings['reference_file'])
             if self.reference.keys()-set(names):
                 raise ValueError('局部训练参考文件只能登记当前训练患者')
+            if self.q3_cache.compressed and self.q3_cache.frozen_cache.settings['enabled']:
+                from ..workflow import stage_case_names
+                ordered = stage_case_names(self.config,self.prepared,'local')
+                rank,world = torch.distributed.get_rank(),torch.distributed.get_world_size()
+                selected = ordered[rank::world]
+                # 公共供数计划先登记各rank的真实份额，分片之间不逐例互等。
+                with dataset.gate.condition:
+                    dataset.gate.quotas[rank] = len(selected)
+                    dataset.gate.condition.notify_all()
+                dataset.gate.ready.wait(rank,'q3-frozen-warmup-plan',self.device)
+                previous = dataset.mode,dataset.position
+                dataset.mode,dataset.position = 'candidate_shard',0
+                try:
+                    for name in selected:
+                        entry = dataset.get(name)
+                        with torch.no_grad(),torch.autocast(self.device.type,dtype=torch.bfloat16,
+                                enabled=self.config['precision']=='bf16'),self.workspace(entry,'warmup') as workspace,self.case_scope(entry,workspace,'local'):
+                            with self.q3_cache.candidates(entry,workspace,lambda:self.candidates(entry,workspace)):
+                                pass
+                        del entry
+                finally:
+                    dataset.mode,dataset.position = previous
+                torch.distributed.barrier()
+
+    def clear_frozen(self):
+        super().clear_frozen()
+        if self.q3_cache is not None:
+            self.q3_cache.clear()
+
+    def release_samples(self,batch):
+        for record in batch:
+            if isinstance(record[3],dict) and 'retained' in record[3]:
+                record[3]['retained'].close()
 
     def sample(self,dataset,names,rng):
         if self.stage!='local':
@@ -221,7 +255,7 @@ class DenseAdapter(QAdapter):
     def case_affine(self,entry,start):
         return patient_affine(entry,start,self.rows[entry['case_id']])
 
-    def local_input(self,entry,probability,features,candidate,index,correction=None):
+    def local_tensors(self,entry,probability,features,candidate):
         size = self.config['local_size']
         start = tuple(int(np.floor(c-(size-1)/2+.5)) for c in candidate.center)
         image = entry['image']
@@ -229,11 +263,18 @@ class DenseAdapter(QAdapter):
         inputs[:,1:12] = inputs[:,[1+CLASSES.index(label) for label in LABELS]]
         context = sample_context(features,candidate.center,samples=size//8)
         affine = self.case_affine(entry,start)
-        with torch.autocast(self.device.type,enabled=False):
-            out = self.model(inputs.to(self.device),context.to(self.device),editable.to(self.device),affine,str(index),
-                             features.mean((2,3,4)).to(self.device),correction)
+        return inputs,editable,start,affine,context
+
+    def forward_local(self,tensors,global_context,index,correction=None):
+        inputs,editable,start,affine,context = tensors
+        out = self.model(inputs.to(self.device),context.to(self.device),editable.to(self.device),affine,str(index),
+                         global_context.to(self.device),correction)
         out['base'] = inputs[:,1:12]
         return out,editable,start,affine
+
+    def local_input(self,entry,probability,features,candidate,index,correction=None):
+        return self.forward_local(self.local_tensors(entry,probability,features,candidate),
+                                  features.mean((2,3,4)),index,correction)
 
     def allowed_native(self,label,unknown):
         if not ((label>=-1)&(label<len(self.native))).all():
@@ -244,23 +285,51 @@ class DenseAdapter(QAdapter):
         support[:,label==-1] = True
         return support
 
-    def local_fields(self,entry,rng,consume):
+    def local_label(self,entry,candidate,start):
+        size = self.config['local_size']
+        axes = [np.clip(np.arange(s,s+size),0,n-1) for s,n in zip(start,entry['label'].shape)]
+        return entry['label'][np.ix_(*axes)]
+
+    def local_unannotated(self,entry):
+        return ()
+
+    def prepare_local_sample(self,entry,rng):
+        patient = self.rows[entry['case_id']]['patient']
         with self.workspace(entry,'train') as workspace,self.case_scope(entry,workspace,'local'),self.q3_cache.candidates(
                 entry,workspace,lambda:self.candidates(entry,workspace)) as (coarse,features,_,candidates):
             if not candidates:
-                return consume(self.rows[entry['case_id']]['patient'],{})
+                return dict(patient=patient,empty=True)
             index = int(rng.integers(len(candidates)))
             with workspace.boundary():
-                out,edit,start,affine = self.local_input(entry,coarse,features,candidates[index],index)
-            name = entry['case_id']
-            size = self.config['local_size']
-            axes = [np.clip(np.arange(s,s+size),0,n-1) for s,n in zip(start,entry['label'].shape)]
-            label = entry['label'][np.ix_(*axes)]
+                tensors = self.local_tensors(entry,coarse,features,candidates[index])
+            _,edit,start,affine,_ = tensors
+            label = self.local_label(entry,candidates[index],start)
             from .cpu_prepare import label_support
-            allowed = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage,self.native)
-            fields = field_losses(out,allowed,edit.to(self.device),affine,
-                                  LABELS,self.reference.get(name,{}),self.settings)
-            return consume(self.rows[name]['patient'],fields)
+            support = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage,self.native)
+            geometry = prepare_field_supervision(support,edit,affine,LABELS,self.settings,self.local_unannotated(entry))
+            return dict(patient=patient,empty=False,tensors=tensors,geometry=geometry,index=index,
+                        global_context=features.mean((2,3,4)),reference=self.reference.get(entry['case_id'],{}))
+
+    def prepared_local_fields(self,sample,consume):
+        if sample['empty']:
+            return consume(sample['patient'],{})
+        from .resources import active_resources
+        voxels = self.config['local_size']**3
+        host = voxels*(1152 if self.device.type=='cpu' else 128)
+        with active_resources(self.guard,self.device,host,voxels*1024,'q3_local_replay'):
+            out,edit,_,affine = self.forward_local(sample['tensors'],sample['global_context'],sample['index'])
+            fields = field_losses(out,None,edit.to(self.device),affine,LABELS,sample['reference'],self.settings,
+                                  prepared=sample['geometry'])
+            return consume(sample['patient'],fields)
+
+    def local_fields(self,entry,rng,consume):
+        from .retention import RetainedPayload
+        retained = RetainedPayload(self.guard,self.prepare_local_sample(entry,rng),'q3_local_sample',
+                                   release=self.q3_cache.clear)
+        try:
+            return self.prepared_local_fields(retained.value,consume)
+        finally:
+            retained.close()
 
     def predict(self,entry,prompts=None,internal=False,workspace=None,*,correction=None,fixed_candidates=None):
         if workspace is None:
@@ -351,9 +420,10 @@ class DenseAdapter(QAdapter):
         margin = self.config['local_size']//8
         return delta,tuple(s+margin for s in start),weight
 
-    def validate(self,dataset,names):
-        values = {}
+    def validation_records(self,dataset,names):
+        records = {}
         for name in names:
+            record = records[name] = dict(patient=self.rows[name]['patient'],fields={})
             entry = dataset.get(name)
             if self.stage=='localizer':
                 canonical = self.canonical_entry(entry)
@@ -362,7 +432,7 @@ class DenseAdapter(QAdapter):
                     if mask.any():
                         logits = self._locate(self.model,entry)['logits']
                         value = localizer_loss(logits.float(),target,mask)
-                        values.setdefault(self.rows[name]['patient'],[]).append(float(value))
+                        record['fields']['loss'] = [float(value),1]
                 continue
             from ...prediction.blocks import window_probabilities
             from ..stunet.streaming import tiles
@@ -389,5 +459,16 @@ class DenseAdapter(QAdapter):
                         total -= lp.sum(dtype=np.float64)
                         count += len(lp)
                 if count:
-                    values.setdefault(self.rows[name]['patient'],[]).append(total/count)
+                    record['fields']['loss'] = [total/count,1]
+        return records
+
+    def validation_result(self,records):
+        values = {}
+        for record in records.values():
+            if record['fields']:
+                value,n = record['fields']['loss']
+                values.setdefault(record['patient'],[]).append(value/n)
         return float(np.mean([np.mean(v) for v in values.values()])) if values else None
+
+    def validate(self,dataset,names):
+        return self.validation_result(self.validation_records(dataset,names))

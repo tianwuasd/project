@@ -7,7 +7,6 @@ from ..adapter import DenseAdapter
 from ..resources import admit_case
 from .resources import budget
 from ..space import LABELS,to_mm
-from ..supervision import field_losses
 from ...q_route1.events import CLASSES
 from .config import overrides,NAMES,VERSION
 from .network import LocalizerL1
@@ -119,33 +118,18 @@ class LandmarkAdapter(DenseAdapter):
                                 probabilities,self.config['max_candidates'])
         return coarse,features,candidates,candidates
 
-    def local_input(self,entry,probability,features,candidate,index,correction=None):
+    def local_tensors(self,entry,probability,features,candidate):
         inputs,editable,start,affine,context = local_inputs(entry,probability,features,candidate,
             self.rows[entry['case_id']],self.config['local_size'])
         inputs[:,1:12] = inputs[:,[1+CLASSES.index(label) for label in LABELS]]
-        with torch.autocast(self.device.type,enabled=False):
-            out = self.model(inputs.to(self.device),context.to(self.device),editable.to(self.device),affine,str(index),
-                             features.mean((2,3,4)).to(self.device),correction)
-        out['base'] = inputs[:,1:12]
-        return out,editable,start,affine
+        return inputs,editable,start,affine,context
 
-    def local_fields(self,entry,rng,consume):
-        with self.workspace(entry,'train') as workspace,self.case_scope(entry,workspace,'local'),self.q3_cache.candidates(
-                entry,workspace,lambda:self.candidates(entry,workspace)) as (coarse,features,_,candidates):
-            patient = self.rows[entry['case_id']]['patient']
-            if not candidates:
-                return consume(patient,{})
-            index = int(rng.integers(len(candidates)))
-            with workspace.boundary():
-                out,edit,_,affine = self.local_input(entry,coarse,features,candidates[index],index)
-            from ..cpu_prepare import label_support
-            label = local_labels(entry,candidates[index],self.config['local_size'])
-            support = label_support(self.config,self.guard,entry,label,entry['unknown_classes'],self.stage,self.native)
-            from ..dataset import unannotated_labels
-            missing = unannotated_labels(self.native,entry['unknown_classes']) if self.prepared['dataset']=='imagechd' else ()
-            fields = field_losses(out,support,edit.to(self.device),affine,
-                                  LABELS,self.reference.get(entry['case_id'],{}),self.settings,unannotated=missing)
-            return consume(patient,fields)
+    def local_label(self,entry,candidate,start):
+        return local_labels(entry,candidate,self.config['local_size'])
+
+    def local_unannotated(self,entry):
+        from ..dataset import unannotated_labels
+        return unannotated_labels(self.native,entry['unknown_classes']) if self.prepared['dataset']=='imagechd' else ()
 
     def fusion_region(self,delta,weight,start,candidate):
         return fusion_region(delta,weight,start,candidate,self.config['local_size'])
@@ -198,11 +182,12 @@ class LandmarkAdapter(DenseAdapter):
             confidence='uncalibrated',names=list(NAMES),proxy_tasks=[0,1,2,3,4])
         return result,evidence
 
-    def validate(self,dataset,names):
+    def validation_records(self,dataset,names):
         if self.stage!='localizer':
-            return super().validate(dataset,names)
-        patients = {}
+            return super().validation_records(dataset,names)
+        records = {}
         for name in names:
+            record = records[name] = dict(patient=self.rows[name]['patient'],fields={})
             entry = dataset.get(name)
             with self.workspace(entry,'validation') as workspace,self.case_scope(entry,workspace,'localizer'):
                 target = self.locator_targets(self.canonical_entry(entry))
@@ -211,10 +196,19 @@ class LandmarkAdapter(DenseAdapter):
                 target = {k:v.to(self.device) if isinstance(v,torch.Tensor) else v for k,v in target.items()}
                 located = self._locate(self.model,entry)
                 fields = losses(located['logits'],located['offset'],target)
-                weights = self.weights(None)
                 for key,(value,n) in fields.items():
-                    row = patients.setdefault(key,{}).setdefault(self.rows[name]['patient'],[0.,0])
-                    row[0] += float(value)
-                    row[1] += n
+                    record['fields'][key] = [float(value),n]
+        return records
+
+    def validation_result(self,records):
+        if self.stage!='localizer':
+            return super().validation_result(records)
+        patients = {}
+        for record in records.values():
+            for key,(value,n) in record['fields'].items():
+                row = patients.setdefault(key,{}).setdefault(record['patient'],[0.,0])
+                row[0] += value
+                row[1] += n
+        weights = self.weights(None)
         return sum(weights[k]*float(np.mean([s/n for s,n in values.values()]))
                    for k,values in patients.items()) if patients else None

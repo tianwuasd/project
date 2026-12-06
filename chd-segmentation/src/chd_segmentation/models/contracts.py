@@ -6,12 +6,20 @@ RUNTIME_FIELDS = {'run_dir','threads','dependency_root','official_root','executi
     'device','logging','checkpoint_dir','attempt_ledger','save_every_updates','save_every_seconds','distributed_backend',
     'training_cache','resume_budget','cpu_preparation','prepared_cache'}
 INFERENCE_FIELDS = ('model','method','max_candidates','patch','local_size','frames','resolution','seed','gray_window')
+NUMERICAL_FIELDS = ('precision','tf32','cudnn_benchmark')
+
+
+def numerical_settings(config):
+    return dict(precision=config.get('precision','fp32'),tf32=config.get('tf32'),
+                cudnn_benchmark=config.get('cudnn_benchmark'))
 
 
 def resume_contract(config,prepared,stage):
     from .workflow import stage_case_names,training_names
     names = stage_case_names(config,prepared,stage)
-    return dict(settings={key:value for key,value in config.items() if key not in RUNTIME_FIELDS|{'input_source'}},
+    settings = {key:value for key,value in config.items() if key not in RUNTIME_FIELDS|{'input_source'}}
+    settings.update(numerical_settings(config))
+    return dict(settings=settings,
         dataset=prepared['dataset'],dataset_json=prepared['dataset_json'],scope=prepared['scope'],
         training_names=training_names(config,prepared,stage),consumed_names=names,
         cases=[{key:row.get(key) for key in ('case_id','roles','patient','unknown_classes','ignore_label_ids')}
@@ -40,10 +48,15 @@ def inference_settings(config):
     keys = (*INFERENCE_FIELDS,'input_source') + (('q3',) if 'q3' in config else ())
     if 'localizer' in config:
         keys += ('localizer',)
-    return {key:deepcopy(config[key]) for key in keys}
+    value = {key:deepcopy(config[key]) for key in keys}
+    if 'q3' in config:
+        value['numerical_policy'] = numerical_settings(config)
+    return value
 
 
 def frozen_inference_config(config,saved):
+    if 'q3' in config and numerical_settings(config) != numerical_settings(saved):
+        raise ValueError('预测数值策略与固定模型快照不同')
     if config.get('localizer')!=saved.get('localizer'):
         raise ValueError('预测定位器模式与固定模型快照不同')
     if config.get('q3')!=saved.get('q3'):

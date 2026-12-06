@@ -252,7 +252,7 @@ def patient_summary(cases,rows,seed):
 
 
 def evaluate_evidence(evidence, reference, settings):
-    if evidence.get('coordinates',{}).get('space')=='author_local_mm':
+    if reference and evidence.get('coordinates',{}).get('space')=='author_local_mm':
         raise ValueError('作者工作坐标预测不能直接与独立RAS毫米参考评价')
     if 'experiment' in evidence:
         standard = evaluate_evidence(evidence['baseline'],reference,settings)

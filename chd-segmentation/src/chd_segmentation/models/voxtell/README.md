@@ -1,6 +1,6 @@
 # 2026-12-02_模型未提供_代码助手3_CHT原生VoxTell适配
 
-日期：2026-12-02，更新2026-12-05，Asia/Shanghai。模型：模型未提供；身份：代码助手3。外部原生实现固定为N4的366ed89a2d06573546bfd3ccac2d5acaeea282a4，十二份运行文件按SHA256核验，具体清单见backend.py。N5编排作者读取、原解码器训练、权重导出和预测接口。
+日期：2026-12-02，更新2026-12-06，Asia/Shanghai。模型：模型未提供；身份：代码助手3。外部原生实现固定为N4的4d01cbdf9616c89d818d25300dbeaf4f76fd127b，十二份运行文件按SHA256核验，具体清单见backend.py。N5编排作者读取、原解码器训练、权重导出和预测接口。
 
 公共注册由N2维护：`models.voxtell.cli.main(argv=None)`。train/predict默认只做元数据核对，--execute才会准入资源并启动指定Python中的模型工作进程。没有experiment字段时保持有限诊断协议，累计尝试及成功更新各最多2次；可显式--save-weights保存约1.8GB完整原生权重，该诊断权重不含optimizer/RNG恢复状态。显式ImageCHD实验协议增加prepare-imagechd、完整decoder训练/恢复与独立evaluate，完整配置、来源和命令见[ImageCHD实验接口](../../../../docs/VOXTELL_IMAGECHD.md)。本机两例技术批次已通过两次局部投影更新、真实状态保存/新进程恢复、pending补验证及末次七类验证/提交，逐类Dice及计算计数已保存核对；完整decoder及双卡仍未验证。
 
@@ -63,3 +63,15 @@ python -B run.py models voxtell predict --config <本批私有配置> --output <
 本批总636.422秒，组USS采样峰4,874,874,880B；Torch allocated/reserved峰8,051,910,144/10,817,110,016B，物理显存峰未独立测量。主进程及九个捕获成员按出生身份确认退出、资源登记为空；结束清单497文件3,592,234,373B自动清理，临时根不存在，正式仅保留脱敏报告、指标计数和日志。旧f8/d360失败记录保持；本批没有第三次模型调用。
 
 既有两例CPU共享索引读取、方向/crop/pad和监督分母已有实际证据；本机单query原空间预测写出已有上述实际证据。完整decoders/all反向、CPU完整模型、Linux/NCCL、多卡、有限诊断权重单独导出往返、不中断与恢复训练数值等价仍未测。ImageCHD两次局部更新及恢复验证不等于完整decoder继续训练已通过。父信号上下文已实际signal.raise_signal(SIGTERM)，确认SystemExit143与处理器恢复，不等于完整模型信号中断恢复通过。新的具体批次不得复用旧额度；服务器源码、环境、权重、配置及实际授权须按目标路径准备，本轮服务器保持原状态，通用代码由负责人统一发布。
+
+## 2026-12-06_模型未提供_代码助手3_性能接口
+
+ImageCHD完整七query一次调用原生预测，输出保持七份独立二值掩膜及完整冻结记录。新配置将训练precision、TF32/cuDNN benchmark、预测网络精度与累加policy写入科学合同；不提供execution的旧配置保留旧运算开关。固定FP32对照须显式--precision fp32 --no-tf32 --no-cudnn-benchmark --inference-precision fp32 --accumulation-policy cpu；author推断保持作者CUDA FP16 autocast。BF16/TF32或GPU累加属于不同运算配方，不声称与固定FP32逐位等价，恢复还核原生实际runtime identity。
+
+训练PreparedSupply按绝对attempt生成相同epoch/cursor/query/crop_seed，使用字节LRU和双线程补丁预取。整卷驻留上限为workspace_bytes的75%，新卷载入前核头信息工作区并逐出无租用的LRU记录；源大小/mtime变化直接失败。整卷只读，补丁独立copy并在CUDA下pin；预取不访问全局RNG。验证前和退出时等待/清空预取队列，退出释放整卷。记录实际load/hit/eviction、驻留字节和供数时间。
+
+check在实际模型解释器中核Python/Torch、voxtell/nnunetv2和工程依赖、CUDA/BF16条件，不加载模型；CHT前端和独立评价仍要求Python>=3.11。verify-predictions对已有summary、全部病例receipt、模型/科学合同、七类query、输入和掩膜摘要作只读核验；成功后脚本跳过预测直接评价。评价使用已核文件stamp消除同命令重复SHA，按实际工作区及CPU配额并行病例，保持顺序汇总。固定SHA安装优先使用本地完整Git对象，远端main可继续推进；仅清理本次新建且校验失败的release目录。新性能路径的真实数值、预取恢复和资源证据以本轮正式报告为准，历史12月5日结果保留原版本范围。
+
+2026-12-06，模型未提供，代码助手3：71dd432d与原生4d01cbdf在固定FP32、关闭TF32/benchmark、CPU FP16累加条件下完成320×320/full-z技术输入的七类联合冻结及独立Dice，原权重宏平均0.7713061。两次真实final_mask_projection更新、一次新进程恢复的四组RNG/800元素探针、pending补验证和末验证均有worker结果、真实检查点与逐类分母证据；两次宏平均0.7713566/0.7711228。训练外层命令在worker退出时遇到资源采样access_denied，整体保留PARTIAL。原320控制仅前三类逐体素相等，旧驱动提前清理参考文件后，其余四类未完成原320对照。
+
+同病例不参考GT的中央64³控制输入经作者补齐至原192³单窗口，七类联合与七次逐提示输出的文件SHA、数组SHA及逐体素差异全部相等。该小区域四类输出为空，不能据此声称七结构效果或原320全七类等价。完整decoder、BF16/TF32新配方、GPU累加及Linux容量仍未验。完成退出协议改为worker提交实际完成身份后等待父端，父端停止并检查监控，再允许已完成进程退出；真实生产worker握手组件和同顺序的原生模型控制会话已通过，修订后完整生产train退出尚未复测。真实监控异常继续传播。

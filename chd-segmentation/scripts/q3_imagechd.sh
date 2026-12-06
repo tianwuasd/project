@@ -5,7 +5,7 @@ set -euo pipefail
 
 ACTION="${1:-help}"
 if [[ "$ACTION" == help ]]; then
-  printf '%s\n' 'configure | check | prepare | localizer | resume-localizer | local | resume-local | predict | evaluate | pipeline | background'
+  printf '%s\n' 'configure | check | prepare | localizer | resume-localizer | local | resume-local | predict | predict-D | evaluate | pipeline | background'
   exit 0
 fi
 ROOT="${CHD_SERVER_ROOT:-/data4/zhangruichen}"
@@ -15,23 +15,25 @@ PY="$ROOT/env/chd-segmentation/bin/python"
 SELF="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
 TOOL="$(dirname -- "$SELF")/q3_imagechd_config.py"
 GPU_IDS="${Q3_GPU_IDS:-4,5}"
+RUN_NAME="${Q3_RUN_NAME:-ImageCHD-Q3-A-L1_fold0}"
+NUMERICAL=(--run-name "$RUN_NAME" --tf32 "${Q3_TF32:-inherit}" --cudnn-benchmark "${Q3_CUDNN_BENCHMARK:-inherit}")
 : "${Q3_DEPLOYED_SHA:?先由实验助手填入已部署且通过审核的真实CHT完整SHA；本地C87不等于已发布}"
 test -x "$PY"
 "$PY" -B -c 'import sys; assert sys.version_info >= (3,11), "CHT前端要求Python>=3.11，不能使用Vox模型Python3.10"'
 test -s "$CODE/run.py"
 test -s "$TOOL"
 export CHD_RUNTIME_DIR="$COURSE"
-CODE="$("$PY" -B "$TOOL" pin --root "$ROOT" --code "$CODE" --expected-sha "$Q3_DEPLOYED_SHA" --gpu-ids "$GPU_IDS")"
+CODE="$("$PY" -B "$TOOL" pin --root "$ROOT" --code "$CODE" --expected-sha "$Q3_DEPLOYED_SHA" --gpu-ids "$GPU_IDS" "${NUMERICAL[@]}")"
 export Q3_FIXED_CODE="$CODE"
 TAG="$("$PY" -B -c 'import hashlib,sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:12])' "$GPU_IDS")"
-CFG="$COURSE/configs/ImageCHD-Q3-A-L1_fold0/formal-$TAG/l1.json"
+CFG="$COURSE/configs/$RUN_NAME/formal-$TAG/l1.json"
 PREPARED="$COURSE/configs/ImageCHD-Q-R2_fold0/prepared.json"
-RUN="$COURSE/runs/ImageCHD-Q3-A-L1_fold0"
-PRED="$ROOT/result/chd-segmentation/imagechd/q3-a-l1/fold_0/ImageCHD-Q3-A-L1_fold0/predictions-D"
+RUN="$COURSE/runs/$RUN_NAME"
+PRED="$ROOT/result/chd-segmentation/imagechd/q3-a-l1/fold_0/$RUN_NAME/predictions-D"
 IFS=',' read -r -a IDS <<< "$GPU_IDS"
 WORLD="${#IDS[@]}"
 HELPER=("$PY" -u -B "$TOOL")
-COMMON=(--root "$ROOT" --code "$CODE" --expected-sha "$Q3_DEPLOYED_SHA" --gpu-ids "$GPU_IDS")
+COMMON=(--root "$ROOT" --code "$CODE" --expected-sha "$Q3_DEPLOYED_SHA" --gpu-ids "$GPU_IDS" "${NUMERICAL[@]}")
 TRAIN=("$PY" -u -B "$CODE/run.py" models train --config "$CFG" --prepared "$PREPARED" --device cuda --gpus "$WORLD" --gpu-ids "$GPU_IDS" --no-share-gpu --wait-seconds forever)
 
 train_stage() {
@@ -59,10 +61,10 @@ case "$ACTION" in
     test -s "$RUN/$STAGE/latest.pt"
     train_stage "$STAGE"
     ;;
-  predict)
+  predict|predict-D)
     "${HELPER[@]}" check "${COMMON[@]}"
     test -s "$RUN/local/best.pt"
-    "$PY" -u -B "$CODE/run.py" models predict --config "$CFG" --prepared "$PREPARED" --checkpoint "$RUN/local/best.pt" --output "$PRED" --test-set internal --device cuda --gpus 1 --gpu-ids "${IDS[0]}" --no-share-gpu --wait-seconds forever
+    "$PY" -u -B "$CODE/run.py" models predict --config "$CFG" --prepared "$PREPARED" --checkpoint "$RUN/local/best.pt" --output "$PRED" --test-set internal --device cuda --gpus "$WORLD" --gpu-ids "$GPU_IDS" --no-share-gpu --wait-seconds forever
     ;;
   evaluate) "${HELPER[@]}" evaluate "${COMMON[@]}" ;;
   pipeline)

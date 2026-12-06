@@ -193,11 +193,13 @@ class GitRepository:
         return initial
 
     def choose_source(self, candidates, *, expected=None, timeout=10, official=None):
+        if expected is not None and not re.fullmatch(r"[0-9a-f]{40}", expected):
+            raise ValueError("固定版本需要完整的40位提交SHA")
         with ThreadPoolExecutor(max_workers=min(3, len(candidates))) as pool:
             rows = list(pool.map(lambda url: probe_source(url, timeout), candidates))
         reference_row = next((row for row in rows if row["url"] == official and row.get("sha")), None)
         reference = expected if expected is not None else reference_row["sha"] if reference_row else None
-        good = [row for row in rows if row["ok"] and (reference is None or row["sha"] == reference)]
+        good = [row for row in rows if row["ok"] and (expected is not None or reference is None or row["sha"] == reference)]
         if not good or (reference is None and len({row["sha"] for row in good}) != 1):
             raise ConnectionError("镜像不可用或提交不一致：" + json.dumps(rows, ensure_ascii=False))
         selected = min([row for row in good if row["url"] != official] or good, key=lambda row: row["seconds"])
@@ -210,7 +212,21 @@ class GitRepository:
             self.public_options += ["-c", key + "="]
         self.transport = selected["url"]
         self.network_info = {"source": self.transport, "probes": rows, "reference": "pinned" if expected is not None else "github" if reference_row else "mirror_agreement"}
-        return selected["sha"]
+        return expected if expected is not None else selected["sha"]
+
+    def verify_commit(self, commit):
+        if not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError("需要完整的提交SHA")
+        if self.run("cat-file", "-t", commit).decode().strip() != "commit":
+            raise ValueError("固定SHA必须对应提交对象")
+        require_head(commit, self.run("hash-object", "-t", "commit", "--stdin",
+            data=self.run("cat-file", "commit", commit)).decode().strip())
+        tree = self.run("rev-parse", commit + ":" + SUBDIRECTORY).decode().strip()
+        if self.run("cat-file", "-t", tree).decode().strip() != "tree":
+            raise ValueError("项目路径必须对应源码子树")
+        require_head(tree, self.run("hash-object", "-t", "tree", "--stdin",
+            data=self.run("cat-file", "tree", tree)).decode().strip())
+        return tree
 
     def remote_head(self):
         rows = self.run("ls-remote", "--exit-code", self.transport, "refs/heads/" + BRANCH, network=True).decode().splitlines()
@@ -395,10 +411,13 @@ def synchronize(repo, runtime, commit, remove_legacy=False, force=False, relocat
         initial = repo.validate(force=force)
         legacy, obsolete = legacy_files(repo, runtime) if remove_legacy else (None, [])
         head = repo.run("rev-parse", "HEAD").decode().strip()
-        require_head(commit, repo.remote_head())
+        pinned = repo.network_info is not None and repo.network_info['reference'] == 'pinned'
+        if not pinned:
+            require_head(commit, repo.remote_head())
         mark = monotonic()
-        repo.run("fetch", "--no-tags", "--filter=blob:none", repo.transport, BRANCH, network=True)
+        repo.run("fetch", "--no-tags", "--filter=blob:none", repo.transport, commit if pinned else BRANCH, network=True)
         require_head(commit, repo.run("rev-parse", "FETCH_HEAD").decode().strip())
+        subtree = repo.verify_commit(commit)
         if not force:
             repo.run("merge-base", "--is-ancestor", head, commit)
         files = repo.inventory(commit)
@@ -407,7 +426,8 @@ def synchronize(repo, runtime, commit, remove_legacy=False, force=False, relocat
             if name.endswith(".py"):
                 compile(repo.run("cat-file", "blob", blob), name, "exec")
         downloaded = monotonic() - mark
-        require_head(commit, repo.remote_head())
+        if not pinned:
+            require_head(commit, repo.remote_head())
         mark = monotonic()
         repo.validate(force=force)
         repo.update_project(head, commit, files, initial, force=force, relocate_from=relocate_from)
@@ -423,7 +443,8 @@ def synchronize(repo, runtime, commit, remove_legacy=False, force=False, relocat
                 raise ValueError("检出代码与 Git 提交不一致：" + name)
             size += path.stat().st_size
         checkout_seconds = monotonic() - mark
-        require_head(commit, repo.remote_head())
+        if not pinned:
+            require_head(commit, repo.remote_head())
         deleted_bytes = sum(path.stat().st_size for path in obsolete)
         if legacy is not None:
             # 已逐文件核验、持有更新锁，且路径严格限定为代码目录下的旧项目。
@@ -431,6 +452,7 @@ def synchronize(repo, runtime, commit, remove_legacy=False, force=False, relocat
             shutil.rmtree(legacy)
         result = {"state": "synchronized", "forced": force, "tracked_code_clean": True, "sha": commit, "head": commit, "branch": BRANCH, "origin_branch": commit, "code": str(repo.path / SUBDIRECTORY), "repository": REPOSITORY, "network": repo.network_info, "file_count": len(files), "code_bytes": size, "download_seconds": downloaded, "checkout_verify_seconds": checkout_seconds, "seconds": monotonic() - started, "checked_at": datetime.now(timezone.utc).isoformat(), "legacy_cleanup": {"deleted_files": len(obsolete), "released_bytes": deleted_bytes}}
         result["relocated_from"] = str(relocate_from) if relocate_from is not None else None
+        result["source_tree"] = subtree
         write_json(runtime / "updates" / "latest.json", result)
         return result
 

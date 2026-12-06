@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import timedelta
 import os
 from pathlib import Path
+import re
 import socket
 import sys
 
@@ -65,9 +66,13 @@ def execution_config(config):
 
 
 def resource_spec(config,prepared,stage):
-    return dict(resource_model=config.get('q3',{}).get('route',config['model']),stage=stage,patch=config['patch'],local_size=config['local_size'],
+    value = dict(resource_model=config.get('q3',{}).get('route',config['model']),stage=stage,patch=config['patch'],local_size=config['local_size'],
         frames=config['frames'],resolution=config['resolution'],technical=config['technical'],
         method=config['method'],prepared=prepared['identity'],parents=config['parents'])
+    if 'q3' in config:
+        from .contracts import numerical_settings
+        value['numerical_policy'] = numerical_settings(config)
+    return value
 
 
 def training_budget(config,prepared,stage):
@@ -102,8 +107,10 @@ def admitted(config,prepared,stage,topology=None):
         # 2026-11-30，模型未提供，先心代码助手1-2：普通Q的常规额度允许按主机余量扩展，保留显式更低限额。
         common['resources']['memory_burst'] = True
     if stage=='prediction':
-        common['training']['batch'] = 1
-        common['training']['precision'] = 'fp32'
+        world = common['resources']['gpu_count'] if common['resources']['device']=='cuda' else common['resources']['cpu_processes']
+        common['training']['batch'] = world
+        common['resources']['batch_layout'] = [1]*world
+        common['training']['precision'] = config['precision'] if 'q3' in config else 'fp32'
         if common['bounded_q_prediction']:
             common['resources']['ram_fraction'] = .95
     if topology is not None:
@@ -229,6 +236,46 @@ def record_model_peaks(common,spec,gpus,shares,measurements):
     record_peaks(common,spec,gpus,shares,[row['peak_vram_bytes'] for row in measurements])
 
 
+def rank_threads(payload,common,allocation,rank):
+    if 'q3' in payload['config']:
+        quota = max(1,allocation['resource_demand']['cpu_slots']//allocation['world'])
+        return min(8,quota) if allocation['gpus'] else min(payload['config']['threads'],quota)
+    if payload.get('operation')=='predict' and common['bounded_q_prediction'] and not allocation['gpus']:
+        return allocation['supply']['prediction_threads'][rank]
+    return 1
+
+
+def numa_affinity(gpu,common):
+    if sys.platform!='linux' or not hasattr(os,'sched_getaffinity'):
+        return dict(applied=False,reason='numa_affinity_unavailable')
+    from ..acceleration.gpu_query import query_nvidia_smi
+    bus = query_nvidia_smi(['--query-gpu=pci.bus_id','--format=csv,noheader,nounits','--id='+gpu['uuid']],
+        resources=common['resources'],cancel=common.get('memory_cancel'),log_dir=common['run_dir']).strip()
+    if not re.fullmatch(r'[0-9A-Fa-f]{4,8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7]',bus):
+        raise ValueError('获准显卡的PCI地址无效')
+    domain,tail = bus.split(':',1)
+    node_path = Path('/sys/bus/pci/devices')/(f'{int(domain,16):04x}:'+tail.lower())/'numa_node'
+    if not node_path.is_file():
+        return dict(applied=False,reason='pci_numa_node_unavailable',pci_bus_id=bus)
+    node = int(node_path.read_text().strip())
+    if node<0:
+        return dict(applied=False,reason='pci_numa_node_unknown',pci_bus_id=bus)
+    node_cpus = set()
+    for group in (Path('/sys/devices/system/node')/f'node{node}'/'cpulist').read_text().strip().split(','):
+        bounds = group.split('-')
+        if len(bounds) not in (1,2) or any(not value.isdecimal() for value in bounds):
+            raise ValueError('NUMA CPU集合无效')
+        first,last = int(bounds[0]),int(bounds[-1])
+        if last<first:
+            raise ValueError('NUMA CPU区间无效')
+        node_cpus.update(range(first,last+1))
+    before = os.sched_getaffinity(0)
+    applied = before & node_cpus
+    if applied:
+        os.sched_setaffinity(0,applied)
+    return dict(applied=bool(applied),node=node,pci_bus_id=bus,before=sorted(before),after=sorted(os.sched_getaffinity(0)))
+
+
 def rank_entry(rank,payload,common,allocation,gate,port):
     payload = deepcopy(payload)
     execution = {key:value for key,value in common['resources'].items() if key != 'technical_cpu'}
@@ -242,34 +289,60 @@ def rank_entry(rank,payload,common,allocation,gate,port):
         register_member(common,allocation['owner'])
         os.environ.update(MASTER_ADDR='127.0.0.1',MASTER_PORT=str(port),RANK=str(rank),LOCAL_RANK=str(rank),
                           WORLD_SIZE=str(allocation['world']))
-        threads = (allocation['supply']['prediction_threads'][rank]
-                   if payload.get('operation')=='predict' and common['bounded_q_prediction'] and not allocation['gpus'] else 1)
+        threads = rank_threads(payload,common,allocation,rank)
+        os.environ.update(OMP_NUM_THREADS=str(threads),MKL_NUM_THREADS=str(threads))
         torch.set_num_threads(threads)
+        affinity = None
+        if 'q3' in payload['config']:
+            payload['config']['threads'] = threads
+            if allocation['gpus']:
+                affinity = numa_affinity(allocation['gpus'][rank],common)
+                if payload['config'].get('tf32') is not None:
+                    torch.backends.cuda.matmul.allow_tf32 = payload['config']['tf32']
+                    torch.backends.cudnn.allow_tf32 = payload['config']['tf32']
+                if payload['config'].get('cudnn_benchmark') is not None:
+                    torch.backends.cudnn.benchmark = payload['config']['cudnn_benchmark']
         if payload.get('diagnostic_budget') is not None:
             torch.backends.cuda.matmul.allow_tf32 = False
             torch.backends.cudnn.allow_tf32 = False
+            torch.backends.cudnn.benchmark = False
         event(root,'model_runtime_applied',model=payload['config']['model'],rank=rank,
             local_batch=allocation['shares'][rank],workers=allocation['supply']['workers'][rank],
             reserve_ram_bytes=common['resources']['reserve_ram_bytes'],
             cache_bytes=allocation['supply']['cache_bytes'][rank],
             reader_slots=allocation['supply']['reader_slots'],prefetch=allocation['supply']['prefetch'],
             threads=torch.get_num_threads(),cpu_slots=allocation['resource_demand']['cpu_slots'],
-            cpu_preparation=payload['config'].get('cpu_preparation',{}))
+            cpu_preparation=payload['config'].get('cpu_preparation',{}),numa_affinity=affinity,
+            numerical_requested={key:payload['config'].get(key) for key in ('precision','tf32','cudnn_benchmark')},
+            numerical_applied=dict(matmul_tf32=torch.backends.cuda.matmul.allow_tf32,
+                cudnn_tf32=torch.backends.cudnn.allow_tf32,cudnn_benchmark=torch.backends.cudnn.benchmark))
         with memory.admit(0, label='model_initialization') as ticket:
             if ticket is None:
                 raise RuntimeError('模型启动在取消或明确停止后结束，保留已有材料')
         if payload.get('operation')=='predict':
             device = torch.device('cuda',rank) if allocation['gpus'] else torch.device('cpu')
             verify_device(device,allocation,rank)
+            if allocation['world']>1:
+                from ..acceleration.distributed import distributed_backend
+                backend = distributed_backend(str(device),payload['config'].get('distributed_backend'))
+                dist.init_process_group(backend,rank=rank,world_size=allocation['world'],
+                    timeout=timedelta(seconds=common['resources']['collective_timeout_seconds']),
+                    **({'device_id':device} if backend=='nccl' else {}))
             from .prediction import _predict
             applied = dict(payload['config'],device=str(device),threads=threads)
             applied['prediction_case_estimates'] = {row['case_id']:row['workspace_bytes']
                 for row in allocation['supply']['case_estimates']}
             summary = _predict(applied,payload['prepared_path'],payload['checkpoint'],payload['output'],
-                payload['case_ids'],payload['prompts'],memory=memory,**payload.get('prediction_options',{}))
-            write_json(root/'summary.json',summary)
+                payload['case_ids'],payload['prompts'],memory=memory,rank=rank,world=allocation['world'],
+                **payload.get('prediction_options',{}))
+            if rank==0:
+                write_json(root/'summary.json',summary)
             measurement = rank_measurement(device,allocation,rank,common)
-            record_model_peaks(common,allocation['spec'],allocation['gpus'],allocation['shares'],[measurement])
+            measurements = all_states(measurement)
+            if rank==0:
+                record_model_peaks(common,allocation['spec'],allocation['gpus'],allocation['shares'],measurements)
+            if allocation['world']>1:
+                dist.destroy_process_group()
         elif payload['config']['model']=='medsam2':
             from .medsam2.worker import main
             main(payload,rank,common,allocation,gate,memory)
@@ -333,7 +406,7 @@ def _run_workers(payload,common,allocation):
             raise ValueError('恢复需要相同的进程、批量份额及数据worker数量')
     else:
         write_json(root/'execution-topology.json',topology)
-    prediction_threads = allocation['supply'].get('prediction_threads',[1]*allocation['world'])
+    prediction_threads = [rank_threads(payload,common,allocation,rank) for rank in range(allocation['world'])]
     write_json(root/'resources.json',dict(requested=payload['config']['execution'],resolved=common['resources'],
         applied=allocation,threads_per_rank=prediction_threads[0],torch_threads_by_rank=prediction_threads))
     runtime = root/'runtime'

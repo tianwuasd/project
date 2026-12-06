@@ -6,7 +6,19 @@ import random
 import sys
 from time import monotonic
 
-from .backend import inspect_backend
+from .backend import configure_torch, inspect_backend
+
+
+def await_completion_release(payload, worker_identity):
+    from ...artifacts.store import write_json
+    if 'completion_ready' not in payload:
+        return
+    path = Path(payload['completion_ready'])
+    if path.parent.resolve()!=Path(payload['output']).resolve() or path.exists():
+        raise ValueError('完成握手文件必须属于本次输出且尚不存在')
+    write_json(path,dict(worker_identity=worker_identity,action=payload['action'],identity=payload['identity']))
+    if json.loads(sys.stdin.readline()) != dict(action='release_completed_worker'):
+        raise ValueError('已完成worker退出握手不同')
 
 
 def main():
@@ -15,10 +27,11 @@ def main():
 
     worker_identity = dict(pid=os.getpid(), birth=psutil.Process().create_time())
     write_json(Path(os.environ['CHD_VOXTELL_READY']), worker_identity)
-    payload = json.load(sys.stdin)
+    payload = json.loads(sys.stdin.readline())
     if 'experiment' in payload['config']:
         from .experiment_training import execute
         execute(payload, worker_identity)
+        await_completion_release(payload,worker_identity)
         return
     native, config = payload['native'], payload['config']
     inspect_backend(config['backend_root'], native['model_dir'], native['assets']['bank']['path'],
@@ -70,7 +83,8 @@ def main():
     torch.set_num_threads(payload['cpu_threads'])
     training = native['training']
     if device.type == 'cuda':
-        torch.cuda.init()
+        configure_torch(torch,device,training['precision'],
+                        dict(matmul_tf32=True,cudnn_tf32=True,cudnn_benchmark=True))
         torch.cuda.reset_peak_memory_stats(device)
     print(json.dumps(dict(event='native_model_loading', device=str(device), worker_identity=worker_identity)), flush=True)
     model = load_native_model(native['model_dir'], device=device, trainable=training['trainable'],
@@ -175,6 +189,7 @@ def main():
                   input_patch_size=[192, 192, 192], inference_precision='author_predictor_policy')
     with (root/'result.json').open('x', encoding='utf-8') as stream:
         json.dump(result, stream, ensure_ascii=False, indent=2, allow_nan=False)
+    await_completion_release(payload,worker_identity)
 
 
 if __name__ == '__main__':

@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -13,16 +14,26 @@ import sys
 def paths(args):
     root, code = args.root.resolve(), args.code.resolve(strict=True)
     course = root/'course/chd-segmentation'
-    run = course/'runs/ImageCHD-Q3-A-L1_fold0'
+    name = args.run_name
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*',name):
+        raise ValueError('实验运行名称仅允许英文、数字、下划线、点与短横线')
+    if numerical_options(args) and name=='ImageCHD-Q3-A-L1_fold0':
+        raise ValueError('显式TF32或benchmark需要独立Q3_RUN_NAME，原实验保持原数值模式')
+    run = course/'runs'/name
     tag = sha256(args.gpu_ids.encode()).hexdigest()[:12]
-    directory = course/'configs/ImageCHD-Q3-A-L1_fold0'/('formal-'+tag)
-    result = root/'result/chd-segmentation/imagechd/q3-a-l1/fold_0/ImageCHD-Q3-A-L1_fold0'
+    directory = course/'configs'/name/('formal-'+tag)
+    result = root/'result/chd-segmentation/imagechd/q3-a-l1/fold_0'/name
     return dict(root=root,code=code,course=course,run=run,directory=directory,result=result,
         r2=course/'configs/ImageCHD-Q-R2_fold0',
         base=course/'runs/ImageCHD-Q-R2_fold0/base/best.pt',
-        origin=course/'configs/ImageCHD-Q3-A-L1_fold0/l1.json',
+        origin=course/'configs'/name/'l1.json',
         config=directory/'l1.json',evaluation=directory/'evaluation.json',
         predictions=result/'predictions-D',metrics=result/'evaluations/D.json')
+
+
+def numerical_options(args):
+    return {key:value=='true' for key,value in (('tf32',args.tf32),('cudnn_benchmark',args.cudnn_benchmark))
+            if value!='inherit'}
 
 
 def activate(args,p):
@@ -85,6 +96,7 @@ def configure(args,p,saved,prepared):
         model['localizer']['mode'],model['localizer']['enabled_tasks'],model['q3']['parent_source'])!=('landmark_l1',[0,1,4],'external'):
         raise ValueError('现有L1配置的正式范围/父模型/运行目录/配方不同，原件保留')
     model = gpu_configuration(model,args.gpu_ids.split(','))
+    model.update(numerical_options(args))
     model['execution'].update(memory_policy='shared_host_95',ram_fraction=.95,
         max_wait=None,wait_seconds=None,host_max_wait=30,workers=0,share=False,
         validation_block_bytes=64*2**20,validation_max_block_bytes=None)
@@ -139,6 +151,9 @@ def main():
     parser.add_argument('--code',type=Path,required=True)
     parser.add_argument('--expected-sha',required=True)
     parser.add_argument('--gpu-ids',default='4,5')
+    parser.add_argument('--run-name',default='ImageCHD-Q3-A-L1_fold0')
+    parser.add_argument('--tf32',choices=('inherit','true','false'),default='inherit')
+    parser.add_argument('--cudnn-benchmark',choices=('inherit','true','false'),default='inherit')
     args = parser.parse_args()
     p = paths(args)
     code,source = activate(args,p)
@@ -157,11 +172,15 @@ def main():
     from chd_segmentation.models.q3.l1.launch import stages
     from chd_segmentation.training.stopping import resolve_budget
     model = options(p['config'])
+    if any(model.get(key)!=value for key,value in numerical_options(args).items()):
+        raise ValueError('已有实验的显式数值模式不同，请使用独立运行名称及原配置接续')
     stages(p['run'],len(args.gpu_ids.split(',')))
     result = dict(source=source,prepared_identity=prepared['identity'],data=prepared['storage']['root'],
         groups={k:len(v) for k,v in groups.items()},config=str(p['config']),evaluation_config=str(p['evaluation']),
         statistics_fit_cases=len(prepared['plan'].get('fit_ids',[])),
         statistics_fit_subset_of_A=set(prepared['plan'].get('fit_ids',[]))<=set(groups['A']),
+        statistics_fit_subset_of_AB=set(prepared['plan'].get('fit_ids',[]))<=(set(groups['A'])|set(groups['B'])),
+        statistics_fit_disjoint_from_CD=not (set(prepared['plan'].get('fit_ids',[]))&(set(groups['C'])|set(groups['D']))),
         base=str(p['base']),localizer=str(p['run']/'localizer/best.pt'),
         localizer_exists=(p['run']/'localizer/best.pt').is_file(),run_dir=str(p['run']),
         budgets={s:resolve_budget(model,'q_route1',s) for s in ('localizer','local')})

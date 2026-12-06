@@ -70,7 +70,7 @@ class LocalNetwork(nn.Module):
             return x
         return checkpoint(module,*args,use_reentrant=False)
 
-    def forward(self, inputs, context, editable):
+    def dense_features(self, inputs, context):
         if inputs.shape[1] != 16 or any(n%8 for n in inputs.shape[2:]):
             raise ValueError('局部输入需要16通道且各边长为8的倍数')
         e0 = self._call(self.e0,self._call(self.stem,inputs))
@@ -82,6 +82,10 @@ class LocalNetwork(nn.Module):
         ctx = self._call(self.context,context.detach())
         merged = self._call(self.combine,torch.cat((e3,ctx),1))
         decoded = self._call(self.d0,self._call(self.d1,self._call(self.d2,merged,e2),e1),e0)
+        return decoded,e3,ctx
+
+    def forward(self, inputs, context, editable):
+        decoded,e3,ctx = self.dense_features(inputs,context)
         base = inputs[:,1:12].detach().float().clamp_min(1e-6).log()
         z0 = base + self._call(self.segmentation,decoded).float()*editable
         z0 = z0-z0.mean(1,keepdim=True)

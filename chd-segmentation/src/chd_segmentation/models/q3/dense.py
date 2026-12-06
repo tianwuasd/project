@@ -46,6 +46,7 @@ class DenseModel(nn.Module):
     def __init__(self, settings, labels):
         super().__init__()
         self.settings, self.labels = settings, labels
+        self.backbone_precision = 'fp32'
         self.backbone = LocalNetwork(method='M01')
         del self.backbone.segmentation
         self.head = nn.Conv3d(24,31,1)
@@ -61,7 +62,12 @@ class DenseModel(nn.Module):
         nn.init.zeros_(self.head.bias[20:])
 
     def forward(self, inputs, context, editable, matrix, roi_id,global_context,correction=None):
-        feature,_,_ = self.backbone.dense_features(inputs,context)
+        with torch.autocast(inputs.device.type,dtype=torch.bfloat16,enabled=self.backbone_precision=='bf16'):
+            feature,_,_ = self.backbone.dense_features(inputs,context)
+        with torch.autocast(inputs.device.type,enabled=False):
+            return self.forward_fields(feature.float(),inputs.float(),editable,matrix,roi_id,global_context.float(),correction)
+
+    def forward_fields(self,feature,inputs,editable,matrix,roi_id,global_context,correction=None):
         fields = self.head(feature).float().split((5,5,5,5,11),1)
         center,raw_radius,ends,junction,boundary = fields
         radius = F.softplus(raw_radius)
@@ -82,6 +88,8 @@ class DenseModel(nn.Module):
         base_np = base[0].detach().cpu().numpy()
         ct = inputs[0,0].detach().cpu().numpy()
         valid_np = valid[0,0].cpu().numpy()
+        # 三组响应一次传到CPU，离散路径计算复用同一份响应。
+        responses = torch.cat((center[0],ends[0],junction[0]),0).detach().sigmoid().cpu().numpy()
         blood = ct[valid_np & (base_np[[self.labels.index(c) for c in (*VESSELS,'LA','RA','LV','RV')]].max(0)>.5)]
         contrast = np.zeros_like(valid_np)
         if blood.size:
@@ -89,15 +97,15 @@ class DenseModel(nn.Module):
             contrast = valid_np & (ct>=low)&(ct<=high)
         for k,name in enumerate(VESSELS):
             strength = center[0,k].sigmoid()
-            candidate = (strength>=self.settings['center_cut']) & valid[0,0] & (
-                (base[0,self.labels.index(name)]>=self.settings['base_cut']) |
-                ((strength>=self.settings['image_center_cut']) & torch.as_tensor(contrast,device=inputs.device)))
+            strength_np = responses[k]
+            candidate = (strength_np>=self.settings['center_cut']) & valid_np & (
+                (base_np[self.labels.index(name)]>=self.settings['base_cut']) |
+                ((strength_np>=self.settings['image_center_cut']) & contrast))
             objects_np = {t:base_np[self.labels.index(t)] for t in self.labels[1:] if t not in (name,'Myo')}
-            likelihood = np.maximum(strength.detach().cpu().numpy(),np.maximum.reduce(list(objects_np.values())))
+            likelihood = np.maximum(strength_np,np.maximum.reduce(list(objects_np.values())))
             objects_np['unknown'] = (contrast & (base_np[1:].max(0)<self.settings['object_cut']) &
-                (strength.detach().cpu().numpy()<self.settings['center_cut'])).astype('float32')
-            indices = trace_paths(candidate.detach().cpu().numpy(),strength.detach().cpu().numpy(),
-                ends[0,k].detach().sigmoid().cpu().numpy(),junction[0,k].detach().sigmoid().cpu().numpy(),
+                (strength_np<self.settings['center_cut'])).astype('float32')
+            indices = trace_paths(candidate,strength_np,responses[5+k],responses[10+k],
                 matrix,self.settings)
             for number,index in enumerate(indices):
                 loc = torch.as_tensor(index.T,device=inputs.device).unbind()

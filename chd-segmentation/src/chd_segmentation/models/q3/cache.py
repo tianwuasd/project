@@ -1,5 +1,6 @@
 # 2026-11-30｜GPT-6｜代码助手2｜任务归属的B2ND缓存、区域读取和成功清理。
 from contextlib import contextmanager
+from collections import OrderedDict
 import math
 import os
 from pathlib import Path
@@ -13,18 +14,20 @@ import torch
 
 from ...artifacts.store import digest,read_json,write_json,json_data
 from ...observability.events import event
-from ...preprocessing.arrays import CompressedArray,save_compressed
+from ...preprocessing.arrays import CompressedArray,save_compressed,compression_threads
+from .retention import RetainedPayload,payload_bytes
 
 
 def cache_options(values):
     defaults = dict(enabled=True,root=None,compression_chunk_bytes=4*2**20,compression_level=3,
-                    lock_timeout_seconds=3600,cleanup_after_training=True)
+                    lock_timeout_seconds=3600,cleanup_after_training=True,resident_bytes=256*2**20)
     if not isinstance(values,dict) or set(values)-defaults.keys():
         raise ValueError('Q3压缩准备配置字段无效')
     result = {**defaults,**values}
     if any(type(result[k]) is not bool for k in ('enabled','cleanup_after_training')) or (
             type(result['compression_chunk_bytes']) is not int or result['compression_chunk_bytes']<4096 or
             type(result['compression_level']) is not int or not 0<=result['compression_level']<=9 or
+            type(result['resident_bytes']) is not int or result['resident_bytes']<0 or
             type(result['lock_timeout_seconds']) is not int or result['lock_timeout_seconds']<1):
         raise ValueError('Q3压缩块、等级、清理或等待参数无效')
     if result['root'] is not None and not isinstance(result['root'],str):
@@ -112,6 +115,7 @@ class BlockTensor:
         self.array = CompressedArray(path)
         self.shape,self.ndim = self.array.shape,self.array.ndim
         self.device = torch.device('cpu')
+        self.resident_bytes = 4096+self.array.decode_workspace_bytes
 
     def __getitem__(self,index):
         index = tuple(v.cpu().numpy() if isinstance(v,torch.Tensor) else v for v in index)
@@ -124,9 +128,37 @@ class PreparedCache:
         self.limit = 2**63-1
         self.prepared,self.payload = prepared,payload
         self.identity = identity
+        self.resident_source = digest(dict(prepared_identity=prepared['identity'],storage=prepared['storage'],
+                                           manifest=prepared['manifest']))
         self.log_dir = Path(config['run_dir'])/'cpu-prepare'
         self.guard = None
         self.last_observation = None
+        self.resident = OrderedDict()
+        self.resident_bytes = 0
+
+    def clear(self):
+        while self.resident:
+            self.evict()
+
+    def evict(self):
+        _,(retained,_) = self.resident.popitem(last=False)
+        self.resident_bytes -= retained.nbytes
+        retained.close()
+
+    def fingerprint(self,target):
+        return tuple((p.name,p.stat().st_size,p.stat().st_mtime_ns) for p in sorted(target.iterdir()))
+
+    def remember(self,key,target,value):
+        amount = payload_bytes(value)
+        limit = self.settings['resident_bytes']
+        if self.guard is None or amount>limit:
+            return
+        while self.resident and self.resident_bytes+amount>limit:
+            self.evict()
+        retained = RetainedPayload(self.guard,value,'q3_resident_'+self.payload,required=False)
+        if retained.value is not None:
+            self.resident[(key,self.resident_source)] = retained,self.fingerprint(target)
+            self.resident_bytes += retained.nbytes
 
     def report(self,entry,started,lock_seconds,*,reused,compressed_bytes,compute_seconds=None,
                write_seconds=None,read_seconds=None):
@@ -143,11 +175,33 @@ class PreparedCache:
             shape=list(entry['image'].shape),spacing=entry['processed_spacing'],unknown=entry['unknown_classes']))
 
     def get(self,entry,produce,estimated_bytes):
+        scratch = 2*compression_threads()*self.settings['compression_chunk_bytes']
+        if self.guard is None or not self.settings['enabled']:
+            return self.get_admitted(entry,produce,estimated_bytes)
+        with self.guard.admit(scratch,label='q3_compression_scratch') as ready:
+            if ready is None:
+                raise InterruptedError('Q3压缩缓存已取消')
+            return self.get_admitted(entry,produce,estimated_bytes)
+
+    def get_admitted(self,entry,produce,estimated_bytes):
         self.last_observation = None
         if not self.settings['enabled']:
             return produce()
         started = perf_counter()
         key = self.key(entry)
+        target = self.path/key
+        resident_key = key,self.resident_source
+        if resident_key in self.resident:
+            retained,signature = self.resident[resident_key]
+            if target.is_dir() and self.fingerprint(target)==signature:
+                if read_json(target/'record.json')['key']!=key:
+                    raise ValueError('Q3驻留缓存身份不同')
+                self.resident.move_to_end(resident_key)
+                self.report(entry,started,0.,reused=True,read_seconds=0.,
+                    compressed_bytes=sum(row[1] for row in signature))
+                return retained.value
+            self.resident.move_to_end(resident_key,last=False)
+            self.evict()
         self.root.mkdir(parents=True,exist_ok=True)
         lock_started = perf_counter()
         with FileLock(self.root/'.directories.lock',timeout=self.settings['lock_timeout_seconds']):
@@ -194,6 +248,7 @@ class PreparedCache:
                     value['coarse'] = BlockTensor(target/tree['items']['coarse']['name'])
                 self.report(entry,started,lock_seconds,reused=False,compute_seconds=compute_seconds,
                     write_seconds=write_seconds,compressed_bytes=sum(p.stat().st_size for p in target.iterdir()))
+                self.remember(key,target,value)
                 return value
             read_started = perf_counter()
             record = read_json(target/'record.json')
@@ -226,4 +281,5 @@ class PreparedCache:
             read_seconds = perf_counter()-read_started
             self.report(entry,started,lock_seconds,reused=True,read_seconds=read_seconds,
                 compressed_bytes=sum(p.stat().st_size for p in target.iterdir()))
+            self.remember(key,target,value)
             return value

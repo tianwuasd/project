@@ -134,10 +134,15 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
         source = str(Path(__file__).parents[3])
         gpu_uuid = session.allocation.gpus[0]['uuid'] if cuda else None
         ready_path = root/('worker-ready-'+uuid4().hex+'.json' if formal else 'worker-ready.json')
+        completed_path = root/('worker-completed-'+uuid4().hex+'.json')
+        payload['completion_ready'] = str(completed_path)
         environment = dict(os.environ, PYTHONPATH=os.pathsep.join([source, config['backend_root']]),
             PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8', PYTHONUTF8='1',
             HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
             CUDA_CACHE_DISABLE='1', nnUNet_compile='false', CUDA_VISIBLE_DEVICES=gpu_uuid or '',
+            OMP_NUM_THREADS=str(payload['cpu_threads']), MKL_NUM_THREADS=str(payload['cpu_threads']),
+            OPENBLAS_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
+            ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=str(payload['cpu_threads']),
             CHD_VOXTELL_READY=str(ready_path))
         command = [config['python'], '-B', '-m', 'chd_segmentation.models.voxtell.worker']
         with (root/'worker.log').open('a' if resume else 'x', encoding='utf-8') as log, ThreadPoolExecutor(max_workers=1) as communication:
@@ -171,10 +176,26 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
                 initial = client.snapshot()
                 if initial.cancelled or initial.paused:
                     raise InterruptedError('模型载荷发送前资源已停止或暂停')
-                delivery = communication.submit(process.communicate, json.dumps(payload, ensure_ascii=True, allow_nan=False))
+                process.stdin.write(json.dumps(payload,ensure_ascii=True,allow_nan=False)+'\n')
+                process.stdin.flush()
+                delivery = communication.submit(process.wait)
                 while not delivery.done():
                     if supervisor is not None:
                         supervisor(session.handle)
+                    if completed_path.exists():
+                        expected = dict(worker_identity={key:worker_identity[key] for key in ('pid','birth')},
+                                        action=action,identity=checked['identity'])
+                        if read_json(completed_path)!=expected:
+                            raise ValueError('已完成worker握手与真实出生身份/阶段不同')
+                        # 模型计算与写出结束后先停止并核监控，再允许该真实进程退出。
+                        session.stopping.set()
+                        session.executor.shutdown(wait=True)
+                        session.future.result()
+                        process.stdin.write(json.dumps(dict(action='release_completed_worker'))+'\n')
+                        process.stdin.flush()
+                        process.stdin.close()
+                        process.wait(timeout=10)
+                        break
                     snapshot = client.snapshot()
                     with session.handle.condition:
                         observed = dict(session.handle.state)
@@ -190,13 +211,15 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
                 delivery.result()
                 if process.returncode != 0:
                     raise subprocess.CalledProcessError(process.returncode, command)
+                if not completed_path.is_file():
+                    raise RuntimeError('worker退出前未提交真实完成握手')
             finally:
                 owned = [dict(pid=pid, birth=birth) for pid, birth in children(exclude=previous_children)]
                 if worker_identity is not None:
                     owned.append(worker_identity)
                 close_members(config, session.owner, only_members=owned)
                 process.wait(timeout=10)
-                if delivery is None and not process.stdin.closed:
+                if not process.stdin.closed:
                     process.stdin.close()
         result = read_json(root/'result.json')
         if result['identity'] != checked['identity'] or result['action'] != action:
@@ -222,6 +245,7 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
                     recipe['cohort_scope'] = 'selected_technical_cases' if recipe['technical'] else 'formal_frozen_cohort'
                     recipe['role_selection'] = 'full' if names is None else 'subset'
                     recipe['source_role'] = binding['role']
+                    recipe['input_extent'] = result['input_extent']
                 freeze_prediction(case['prediction'], binding, output=root/case['case_id'],
                     work_root=config['work_root'], protected=protected,
                     model_identity=dict(backend=checked['backend']['api_files'], assets=native['assets']),
@@ -229,6 +253,7 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
         if result['worker_identity'] != {key:worker_identity[key] for key in ('pid', 'birth')}:
             raise ValueError('模型结果未由已登记真实worker生成')
         result['allocation'] = dict(gpu_uuid=gpu_uuid, launcher_identity=launcher, worker_identity=worker_identity,
+            worker_completed_before_monitor_stop=True,
             cpu_threads=session.allocation.cpu_threads, capacity_bytes=session.capacity,
             sampled_peak_rss_bytes=sampled_peak_rss, sampled_peak_accounted_bytes=sampled_peak_accounted,
             memory_policy=resources.get('memory_policy'), ram_fraction=resources['ram_fraction'],

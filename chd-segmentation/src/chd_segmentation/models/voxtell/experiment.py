@@ -50,7 +50,7 @@ def checkpoint_pointer(path, contract, *, kind='latest'):
 def experiment_spec(value):
     required = {'protocol', 'source_sha256', 'updates', 'max_attempts', 'checkpoint_every',
                 'checkpoint_seconds', 'validate_every', 'sampling', 'validation', 'early_stopping', 'recipe_status'}
-    if not isinstance(value, dict) or set(value) not in (required,required | {'technical'}) or value['protocol'] != PROTOCOL:
+    if not isinstance(value, dict) or not required <= set(value) or set(value)-required-{'technical','execution'} or value['protocol'] != PROTOCOL:
         raise ValueError('ImageCHD实验协议字段缺失或未知')
     for key in ('updates', 'max_attempts', 'checkpoint_every', 'validate_every'):
         if type(value[key]) is not int or value[key] <= 0:
@@ -68,15 +68,74 @@ def experiment_spec(value):
         raise ValueError('实验必须固定原清单和划分摘要')
     if value['recipe_status'] != 'project_finetune_not_author_training_reproduction':
         raise ValueError('必须如实声明项目微调配方来源')
+    if 'execution' in value:
+        policy = value['execution']
+        if (not isinstance(policy,dict) or set(policy) != {'matmul_tf32','cudnn_tf32','cudnn_benchmark',
+                'inference_precision','accumulation_policy'} or
+                any(type(policy[key]) is not bool for key in ('matmul_tf32','cudnn_tf32','cudnn_benchmark')) or
+                policy['inference_precision'] not in ('author','fp32','bf16') or
+                policy['accumulation_policy'] not in ('auto','cpu','cuda')):
+            raise ValueError('执行政策须显式声明TF32/benchmark与预测精度/累加设备')
     if 'technical' in value:
-        technical = value['technical']
-        if (not isinstance(technical,dict) or set(technical) != {'case_ids','data_root','trainable'} or
-                not isinstance(technical['case_ids'],list) or not 1 <= len(technical['case_ids']) <= 2 or
-                len(set(technical['case_ids'])) != len(technical['case_ids']) or
-                technical['trainable'] not in ('decoders','final_mask_projection') or value['max_attempts'] > 2 or
-                not Path(technical['data_root']).is_absolute()):
-            raise ValueError('技术合同仅允许1至2个原病例、最多2尝试和显式原数据根/参数范围')
+        technical_spec(value['technical'],value['max_attempts'])
     return value
+
+
+def technical_spec(technical, max_attempts):
+    if (not isinstance(technical,dict) or set(technical) not in ({'case_ids','data_root','trainable'},
+            {'case_ids','data_root','trainable','roi'}) or
+            not isinstance(technical['case_ids'],list) or not 1 <= len(technical['case_ids']) <= 2 or
+            len(set(technical['case_ids'])) != len(technical['case_ids']) or
+            technical['trainable'] not in ('decoders','final_mask_projection') or max_attempts > 2 or
+            not Path(technical['data_root']).is_absolute()):
+        raise ValueError('技术合同仅允许1至2个原病例、最多2尝试和显式原数据根/参数范围')
+    if 'roi' in technical:
+        roi = technical['roi']
+        if (not isinstance(roi,dict) or set(roi) != {'policy','width_xy','source_data_root','derived_sha256'} or
+                roi['policy'] != 'central-xy-full-z-v1' or type(roi['width_xy']) is not int or
+                roi['width_xy'] not in (256,320) or not Path(roi['source_data_root']).is_absolute() or
+                set(roi['derived_sha256']) != set(technical['case_ids']) or any(
+                    set(hashes) != {'image','label'} or any(not isinstance(value,str) or len(value) != 64 or
+                        any(character not in '0123456789abcdef' for character in value) for value in hashes.values())
+                    for hashes in roi['derived_sha256'].values())):
+            raise ValueError('技术ROI须声明固定中心XY/全Z、原数据根及两类派生文件摘要')
+
+
+def bind_technical_roi(row, technical):
+    import nibabel as nib
+    import numpy as np
+
+    roi = technical['roi']
+    source_root = Path(roi['source_data_root']).resolve(strict=True)
+    provenance = dict(policy=roi['policy'],width_xy=roi['width_xy'],
+        original_sha256=deepcopy(row['sha256']),original_paths={},original_headers={},
+        input_domain='original_reader_values_uncorrected',physical_registration_verified=False)
+    original_shape = None
+    for kind in ('image','label'):
+        original = (source_root/row['preferred_files'][kind]).resolve(strict=True)
+        if not original.is_relative_to(source_root) or file_digest(original) != row['sha256'][kind]:
+            raise ValueError('技术ROI的原始来源路径或摘要不同')
+        source,derived = nib.load(original),nib.load(row[kind])
+        shape = tuple(source.shape)
+        if len(shape) != 3 or min(shape[:2]) < roi['width_xy'] or original_shape not in (None,shape):
+            raise ValueError('技术ROI原CT/GT形状或中心XY范围不同')
+        original_shape = shape
+        start = [(size-roi['width_xy'])//2 for size in shape[:2]]+[0]
+        bounds = [[begin,begin+roi['width_xy']] for begin in start[:2]]+[[0,shape[2]]]
+        transform = np.eye(4)
+        transform[:3,3] = start
+        affine = source.affine@transform
+        if (tuple(derived.shape) != (roi['width_xy'],roi['width_xy'],shape[2]) or
+                not np.allclose(derived.affine,affine,atol=1e-6,rtol=0) or
+                (source.dataobj.slope,source.dataobj.inter) != (1.,0.) or
+                (derived.dataobj.slope,derived.dataobj.inter) != (1.,0.) or
+                file_digest(row[kind]) != roi['derived_sha256'][row['case_id']][kind]):
+            raise ValueError('技术ROI形状/索引平移/原值域或派生内容身份不同')
+        provenance['original_paths'][kind] = str(original)
+        provenance['original_headers'][kind] = dict(shape=list(shape),affine=source.affine.tolist())
+        provenance['roi_xyz'] = bounds
+    row['sha256'] = deepcopy(roi['derived_sha256'][row['case_id']])
+    row['technical_source'] = provenance
 
 
 def imagechd_inputs(manifest, cohort, fold, *, technical=None):
@@ -97,9 +156,11 @@ def imagechd_inputs(manifest, cohort, fold, *, technical=None):
                 source_path = (data_root/row['preferred_files'][kind]).resolve(strict=True)
                 if not source_path.is_relative_to(data_root) or not source_path.is_file():
                     raise ValueError('技术原件路径越界或不是文件')
-                if not source.get('binding_required') and source_path != (Path(source['data_root'])/row[kind]).resolve(strict=True):
+                if 'roi' not in technical and not source.get('binding_required') and source_path != (Path(source['data_root'])/row[kind]).resolve(strict=True):
                     raise ValueError('技术输入与已绑定原件路径不同')
                 row[kind] = str(source_path)
+            if 'roi' in technical:
+                bind_technical_roi(row,technical)
             view['cases'].append(row)
         view.update(data_root=str(data_root),binding_required=False)
         source = load_manifest_value(view,'imagechd','formal',allow_unassigned=True)
@@ -121,7 +182,8 @@ def imagechd_inputs(manifest, cohort, fold, *, technical=None):
 def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
             manifest=None, cohort=None, fold=0, updates=1000, learning_rate=0.001,
             seed=20261204, ram_bytes=32*2**30, vram_bytes=20*2**30, cpu_threads=8,
-            technical_cases=None,data_root=None,trainable='decoders'):
+            technical_cases=None,data_root=None,trainable='decoders', precision='fp32', tf32=True,
+            cudnn_benchmark=True, inference_precision='author', accumulation_policy='auto',technical_roi=None):
     started = monotonic()
     root = Path(root).resolve(strict=True)
     course = root/'course/chd-segmentation'
@@ -135,10 +197,15 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
         raise ValueError('learning_rate必须为正')
     if any(type(value) is not int or value <= 0 for value in (ram_bytes, vram_bytes, cpu_threads)):
         raise ValueError('资源估计必须为明确正整数，不能以组件下界代替实测峰值')
+    if precision not in ('fp32','bf16') or type(tf32) is not bool or type(cudnn_benchmark) is not bool:
+        raise ValueError('精度或CUDA运算政策无效')
     technical = None
     if technical_cases is not None:
         technical = dict(case_ids=list(technical_cases),data_root=str(Path(data_root).resolve(strict=True)),trainable=trainable)
-    elif data_root is not None or trainable != 'decoders':
+        if technical_roi is not None:
+            technical['roi'] = deepcopy(technical_roi)
+        technical_spec(technical,updates)
+    elif data_root is not None or trainable != 'decoders' or technical_roi is not None:
         raise ValueError('原件重定位和局部参数范围必须使用显式技术合同')
     source, groups = imagechd_inputs(manifest, cohort, fold,technical=technical)
     import nibabel as nib
@@ -151,7 +218,9 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
         updates=updates, max_attempts=updates, checkpoint_every=100, checkpoint_seconds=600,
         validate_every=200, sampling='seeded-known-case-query-permutation-v1',
         validation='full-volume-known-class-macro-dice-v1', early_stopping=None,
-        recipe_status='project_finetune_not_author_training_reproduction')
+        recipe_status='project_finetune_not_author_training_reproduction',
+        execution=dict(matmul_tf32=tf32,cudnn_tf32=tf32,cudnn_benchmark=cudnn_benchmark,
+                       inference_precision=inference_precision,accumulation_policy=accumulation_policy))
     if technical is not None:
         experiment.update(technical=technical,checkpoint_every=1,validate_every=1)
     experiment_spec(experiment)
@@ -161,7 +230,7 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
         raise FileExistsError('实验配置已存在，保留已有内容')
     source_contract = contract_module(backend_root,'imagechd_contract').imagechd_source_contract()
     native = dict(api_version='hc06-native-v1', model_dir=str(model_dir), assets=assets, source_contract=source_contract,
-        training=dict(device='cuda:0', trainable=trainable, precision='fp32', learning_rate=learning_rate,
+        training=dict(device='cuda:0', trainable=trainable, precision=precision, learning_rate=learning_rate,
                       max_updates=updates, max_attempts=updates, time_limit_seconds=None))
     config = dict(model='voxtell', dataset='imagechd', manifest=str(manifest), cohort=str(cohort), fold=fold,
         backend_root=str(backend_root), python=str(executable), native_manifest=str(paths[1]), work_root=str(course),
@@ -215,15 +284,18 @@ def check(config, *, action='inspect', names=None, role=None):
     training_spec(config['backend_root'], native['training'])
     expected_trainable = technical['trainable'] if technical is not None else 'decoders'
     if (native['api_version'] != 'hc06-native-v1' or native['training']['trainable'] != expected_trainable or
-            native['training']['precision'] != 'fp32' or
+            native['training']['precision'] not in ('fp32','bf16') or
+            (config['resources']['device'] == 'cpu' and native['training']['precision'] != 'fp32') or
             native['training']['max_updates'] != specification['updates'] or
             native['training']['max_attempts'] != specification['max_attempts']):
-        raise ValueError('微调参数范围、FP32或更新数与显式科学/技术合同不同')
+        raise ValueError('微调参数范围、精度或更新数与显式科学/技术合同不同')
     expected_device = 'cuda:0' if config['resources']['device'] == 'cuda' else 'cpu'
     if native['training']['device'] != expected_device:
         raise ValueError('实验设备与公共准入不同')
     backend = inspect_backend(config['backend_root'], native['model_dir'], native['assets']['bank']['path'],
                               checkpoint_path=native['assets']['checkpoint']['path'])
+    from .backend import check_native_environment
+    native_environment = check_native_environment(config, native['training'])
     if Path(native['assets']['plans']['path']).resolve() != (Path(native['model_dir'])/'plans.json').resolve():
         raise ValueError('实际模型目录的plans与合同不同')
     targets = target_spec('imagechd', [dict(class_id=item['class_id'],prompt=item['prompt']) for item in config['targets']])
@@ -249,6 +321,10 @@ def check(config, *, action='inspect', names=None, role=None):
             dataset='imagechd', spacing_xyz=row['spacing_xyz'],
             spacing_source=json.dumps(row['spacing_evidence'],sort_keys=True,ensure_ascii=False,separators=(',',':')),
             source_contract=native['source_contract'],ignore_label_ids=row.get('ignore_label_ids',[])))
+        if 'technical_source' in row:
+            cases[-1]['technical_source'] = deepcopy(row['technical_source'])
+            bound[-1]['geometry_source'].update(input_extent='source_array_roi',
+                output='derived ROI input grid; source array offsets recorded in technical_source; no full source volume restoration')
     if names is not None:
         if not names or len(set(names)) != len(names) or not set(names) <= {case['case_id'] for case in cases}:
             raise ValueError('实验病例选择不属于冻结清单')
@@ -270,6 +346,7 @@ def check(config, *, action='inspect', names=None, role=None):
         assets=native['assets'], source_contract=native['source_contract'], backend=backend['api_files'],
         split_unit='case', patient_level_verified=False)
     return dict(config=config, native=native, backend=backend, cases=bound, all_cases=cases, validation_cases=validation_cases,
-        contract=digest(scientific), data_root=source['data_root'], data_roots=[source['data_root']],
+        contract=digest(scientific), data_root=source['data_root'], data_roots=[source['data_root']]+(
+            [technical['roi']['source_data_root']] if technical is not None and 'roi' in technical else []),
         counts={key:len(value) for key,value in groups.items()}, identity=digest(scientific),
-        model_loaded=False, image_voxels_read=False, runtime_verified=False)
+        model_loaded=False, image_voxels_read=False, runtime_verified=False, native_environment=native_environment)

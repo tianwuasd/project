@@ -48,6 +48,9 @@ def freeze_prediction(native_result, case, *, output, work_root, protected, mode
         if 'source_contract' in case:
             receipt['source_contract'] = case['source_contract']
             receipt['actual_source_geometry'] = native_result['inference_policy']['source_geometry']
+        if 'technical_source' in case:
+            receipt['technical_source'] = case['technical_source']
+            receipt['input_extent'] = 'source_array_roi'
         receipt['identity'] = digest({key:value for key,value in receipt.items() if key != 'identity'})
     write_json(root/'prediction.json', receipt)
     return receipt

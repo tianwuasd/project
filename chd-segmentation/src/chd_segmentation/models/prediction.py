@@ -17,6 +17,29 @@ from ..prediction.metrics import case_data_identity
 from ..prediction.restore import restore
 from ..preprocessing.prepare import load_prepared
 from ..preprocessing.inputs import preprocessing_history
+from ..acceleration.distributed import all_states
+
+
+def merge_completed(target,records):
+    for name,record in records.items():
+        if name in target and target[name]!=record:
+            raise ValueError('同一病例的多进程完成记录不同：'+name)
+        target[name] = record
+
+
+def recover_prediction_shards(root,task,completed):
+    from ..prediction.commit import CaseCommit
+    commits = CaseCommit(root,task)
+    progress = root/'completed-cases.json'
+    for path in sorted(root.glob('completed-cases.rank*.json')):
+        record = read_json(commits.path(path.name))
+        if record.get('task')!=task:
+            raise ValueError('多进程病例完成记录不属于当前预测任务')
+        merge_completed(completed,record['cases'])
+    for journal in [root/'pending-case.json',*sorted(root.glob('pending-case.rank*.json'))]:
+        CaseCommit(root,task,journal=journal.name).recover(completed,
+            lambda records:write_json(progress,dict(cases=records)))
+    write_json(progress,dict(cases=completed))
 
 
 def prediction_rows(config, prepared, case_ids, test_set, test_group):
@@ -90,9 +113,14 @@ def predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=No
             raise ValueError('机制评价需要显式选择一个病例、独立参考及实验类型')
         protocol['q3_experiment'] = q3_experiment
     applied = deepcopy(config)
-    applied['execution'].update(gpu_count=1, min_gpus=None, cpu_processes=1, batch_layout=None, workers=0)
+    requested = applied['execution'].get('gpu_ids')
+    requested_world = len(requested) if requested else applied['execution'].get('gpu_count',1)
+    world = min(4,len(rows),requested_world) if (config['model']=='q_route1' and
+        torch.device(config['device']).type=='cuda' and q3_experiment is None) else 1
+    applied['execution'].update(gpu_count=world, min_gpus=world if world>1 else None,
+        cpu_processes=1, batch_layout=None, workers=0)
     if applied['execution'].get('gpu_ids'):
-        applied['execution']['gpu_ids'] = applied['execution']['gpu_ids'][:1]
+        applied['execution']['gpu_ids'] = applied['execution']['gpu_ids'][:world]
     key = digest(dict(checkpoint=str(Path(checkpoint).resolve()), prepared_path=str(Path(prepared_path).resolve()),
         output=str(Path(output).resolve()), names=names, prompts=prompts, protocol=protocol))[:16]
     label = ('ImageCHD' if prepared['dataset'] == 'imagechd' else 'CHD1282')+'-'+('Q' if config['model'] == 'q_route1' else 'MedSAM2')
@@ -113,7 +141,16 @@ def predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=No
 
 def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=None,
              prompt_mode='external', label_classes=None, box_seed=2024, box_max_shift=20,
-             official_weights=False, test_set=None, test_group=None,q3_experiment=None, *, memory):
+             official_weights=False, test_set=None, test_group=None,q3_experiment=None, *, memory,rank=0,world=1):
+    with ExitStack() as cleanup:
+        return _predict_body(config,prepared_path,checkpoint,output,case_ids,prompts,prompt_mode,label_classes,
+            box_seed,box_max_shift,official_weights,test_set,test_group,q3_experiment,
+            memory=memory,rank=rank,world=world,cleanup=cleanup)
+
+
+def _predict_body(config, prepared_path, checkpoint, output, case_ids=None, prompts=None,
+                  prompt_mode='external', label_classes=None, box_seed=2024, box_max_shift=20,
+                  official_weights=False, test_set=None, test_group=None,q3_experiment=None, *, memory,rank,world,cleanup):
     from .workflow import resources,load_state,save_state,adapter,dataset_for,selected_prepared
     started = perf_counter()
     resources(config)
@@ -131,6 +168,8 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
     log_dir = Path(config['run_dir'])/'prediction'
     event_cursor = start_event_range(log_dir)
     run_path = root/'prediction-run.json'
+    if world>1 and rank!=0:
+        all_states(None)
     from .contracts import inference_settings,frozen_inference_config
     task = dict(source={key:value for key,value in prepared.get('storage',{}).items() if key!='cases'}, source_plan=prepared['plan'],
         inference_settings=inference_settings(config),
@@ -161,20 +200,39 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             frozen_inference_config(config,legacy_state['config'])
             recorded_task['inference_settings'] = inference_settings(config)
             del legacy_state
+        elif 'q3' in config and 'numerical_policy' not in recorded_task['inference_settings']:
+            legacy_state = load_state(run['checkpoint'])
+            frozen_inference_config(config,legacy_state['config'])
+            from .contracts import numerical_settings
+            recorded_task['inference_settings']['numerical_policy'] = numerical_settings(legacy_state['config'])
+            del legacy_state
         if recorded_task != task:
             raise ValueError('预测来源、几何、提示或模型选择不同，请使用新的输出目录')
         checkpoint = run['checkpoint']
         official_weights = run['official_weights']
-        if run['task']!=recorded_task:
-            write_json(run_path,dict(run,task=recorded_task))
+        # 核验可用规范化视图，提交摘要仍使用已固定的原任务表示。
+        task = deepcopy(run['task'])
     rows = prediction_rows(config, prepared, case_ids, test_set, test_group)
-    progress_path = root/'completed-cases.json'
-    completed = read_json(progress_path)['cases'] if progress_path.exists() else {}
+    global_progress = root/'completed-cases.json'
+    completed = read_json(global_progress)['cases'] if global_progress.exists() else {}
     if not completed and (root/'summary.json').exists():
         completed = {item['case_id']:item for item in read_json(root/'summary.json')['cases']}
     from ..prediction.commit import CaseCommit
-    commits = CaseCommit(root,digest(task))
-    commits.recover(completed,lambda records: write_json(progress_path,dict(cases=records)))
+    if rank==0:
+        recover_prediction_shards(root,digest(task),completed)
+    known_completed = dict(completed)
+    all_rows = rows
+    rows = all_rows[rank::world]
+    progress_path = root/f'completed-cases.rank{rank}.json' if world>1 else global_progress
+    if world>1:
+        completed = {row['case_id']:completed[row['case_id']] for row in rows if row['case_id'] in completed}
+    def save_completed(records):
+        value = dict(cases=records)
+        if world>1:
+            value['task'] = digest(task)
+        write_json(progress_path,value)
+    commits = CaseCommit(root,digest(task),journal=f'pending-case.rank{rank}.json' if world>1 else 'pending-case.json')
+    commits.recover(completed,save_completed)
     metadata_only = run_path.exists() and (root/'summary.json').exists() and all(
         row['case_id'] in completed and Path(completed[row['case_id']]['file']).is_file() for row in rows)
     bundle = None
@@ -204,6 +262,7 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                 require_prediction_contract(state,model_config,prepared)
             bundle = adapter(model_config,trained,state['stage'],initialize=False,parent_states=state.get('parent_models'))
             if 'q3' in config:
+                cleanup.callback(bundle.clear_frozen)
                 from .q3.dataset import case_rows
                 bundle.rows = case_rows(prepared)
             initialization = dict(kind='initialized_checkpoint' if state.get('update')==0 else 'trained_checkpoint',
@@ -230,6 +289,8 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             bundle.training_guard = memory
             if 'q3' in config:
                 bundle.guard = memory
+    if world>1 and rank==0:
+        all_states(None)
     dataset_prepared = selected_prepared(prepared,[row['case_id'] for row in rows])
     label_mode = prompt_mode == 'label-box'
     dataset = None
@@ -242,7 +303,8 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
     results, reused = [], 0
     classes = len(prepared['dataset_json']['labels'])
     from ..observability.progress import Progress
-    feedback = Progress(memory.config, 'predict', total=len(rows), unit='cases')
+    feedback_config = dict(memory.config,run_dir=str(log_dir/f'rank{rank}')) if world>1 else memory.config
+    feedback = Progress(feedback_config, 'predict', total=len(rows), unit='cases')
     for row in rows:
         mark = perf_counter()
         name = row['case_id']
@@ -259,7 +321,7 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
                 raise ValueError('已完成病例对应的实际预处理来源不同，请使用新的预测目录')
             if 'source_case' not in completed[name]:
                 completed[name] = dict(completed[name],source_case=previous_source)
-                write_json(progress_path,dict(cases=completed))
+                save_completed(completed)
             reused += 1
             reuse_timing = dict(receipt_and_file_check_seconds=perf_counter()-mark)
             results.append(dict(completed[name],reused=True,reuse_timing=reuse_timing))
@@ -387,11 +449,11 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             if bounded:
                 receipt['seconds'] = perf_counter()-mark
                 commits.ready(receipt)
-                commits.recover(completed,lambda records: write_json(progress_path,dict(cases=records)))
+                commits.recover(completed,save_completed)
         if not bounded:
             receipt['seconds'] = perf_counter()-mark
             commits.ready(receipt)
-            commits.recover(completed,lambda records: write_json(progress_path,dict(cases=records)))
+            commits.recover(completed,save_completed)
         results.append(receipt)
         event(log_dir, 'model_case_completed', case_id=name, seconds=perf_counter()-mark,
               inference_seconds=inference_seconds, shape=native_shape, classes=metrics)
@@ -401,6 +463,22 @@ def _predict(config, prepared_path, checkpoint, output, case_ids=None, prompts=N
             pending=len(rows)-len(results),active=0)
         feedback.snapshot(force=True)
     feedback.close()
+    if world>1:
+        gathered = all_states(dict(completed=completed,results=results,reused=reused))
+        if rank!=0:
+            return None
+        selected_names = {row['case_id'] for row in all_rows}
+        completed,ordered,reused = {name:record for name,record in known_completed.items()
+                                  if name not in selected_names},{},0
+        for index,part in enumerate(gathered):
+            expected = [row['case_id'] for row in all_rows[index::world]]
+            if [row['case_id'] for row in part['results']] != expected or set(part['completed'])!=set(expected):
+                raise ValueError('多进程预测病例分片的完成记录不完整')
+            merge_completed(completed,part['completed'])
+            ordered.update({row['case_id']:row for row in part['results']})
+            reused += part['reused']
+        results = [ordered[row['case_id']] for row in all_rows]
+        write_json(global_progress,dict(cases=completed))
     summary = dict(model=config['model'], scope=prepared['scope'], checkpoint=str(checkpoint),
         initialization=initialization, prompt_mode=prompt_mode, test_set=test_set, test_group=test_group,
         cases=results,new=len(results)-reused,reused=reused,model_compute_cases=len(results)-reused,

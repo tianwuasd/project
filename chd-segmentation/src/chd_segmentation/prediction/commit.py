@@ -5,9 +5,9 @@ from ..artifacts.store import read_json,write_json
 
 
 class CaseCommit:
-    def __init__(self,root,task):
+    def __init__(self,root,task,*,journal='pending-case.json'):
         self.root,self.task = Path(root).resolve(),task
-        self.journal = self.root/'pending-case.json'
+        self.journal = self.path(journal)
 
     def path(self,name):
         if not isinstance(name,str) or Path(name).name!=name:

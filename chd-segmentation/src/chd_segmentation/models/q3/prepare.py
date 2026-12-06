@@ -125,7 +125,9 @@ def run(config,prepared,stage,*,case_ids=None):
         raise ValueError('CPU准备的L1参考超出当前训练及验证分组')
     cache = Q3TrainingCache(config,prepared,stage)
     try:
-        with ResourceSession(request) as session,AGuard(session.handle) as guard:
+        from contextlib import ExitStack
+        with ResourceSession(request) as session,AGuard(session.handle) as guard,ExitStack() as retained:
+            retained.callback(cache.clear)
             guard.config = dict(common,run_dir=str(log))
             cache.pool_cache.guard = cache.cache.guard = guard
             torch.set_num_threads(max(1,session.allocation.cpu_threads))

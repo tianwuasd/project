@@ -104,6 +104,8 @@ def checkpoint_contract(config,prepared,stage):
     if 'localizer' in config:
         contract['localizer'] = config['localizer']
     if stage=='local':
+        if config['precision']=='bf16':
+            contract['local_precision_protocol'] = 'backbone-bf16-heads-fp32-v1'
         from .l1.space import coordinate_contract,SUPERVISION
         coordinates = coordinate_contract(config,prepared)
         if coordinates:
@@ -131,6 +133,9 @@ def check_parent_source(parent,local):
 
 def require_prediction_contract(state,config,prepared):
     contract = state['q3_contract']
+    precision = 'backbone-bf16-heads-fp32-v1' if config['precision']=='bf16' else None
+    if contract.get('local_precision_protocol')!=precision:
+        raise ValueError('局部检查点的骨干与输出头精度合同不同')
     from .l1.space import coordinate_contract,SUPERVISION
     if contract.get('coordinates',{})!=coordinate_contract(config,prepared):
         raise ValueError('局部检查点的预处理坐标合同不同')

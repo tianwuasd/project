@@ -9,25 +9,71 @@ from .space import VESSELS,sample
 from .anatomy import anatomy_losses
 
 
-def field_losses(out, support, editable, affine, labels, reference, settings,*,unannotated=()):
+def prepare_field_supervision(support, editable, affine, labels, settings, unannotated=()):
+    # 2026-12-06｜GPT-6｜N3：纯标签几何只计算一次，分母不依赖网络响应。
     if set(unannotated)-set(labels[1:]):
         raise ValueError('缺标辅助监督类别与局部输出不符')
-    allowed = torch.as_tensor(support,device=editable.device)
-    valid = editable[0,0]
+    allowed = np.asarray(support,dtype=bool)
+    valid = editable[0,0].detach().cpu().numpy().copy()
     if (valid & ~allowed.any(0)).any():
         raise ValueError('有效体素缺少许可类别')
     active = valid & ~allowed.all(0)
+    exact = allowed.sum(0)==1
+    counts = {'seg':int(active.sum())} if active.any() else {}
+    reviewed = {name:valid & (exact | ~allowed[i]) for i,name in enumerate(labels[1:],1)
+                if name not in unannotated} if active.any() else {}
+    counts.update({'dice_'+name:1 for name,mask in reviewed.items() if mask.any()})
+    result = dict(allowed=allowed,valid=valid,active=active,exact=exact,reviewed=reviewed,vessels=[],counts=counts)
+    if settings['local_mode']=='boundary_unet':
+        return result
+    metric = affine[:3,:3].T @ affine[:3,:3]
+    if not np.allclose(metric,np.diag(np.diag(metric)),atol=1e-4):
+        raise ValueError('骨架内切半径需要正交的物理采样轴')
+    spacing = np.sqrt(np.diag(metric))
+    interior = ndimage.binary_erosion(valid,structure=np.ones((3,3,3),bool))
+    result['interior'] = interior
+    for k,name in enumerate(VESSELS):
+        if name in unannotated:
+            continue
+        channel = labels.index(name)
+        mask = exact & allowed[channel]
+        usable = interior & (exact | ~allowed[channel])
+        if not usable.any():
+            continue
+        skeleton = skeletonize(mask)
+        degree = ndimage.convolve(skeleton.astype('uint8'),np.ones((3,3,3),'uint8'),mode='constant')-skeleton
+        radius = ndimage.distance_transform_edt(mask,sampling=spacing)
+        distance_known = ndimage.distance_transform_edt(np.pad(usable,1),sampling=spacing)[1:-1,1:-1,1:-1]
+        reliable = {key:usable if key=='center' else usable & (distance_known>radius+settings['path_search_mm'])
+                    for key in ('center','end','junction')}
+        targets = dict(center=skeleton,end=skeleton&(degree==1),junction=skeleton&(degree>=3))
+        centers = skeleton & usable & (radius<distance_known)
+        for key,selector in reliable.items():
+            if selector.any():
+                counts[key] = counts.get(key,0)+int(selector.sum())
+        if centers.any():
+            counts['radius'] = counts.get('radius',0)+int(centers.sum())
+        counts['tube'] = counts.get('tube',0)+int(usable.sum())
+        result['vessels'].append(dict(index=k,mask=mask,usable=usable,skeleton=skeleton,degree=degree,
+            radius=radius,distance_known=distance_known,reliable=reliable,targets=targets,centers=centers))
+    return result
+
+
+def field_losses(out, support, editable, affine, labels, reference, settings,*,unannotated=(),prepared=None):
+    geometry = prepare_field_supervision(support,editable,affine,labels,settings,unannotated) if prepared is None else prepared
+    allowed = torch.as_tensor(geometry['allowed'],device=editable.device)
+    valid = torch.as_tensor(geometry['valid'],device=editable.device)
+    active = torch.as_tensor(geometry['active'],device=editable.device)
     losses = {}
     if active.any():
         lp = out['logits'][0,:,active].float()
         ce = lp.logsumexp(0)-lp.masked_fill(~allowed[:,active],-torch.inf).logsumexp(0)
         losses['seg'] = (ce.sum(),ce.numel())
         probability = out['probability'][0].float()
-        exact = allowed.sum(0)==1
         for channel,name in enumerate(labels[1:],1):
-            if name in unannotated:
+            if name not in geometry['reviewed']:
                 continue
-            reviewed = valid & (exact | ~allowed[channel])
+            reviewed = torch.as_tensor(geometry['reviewed'][name],device=editable.device)
             if reviewed.any():
                 pred = probability[channel][reviewed]
                 truth = allowed[channel][reviewed].float()
@@ -36,39 +82,24 @@ def field_losses(out, support, editable, affine, labels, reference, settings,*,u
                 losses['dice_'+name] = loss,1
     if out.get('boundary_only'):
         return losses
-    metric = affine[:3,:3].T @ affine[:3,:3]
-    if not np.allclose(metric,np.diag(np.diag(metric)),atol=1e-4):
-        raise ValueError('骨架内切半径需要正交的物理采样轴')
-    spacing = np.sqrt(np.diag(metric))
-    known = support.sum(0)==1
-    interior = ndimage.binary_erosion(valid.cpu().numpy(),structure=np.ones((3,3,3),bool))
     def accumulate(key, value, count):
         if key in losses:
             old,n = losses[key]
             losses[key] = old+value,n+count
         else:
             losses[key] = value,count
-    for k,name in enumerate(VESSELS):
-        if name in unannotated:
-            continue
-        channel = labels.index(name)
-        mask = known & support[channel]
-        usable = interior & (known | ~support[channel])
-        if not usable.any():
-            continue
-        skeleton = skeletonize(mask)
-        degree = ndimage.convolve(skeleton.astype('uint8'),np.ones((3,3,3),'uint8'),mode='constant')-skeleton
+    for item in geometry['vessels']:
+        k,mask,usable = item['index'],item['mask'],item['usable']
         v = torch.from_numpy(usable).to(valid.device)
-        radius = ndimage.distance_transform_edt(mask,sampling=spacing)
-        distance_known = ndimage.distance_transform_edt(np.pad(usable,1),sampling=spacing)[1:-1,1:-1,1:-1]
-        for key,target in [('center',skeleton),('end',skeleton&(degree==1)),('junction',skeleton&(degree>=3))]:
-            reliable = usable if key=='center' else usable & (distance_known>radius+settings['path_search_mm'])
+        radius = item['radius']
+        for key,target in item['targets'].items():
+            reliable = item['reliable'][key]
             if reliable.any():
                 target = torch.as_tensor(target[reliable],device=valid.device,dtype=torch.float32)
                 selector = torch.as_tensor(reliable,device=valid.device)
                 accumulate(key,F.binary_cross_entropy_with_logits(out[key][0,k][selector],target,reduction='sum'),len(target))
         # 边界及未知区域以外的真实轮廓才支持内切半径。
-        centers = skeleton & usable & (radius<distance_known)
+        centers = item['centers']
         if centers.any():
             target = torch.as_tensor(radius[centers],device=valid.device,dtype=torch.float32)
             accumulate('radius',F.smooth_l1_loss(out['radius'][0,k][torch.from_numpy(centers).to(valid.device)],

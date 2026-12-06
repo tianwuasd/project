@@ -27,7 +27,27 @@ def sample_counts(bundle,entry,rng):
         torch.cuda.get_rng_state(device) if device.type=='cuda' else None)
     with torch.no_grad():
         # 定位字段分母只取决于真实监督掩膜，统计阶段无需执行模型。
-        result = bundle.locator_counts(entry) if bundle.stage=='localizer' else bundle.training_fields(entry,rng,counts,window)
+        if bundle.stage=='local':
+            from .retention import RetainedPayload
+            sample = bundle.prepare_local_sample(entry,rng)
+            # 候选只抽取一次；重放从抽取后的NumPy状态开始，沿用原Torch状态。
+            state = (deepcopy(rng.bit_generator.state),state[1],state[2])
+            retained = RetainedPayload(bundle.guard,sample,'q3_local_sample',release=bundle.q3_cache.clear)
+            window = dict(retained=retained)
+            complete = False
+            try:
+                if sample['empty']:
+                    result = sample['patient'],{}
+                elif sample['reference']:
+                    result = bundle.prepared_local_fields(sample,counts)
+                else:
+                    result = sample['patient'],dict(sample['geometry']['counts'])
+                complete = True
+            finally:
+                if not complete:
+                    retained.close()
+        else:
+            result = bundle.locator_counts(entry) if bundle.stage=='localizer' else bundle.training_fields(entry,rng,counts,window)
     return entry['case_id'],state,result,window
 
 
@@ -62,6 +82,13 @@ def replay_fields(bundle,dataset,batch,gather,config,technical_probe):
             if cuda is not None:
                 torch.cuda.set_rng_state(cuda,device)
             with torch.autocast(device.type,dtype=torch.bfloat16,enabled=config['precision']=='bf16'):
+                if bundle.stage=='local':
+                    retained = window['retained']
+                    try:
+                        loss_sum += bundle.prepared_local_fields(retained.value,backward)
+                    finally:
+                        retained.close()
+                    continue
                 source = dataset.source
                 directory = source.root/source.cases[name]['key'][:16]
                 metadata_bytes = 2**20+64*(directory/'case.json').stat().st_size

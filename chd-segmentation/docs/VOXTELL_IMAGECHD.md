@@ -2,7 +2,7 @@
 
 本模块新增显式`cht-voxtell-imagechd-v1`实验协议，原1–2例有限诊断协议及其次数上限保留。当前源码准备不等于完成正式训练或部署；目标服务器需要先具备包含本模块的固定CHT、与backend.py逐文件pin一致的VoxTell/hc06、两套可用Python及原模型材料。不能把本地分支提交当作服务器已经更新。
 
-模型环境按作者pyproject.toml：Python>=3.10，torch>=2.1.2且排除2.9.*，nnunetv2>=2.7、dynamic-network-architectures>=0.4.1,<0.5、acvl-utils>=0.2.3,<0.3、numpy>=1.24，另有nibabel/SimpleITK/positional-encodings/einops/tqdm/transformers>=4.56,<6/huggingface_hub及工程所需packaging、psutil。服务器既有MedSAM3 Torch2.9.1不符合这一作者约束，不能直接用作VX_PYTHON。本机既有实测环境为Python3.10.22/Torch2.5.1+cu124/NumPy1.26.4；服务器依赖和CUDA仍须实核。本模块不自动安装或下载模型。
+模型环境按作者pyproject.toml：Python>=3.10，torch>=2.1.2且排除2.9.*，nnunetv2>=2.7、dynamic-network-architectures>=0.4.1,<0.5、acvl-utils>=0.2.3,<0.3、numpy>=1.24，另有nibabel/SimpleITK/positional-encodings/einops/tqdm/transformers>=4.56,<6/huggingface_hub及工程所需packaging、psutil、filelock、pyyaml。服务器既有MedSAM3 Torch2.9.1不符合这一作者约束，不能直接用作VX_PYTHON。本机既有实测环境为Python3.10.22/Torch2.5.1+cu124/NumPy1.26.4；服务器依赖和CUDA仍须实核。本模块不自动安装或下载模型。
 
 ## 输入、提示和监督
 
@@ -35,7 +35,7 @@ COURSE="$ROOT/course/chd-segmentation"
 : "${VX_PYTHON:?指定已核VoxTell环境解释器}"
 : "${VX_MODEL:?指定原v1.1模型目录，含plans.json和fold_0/checkpoint_final.pth}"
 : "${VX_BANK:?指定原作者text_embeddings.npz}"
-EXPERIMENT="$COURSE/experiments/voxtell-imagechd-fold0"
+EXPERIMENT="$COURSE/experiments/voxtell-imagechd-fold0-bf16-ampere-v1"
 export CHD_RUNTIME_DIR="$EXPERIMENT/runtime" PYTHONDONTWRITEBYTECODE=1
 "$CHT_PYTHON" -B "$CHT_ROOT/run.py" models voxtell prepare-imagechd \
   --root "$ROOT" --backend-root "$VX_ROOT" --model-dir "$VX_MODEL" \
@@ -43,16 +43,16 @@ export CHD_RUNTIME_DIR="$EXPERIMENT/runtime" PYTHONDONTWRITEBYTECODE=1
   --manifest "$COURSE/inputs/imagechd_manifest.json" \
   --cohort "$COURSE/inputs/imagechd_splits.json" \
   --output "$EXPERIMENT/config" --updates 1000 --learning-rate 0.001 \
-  --ram-bytes 34359738368 --vram-bytes 21474836480 --cpu-threads 8
+  --precision bf16 --ram-bytes 51539607552 --vram-bytes 17179869184 --cpu-threads 16
 CONFIG="$EXPERIMENT/config/voxtell_imagechd.yaml"
 "$CHT_PYTHON" -B "$CHT_ROOT/run.py" models voxtell check --config "$CONFIG"
 ```
 
-32GiB RAM/20GiB显存是未实测的服务器工作集估计，公共整机5%保留及GPU余量另行执行，容量不足明确停止。配置默认单GPU、FP32、batch1、无固定运行截止；CPU/GPU容量、完整decoder反向和Linux环境仍需获准的有限确认。`prepare-imagechd`输出按原头体素数估算的二值文件/检查点峰值磁盘预算，实际压缩比未知；失败现场需另诊断。已绑定manifest是前置，缺失时明确失败，禁止为本实验批量改写其他项目配置。
+服务器脚本显式使用48GiB RAM/16GiB显存工作集估计、16CPU线程和单GPU BF16，尚未在服务器实测；公共整机5%保留及GPU余量另行执行，容量不足明确停止。CLI省略--precision时仍为FP32，CPU技术配置仅允许FP32，batch1、无固定运行截止。新生成配置显式保存TF32和cuDNN benchmark；固定FP32对照需--no-tf32 --no-cudnn-benchmark，恢复核同一科学与runtime合同。完整decoder反向及Linux容量仍未验。`prepare-imagechd`输出按原头体素数估算的二值文件/检查点峰值磁盘预算，实际压缩比未知；失败现场需另诊断。已绑定manifest是前置，缺失时明确失败，禁止为本实验批量改写其他项目配置。
 
 ## 作者直接预测与独立评价
 
-预测不读取GT体素，七个query逐一使用作者完整滑窗与原阈值，结果为独立二值NIfTI。模型参数FP32，CUDA前向及CPU累计精度沿作者推断策略记录。评价单独读取原GT，核CT/GT与预测网格、输入输出内容摘要及同一固定模型。Dice只统计已知且非ignore体素；真值与预测都为空时记null并从该类均值排除，逐类保留真实缺如计数。
+预测不读取GT体素，全部七query一次联合调用作者完整滑窗与原阈值，输入只做一次SHA、解压、HU/LPS和作者预处理，结果为七份独立二值NIfTI。模型参数FP32；--inference-precision author保持作者CUDA FP16前向，fp32显式关闭autocast，bf16要求真实硬件支持。累加默认FP16，--accumulation-policy auto按明确授予显存、实时余量、最多12GiB累加和4GiB前向规划余量选择设备；cpu固定CPU，cuda准入不足直接失败。实际policy写入冻结记录，不声称这些模式数值相同。评价单独读取原GT，核CT/GT与预测网格、输入输出内容摘要及同一固定模型；同命令已核文件不重复整文件SHA，按工作区上限并行病例。Dice只统计已知且非ignore体素；真值与预测都为空时记null并从该类均值排除，逐类保留真实缺如计数。
 
 ```bash
 "$CHT_PYTHON" -B "$CHT_ROOT/run.py" models voxtell predict --config "$CONFIG" --role validation --output "$EXPERIMENT/author-val" --execute
@@ -65,7 +65,7 @@ CONFIG="$EXPERIMENT/config/voxtell_imagechd.yaml"
 
 ## 完整decoder有限容量确认与正式训练
 
-encoder冻结，原图像decoder与图文融合参数训练；原192³不变。SGD、momentum0.99、Nesterov、weight_decay0、clip_norm12、恒定学习率0.001为本项目微调配方，未声称作者原训练复现。每次从449个已知case-query对的确定性全排列取一个query，以局部seed随机取192³补丁；数据顺序和crop_seed进入日志，恢复保存epoch/cursor及RNG。默认1000更新、最多1000尝试；每100更新或600秒保存。每200更新及结束时完整验证10例七类，按有效监督类宏平均Dice选择best，test不参与；默认无早停。全图验证含70次逐query整例预测，真实耗时尚未测量，不能套用单aorta耗时作为正式七类性能。
+encoder冻结，原图像decoder与图文融合参数训练；原192³不变。SGD、momentum0.99、Nesterov、weight_decay0、clip_norm12、恒定学习率0.001为本项目微调配方，未声称作者原训练复现。每次从449个已知case-query对的确定性全排列取一个query，以局部seed随机取192³补丁；数据顺序和crop_seed进入日志，恢复保存epoch/cursor及RNG。默认1000更新、最多1000尝试；每100更新或600秒保存。每200更新及结束时完整验证10例七类，按有效监督类宏平均Dice选择best，test不参与；默认无早停。全图验证对10例分别执行七query联合整例滑窗预测，正式队列耗时尚未测量，不能套用单aorta耗时作为正式七类性能。
 
 以下阶段分别等待相应服务器运行许可；当前仅提供命令，不执行。容量确认的stop_after是绝对更新数，正式合同不变。
 
@@ -105,3 +105,19 @@ fa8b9311修复原生元数据进入冻结摘要前的JSON数值转换。随后�
 总636.422秒，两次验证224.719/221.187秒。组USS采样峰4,874,874,880B，Torch allocated/reserved峰8,051,910,144/10,817,110,016B；allocator reserved不等于物理显存驻留，物理峰未独立测量。主进程和九个捕获成员按PID/出生身份确认退出、active登记为空；497个结束清单文件3,592,234,373B自动删除、临时根不存在，正式仅保留脱敏指标计数、报告与日志。此前失败证据保持，没有追加模型调用。
 
 完整decoder反向及容量、正式队列/完整epoch、Linux/NCCL、多卡、长期运行、信号中断恢复及不中断训练与恢复训练数值等价仍未验。已有CHD1282单次局部更新及单aorta原网格导出保持其历史范围。未登录服务器、未安装；通用代码由负责人统一发布，实际部署和服务器实验状态以其交付记录为准。
+
+## 2026-12-06_模型未提供_代码助手3_运行与复用
+
+外部API固定4d01cbdf9616c89d818d25300dbeaf4f76fd127b及backend.py的十二个真实摘要。check启动实际模型Python子进程，核版本、全部工程依赖和所选设备；评价资源会话导入只在前端evaluate内部执行。CHT前端和评价使用Python>=3.11，模型环境Python>=3.10，两者路径分别保存。OMP/MKL/ITK线程在子进程启动前设置为获准CPU配额，OpenBLAS/NumExpr为1。
+
+训练整卷采用workspace_bytes的75%字节LRU；根据原头保守工作区预先逐出、只保留无变更的只读数组，独立局部种子生成补丁。按绝对attempt有序载入，双线程预取当前及后续补丁，不推进主线程游标或全局RNG；验证及退出清空队列，恢复按原检查点epoch/cursor重新供数。命中、载入、逐出、实际驻留及供数时间记录在结果中。
+
+scripts/voxtell_imagechd.sh的install-native优先从服务器code仓库的完整固定提交对象检出VoxTell；否则按同一固定SHA远端获取，验证提交及逐文件blob，不要求main仍停留该SHA。失败时只删除本次新建的未完成release。author/finetuned发现summary.json时调用verify-predictions，核当前合同、模型、原角色全部病例及七类文件完整性，成功后跳过predict并执行evaluate；已有同identity评价按原规则复用。部分输出、内容变化或身份不符直接失败，保留现场。
+
+新BF16/TF32配方默认独立目录voxtell-imagechd-fold0-bf16-ampere-v1；可用VOX_EXPERIMENT显式指定同一course/experiments内的其他独立目录，并传递给后台阶段。已有FP32配置、检查点及冻结来源保持，不在原目录自动生成新配方。
+
+显式技术ROI协议仅限冻结角色中的1–2例，声明固定中心XY宽256或320、保留完整Z，CT/GT同一数组区域，不根据标签选择位置。原manifest/cohort及原件不写回，派生输入以自己的SHA、实际ROI形状和原placeholder affine乘索引平移绑定；原SHA和数组bounds保留于technical_source及科学合同。仍执行原192³网络和七类有效分母要求，输出/评价标source_array_roi，不能声称全原CT或实际患者物理坐标已经验证。数据生成和保留按具体短测许可执行。
+
+2026-12-06，模型未提供，代码助手3：320/full-z实际联合预测、冻结、独立评价及评价复用通过，原权重宏平均Dice为0.7713061；两次真实局部投影更新后的七类验证分别为0.7713566/0.7711228。新进程核四组RNG及800元素探针一致，先补pending=1，再更新2并提交末验证。worker已完成全部计算和检查点写出，外层资源采样在其退出期间报access_denied，整体记录PARTIAL，未伪称命令完整通过。原320联合/逐提示仅前三类完成相等核验；独立中央64³单窗口控制完成全部七类逐体素、文件SHA和数组SHA相等，其中四类为空。该输入不承担正式Dice或原320全七类等价证明。
+
+父子完成握手覆盖训练和预测：实际worker结束计算与写出后提交阶段、科学身份和出生身份，等待父端；父端停止监控并传播已有监控错误，再允许该进程退出。候选worker函数的真实管道/身份/退出组件通过，原生模型控制会话已验证相同监控停止顺序；完整生产train采用该候选协议的模型复测尚未执行。诊断与全部必要对照完成前保留真实掩膜及receipt，最终核进程归属后统一清理。

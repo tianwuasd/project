@@ -53,6 +53,10 @@ dependencies = [
     "tqdm",
     "transformers>=4.56,<6",
     "huggingface_hub",
+    "psutil",
+    "filelock",
+    "pyyaml",
+    "packaging",
 ]
 
 [project.urls]

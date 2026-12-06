@@ -216,6 +216,8 @@ def evaluate_bounded(references,rows,records,paths,settings,keys,guard,budget,ro
             return unavailable(reference,settings,'case_parse_memory_limit')
         evidence = read_json(path)
         for arm in [evidence]+([evidence['baseline']] if 'experiment' in evidence else []):
+            if references is not None and arm.get('coordinates',{}).get('space')=='author_local_mm':
+                raise ValueError('作者工作坐标预测不能直接与独立RAS毫米参考评价')
             if (arm.get('case_id')!=name or arm.get('route')!=route or arm.get('rules_version')!=settings['rules_version']
                     or arm.get('evidence_schema')!=schema):
                 raise ValueError('病例或实验基线的路线、证据版本、病例身份不符')

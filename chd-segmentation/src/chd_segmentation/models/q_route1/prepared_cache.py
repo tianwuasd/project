@@ -9,7 +9,7 @@ import torch
 
 from ...artifacts.store import digest,read_json,write_json
 from ...observability.events import event
-from ...preprocessing.arrays import CompressedArray,save_compressed
+from ...preprocessing.arrays import CompressedArray,save_compressed,compression_threads
 from .candidates import Candidate
 from .local_cache import LocalCache,BuildLock,disk_plan,_remove
 
@@ -186,7 +186,8 @@ class PreparedLocalCache(LocalCache):
                         with ExitStack() as reservations:
                             if guard is not None:
                                 room = reservations.enter_context(guard.admit(
-                                    256*2**20+4*self.settings['compression_chunk_bytes'],label='q_local_prepared_compress'))
+                                    256*2**20+max(4,2*compression_threads())*self.settings['compression_chunk_bytes'],
+                                    label='q_local_prepared_compress'))
                                 if room is None:
                                     raise InterruptedError('Q压缩准备已取消')
                             save_compressed(pending/(name+'.b2nd'),array,self.settings,boundary=boundary)

@@ -13,6 +13,7 @@ from hc06.native_training import NativeTrainingSession
 
 # 2026-12-04；模型未提供；先心代码助手5；原生正式训练的完整恢复状态，外层持有采样和验证进度。
 # 2026-12-05；模型未提供；先心代码助手5；常规保存只计算一次文件摘要，完整读回用于真正恢复。
+# 2026-12-06；模型未提供；先心代码助手5；恢复时共用真实TF32/benchmark运行身份校验。
 EXPERIMENT_VERSION = 'hc06-native-experiment-v1'
 
 
@@ -59,6 +60,11 @@ def runtime_identity():
         cudnn_allow_tf32=torch.backends.cudnn.allow_tf32,
         cuda_matmul_allow_tf32=torch.backends.cuda.matmul.allow_tf32,
     )
+
+
+def validate_runtime_identity(identity):
+    if identity != runtime_identity():
+        raise ValueError('恢复依赖、CPU线程或确定性/TF32设置不同；需要单独的实验迁移合同')
 
 
 def validate_experiment_checkpoint(state, *, contract):
@@ -176,8 +182,7 @@ class NativeExperimentSession(NativeTrainingSession):
                 or state['trainable_parameters'] != self.trainable_parameters
                 or state['training_modes'] != self.training_modes):
             raise ValueError('恢复时训练参数范围、精度、超参、模块模式或累计预算不一致')
-        if state['runtime'] != runtime_identity():
-            raise ValueError('恢复依赖、CPU线程或确定性/TF32设置不同；需要单独的实验迁移合同')
+        validate_runtime_identity(state['runtime'])
         self.model.load_state_dict(state['network_weights'], strict=True)
         self.optimizer.load_state_dict(state['optimizer'])
         self.scaler.load_state_dict(state['scaler'])

@@ -4,6 +4,7 @@ from pathlib import Path
 
 import blosc2
 import numpy as np
+import torch
 
 
 NPY_FORMAT = 'chd-offline-npy-v1'
@@ -16,13 +17,14 @@ def storage_format(settings):
 
 
 class CompressedArray:
-    def __init__(self, path):
+    def __init__(self, path, *, nthreads=None):
+        self.nthreads = compression_threads(nthreads)
         self.filename = str(path)
-        self.array = blosc2.open(path, mode='r', dparams={'nthreads': 1})
+        self.array = blosc2.open(path, mode='r', dparams={'nthreads': self.nthreads})
         self.shape, self.dtype = tuple(self.array.shape), np.dtype(self.array.dtype)
         self.ndim, self.size = len(self.shape), math.prod(self.shape)
         self.nbytes = self.size * self.dtype.itemsize
-        self.decode_workspace_bytes = 2 * math.prod(self.array.chunks) * self.dtype.itemsize
+        self.decode_workspace_bytes = 2 * math.prod(self.array.chunks) * self.dtype.itemsize * self.nthreads
 
     def __len__(self):
         return self.shape[0]
@@ -83,12 +85,22 @@ def compression_chunks(shape, dtype, budget):
     return tuple(chunks)
 
 
-def save_compressed(path, array, settings, boundary=None):
+def compression_threads(nthreads=None):
+    quota = max(1,min(4,torch.get_num_threads()))
+    if nthreads is None:
+        return quota
+    if type(nthreads) is not int or not 1 <= nthreads <= quota:
+        raise ValueError('压缩线程数超出当前进程获准线程配额')
+    return nthreads
+
+
+def save_compressed(path, array, settings, boundary=None, *, nthreads=None):
+    nthreads = compression_threads(nthreads)
     budget = settings.get('compression_chunk_bytes', 4*1024**2)
     chunks = compression_chunks(array.shape, array.dtype, budget)
     output = blosc2.empty(array.shape, dtype=array.dtype, urlpath=str(path), mode='w', chunks=tuple(chunks),
-                         cparams={'codec': blosc2.Codec.ZSTD, 'clevel': settings.get('compression_level', 3), 'nthreads': 1},
-                         dparams={'nthreads': 1})
+                         cparams={'codec': blosc2.Codec.ZSTD, 'clevel': settings.get('compression_level', 3), 'nthreads': nthreads},
+                         dparams={'nthreads': nthreads})
     try:
         for start in product(*(range(0, n, c) for n, c in zip(array.shape, chunks))):
             if boundary is not None:
@@ -98,8 +110,8 @@ def save_compressed(path, array, settings, boundary=None):
             output[section] = values
     finally:
         del output
-    reopened = blosc2.open(str(path), mode='r', dparams={'nthreads': 1})
+    reopened = blosc2.open(str(path), mode='r', dparams={'nthreads': nthreads})
     if tuple(reopened.shape) != tuple(array.shape) or np.dtype(reopened.dtype) != array.dtype:
         raise ValueError('压缩数组头与待保存数据不同：' + str(path))
     del reopened
-    return 2*math.prod(chunks)*array.dtype.itemsize
+    return 2*math.prod(chunks)*array.dtype.itemsize*nthreads
