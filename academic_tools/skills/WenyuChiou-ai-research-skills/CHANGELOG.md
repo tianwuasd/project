@@ -47,6 +47,312 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Staged upstream/dependent integration guidance with explicit structural,
   production-boundary, host-loading and research-quality verification limits.
 
+## [1.7.39] - 2026-12-06
+
+### Changed
+
+- Align the `academic-writing-skills` cache observation and catalog snapshot
+  with released `v2.1.0` at merged `main` commit
+  `dda89236d43e40dbc47fb255a94cccee0b033e72` (PR #65: bidirectional `.docx`/`.md`
+  citation-to-References reconciliation via `audit_citations.py` across
+  author-year, numeric, DOIs/URLs, personal communications, and Markdown/OOXML
+  edge cases; `FIG007` Figure Note / standalone-Model / Panel A/B lint in
+  `audit_figure_style.py`; concise data-metadata-only table note `COMP010`
+  diagnostic in `audit_companion_limits.py`), record its exact tree
+  (`1585189832b12123473f9b8d867e5e5b25d99455`), manifest blob
+  (`66ca09f4bd7f46d763f517bd31bbc5e2d28dbe69`), adapter provenance (`adapter_version`
+  `1.0.0`, `verified_files` `180`, `manifest_sha256`
+  `2315e0abb55014d081984a8498f2bd74b8a7e27cfebddef959269c1d563d4918`), and update
+  `tests/test_academic_manifest_observation.py` while leaving
+  `accepted-snapshots/academic-writing-skills` unchanged at `1.3.24`.
+
+## [1.7.38] - 2026-12-06
+
+### Changed
+
+- Align the `research-workspace` cache observation and catalog snapshot with
+  released `research-hub` `v1.9.0` (`0.5.51` manifest at merged `master`
+  commit `3a6c407dd84675e2fc48e5ab5738b2e9b9f97b12`, tree
+  `7fe3b0faa1936d20ddc2bb5d80849951bd170800`, manifest blob
+  `c7a71ae3e6759902e8e1cabce111b1ef9f25f559`, PyPI
+  `research-hub-pipeline==1.9.0`, wheel SHA-256
+  `54a1999d72662b3dd811aa2f5d9e36073a54b0d1c234aa7ca8f7cf7000857366`).
+- Synchronize `marketplace.json` (`1.7.38`, `research-workspace` `0.5.51`),
+  `catalog/skills.yml` (`research-hub-pipeline>=1.9.0`, One-Shot Topic Bootstrap,
+  verified local Writing adapter auto-discovery, and cross-host `install --mcp`
+  / `antigravity` sync note without altering `verified_on`),
+  `docs/accepted-source-verification.md`, `README.md` / `README.zh-TW.md`,
+  `docs/system-assessment*.md`, `docs/glossary*.md`, and exact-identity
+  regression expectations (`tests/test_hub_source_acceptance.py`,
+  `tests/test_install_contract.py`).
+
+## [1.7.37] - 2026-12-05
+
+### Changed
+
+- Align the `academic-writing-skills` cache observation with the released
+  `v2.0.3` manifest at merged `main` commit
+  `573b20c80f5f1f39128083bb46c2fc1cd80e3449` (PR #64: forbidding baked-in main figure
+  titles and in-figure `Note:` text, adopting direct `A`/`B`/`C` panel tags
+  paired with concise group/facet labels, keeping default three-line table
+  notes brief and data-metadata-only while keeping interpretive prose in the
+  main text, regenerating `ex1_multipanel_after_*` and `ex4_table_after_*`,
+  and aligning `evals/evals.json`, `README*.md`, and `USER_GUIDE*.md`);
+  record its exact tree (`db7d1759db62aa7fd6a33f2cad95cf3ae0a0d252`),
+  manifest blob (`f127d3b429a12391ecd9daa79171ee3f25450021`), adapter
+  provenance (`1.0.0`, `177` verified files, `manifest_sha256`
+  `900c096d8c1a560621cdae8ec4222e8d7791900fb0a955d1ed0005a7e9f5b51f`), and bytes in the manifest-only
+  observation.
+- Synchronize `marketplace.json` (`1.7.37`), observation provenance notes,
+  glossary version labels (`1.7.37`), and exact-identity regression
+  expectations. Historical accepted-source baseline (`1.3.24`) remains unchanged.
+
+## [1.7.36] - 2026-12-04
+
+### Changed
+
+- Align the `research-workspace` cache observation and catalog snapshot with
+  released `research-hub` `v1.8.0` (`0.5.50` manifest at merged `master`
+  commit `a1f5806493bfb16d0a0cdbe6107047e616a471bd`, tree
+  `34c3ec0ebae63c7355ad32fb194d2190d85e5c39`, manifest blob
+  `615a16e0a2edba09796f26eebe03ea5e4726b066`, PyPI
+  `research-hub-pipeline==1.8.0`, wheel SHA-256
+  `5cd0c4628b1cd1dc6c8d68470f6eec5f1e2c9fd0f217d195e2f6c5b1642198b2`).
+- Synchronize `marketplace.json` (`1.7.36`, `research-workspace` `0.5.50`),
+  `catalog/skills.yml` (`updated: "2026-12-04"`, `research-hub-pipeline>=1.8.0`,
+  `webmcp` integration, sync note without altering `verified_on`),
+  `docs/accepted-source-verification.md`, `README.md` / `README.zh-TW.md`,
+  `docs/system-assessment*.md`, `docs/glossary*.md`, and exact-identity
+  regression expectations (`tests/test_hub_source_acceptance.py`,
+  `tests/test_install_contract.py`).
+
+## [1.7.35] - 2026-12-04
+
+### Changed
+
+- Align the `academic-writing-skills` cache observation with the released
+  `v2.0.2` manifest at merged `main` commit
+  `204997872a3439b62e1de26a8f16a4889ef5851f` (incorporating PR #62 user-first
+  README value bullets and 4-row AI-tool setup table covering Claude Code,
+  Codex, Cursor, Antigravity, OpenCode, Hermes Agent, OpenClaw/Clawdbot,
+  Meta Muse / Muse Code, Factory Droid, and rules-only Web Chat across EN,
+  zh-TW, and zh-CN, plus PR #63 `TOOL_VERSION = "2.0.2"` sync and `CHANGELOG`
+  finalization); record its exact tree
+  (`cc52609e8e3054b6e8a5aac76145a9bf1c533aba`), manifest blob
+  (`8f3784c8f55c99e7ca0a57def03c14f16fa7fa38`), adapter provenance
+  (`1.0.0`, `177` verified files, `manifest_sha256`
+  `d711511f96d54cd177094a2ec405e5f5e37f12d27ddba6b892c2ad977973de6e`), and
+  bytes in the manifest-only observation.
+- Synchronize `marketplace.json` (`1.7.35`), observation provenance notes,
+  bilingual glossary version labels (`1.7.35`), and exact-identity
+  regression expectations. Historical accepted-source baseline (`1.3.24`)
+  remains unchanged.
+
+## [1.7.34] - 2026-12-02
+
+### Changed
+
+- Sync `marketplace.json` (`1.7.34`) and manifest-only cache observations to
+  `research-workspace` `0.5.49` (`research-hub` `v1.7.0`, commit
+  `e0fb905e81c2efba13f1b2ba8eca87e17e459104`, tree
+  `dbf7fcdb1fd1abe46f218f07143bdb345d756f7f`, blob
+  `beb470127ff60e1f8309574962b43121d574fbe7`, PyPI `research-hub-pipeline==1.7.0`,
+  wheel SHA-256 `e38816c0b512850e2274ce0f2075c6d5e99771350e2571ccab9ecb7dd1e2232a`),
+  `codex-delegate` `0.1.7` (commit `5b3d10112237e64716a685ec07170cb951e26c2d`,
+  tree `a93cb546d601a3054cd0179d644895e0976c2b17`, blob
+  `fbbebe86f95ea742eff0a9ae235cda2b687efed4`), `antigravity-delegate` `0.1.5`
+  (commit `8f48484a41768fed3b67cbe37b41f57757dd7349`, tree
+  `cfb9a366c3c75776557047b5a3d222ccdb27f5e4`, blob
+  `92c119c72852a3317dbbddce81fb4776404bede4`), and `zotero-skills` `0.4.0`
+  docs commit `9313766a53f1335929e59520fd5c33adbae601b5` while preserving
+  `academic-writing-skills` `2.0.0`.
+- Complete Phase 2 isolated sandbox live Stage 1–8 verification across all 14
+  skills previously >120d since verification (`research-hub`,
+  `research-hub-multi-ai`, `research-context-compressor`,
+  `research-project-orienter`, `research-design-helper`,
+  `literature-triage-matrix`, `paper-memory-builder`, `paper-summarize`,
+  `notebooklm-brief-verifier`, `gap-to-topic`, `zotero-library-curator`,
+  `paper-review`, `zotero-skills`, `codex-delegate`), recording `verified_on:
+  "2026-12-02"` in `catalog/skills.yml` and `docs/verification.md`.
+- Update `docs/glossary*.md` (`1.7.34`), `docs/accepted-source-verification.md`,
+  `README.md` / `README.zh-TW.md` visual clarity and current CLI guidance, and
+  regression expectations in `tests/test_hub_source_acceptance.py`,
+  `tests/test_install_contract.py`, and `tests/test_catalog.py`.
+
+## [1.7.33] - 2026-12-02
+
+### Changed
+
+- Align the `academic-writing-skills` cache observation with the released
+  `v2.0.0` manifest at merged `main` commit
+  `8d8a6633b908e3c00f78c90709a30e3be295ce6b` (incorporating PR #60 breaking
+  rename of `ethan-style-overlay.md` -> `advisor-strict-overlay.md` with
+  named-advisor de-personalization across EN/zh-TW/zh-CN, slimmed core
+  `SKILL.md` across all three locales, and calibrated `manuscript_check.py`
+  blocking vs. non-blocking diagnostic severity); record its exact tree
+  (`af8cceab2a5b08b2f4fd2898d16bd344c764902c`), manifest blob
+  (`2060c0eb8217693b1c33110a987918572b7646ae`), adapter provenance
+  (`1.0.0`, `177` verified files, `manifest_sha256`
+  `4d5c2f13c0176978a048302092a7d3d1b03b329c0ff9dfaf620af3ece7a630ee`), and
+  bytes in the manifest-only observation.
+- Synchronize `marketplace.json` (`1.7.33`), `catalog/skills.yml` and
+  bilingual pipeline docs (`advisor-strict`), observation provenance notes,
+  bilingual glossary version labels (`1.7.33`), and exact-identity
+  regression expectations. Historical accepted-source baseline (`1.3.24`)
+  remains unchanged.
+
+## [1.7.32] - 2026-12-02
+
+### Changed
+
+- Align the `academic-writing-skills` cache observation with the released
+  `v1.9.0` manifest at merged `main` commit
+  `49aeda92aa22862b6f350c2acf9840911b8342f5` (incorporating PR #59 unified
+  `manuscript_check.py` CLI, fail-closed `apply_verified_pass.py` write-back
+  with `pass_receipt.json` SHA-256 verification and pre-replace OOXML
+  inspection + `--preset`, CJK `PROSE021`/`PROSE022` readability diagnostics,
+  public core `SKILL.md` neutrality, `examples/quickstart/` 3-minute sandbox +
+  `examples/lab-overlay-template.md`, Web ChatGPT/Claude.ai guidance, and
+  honest Turnitin/AI-detector FAQ); record its exact tree
+  (`c900f74b1c2f27a57921377cfe11fc6702002bd7`), manifest blob
+  (`34685c24bd63dbab365f0a67a768b5628059d22d`), adapter provenance
+  (`1.0.0`, `177` verified files, `manifest_sha256`
+  `00f1ba9ea8220c83be362590eedad82dad14578f826a23471504411e0b9215b1`), and
+  bytes in the manifest-only observation.
+- Synchronize `marketplace.json` (`1.7.32`), observation provenance notes,
+  bilingual glossary version labels (`1.7.32`), and exact-identity
+  regression expectations. Historical accepted-source baseline (`1.3.24`)
+  remains unchanged.
+
+## [1.7.31] - 2026-12-02
+
+### Changed
+
+- Sync `research-workspace` marketplace pin and manifest-only cache
+  observation to `0.5.48` (`research-hub` `v1.6.0`, merged `master` PR #326 at
+  commit `78bd02eb080f572660d667b2b61b67c4f4c07664`, tree
+  `edb37995771b605c54f64b61f96870c4cf1fe408`, manifest blob
+  `b39ed91086db604efa3a9856a0b18e91f17ada8d`; live PyPI
+  `research-hub-pipeline==1.6.0`, wheel SHA-256
+  `4c0641b7b3f18528f14b551e02815606dcdfa3e590e6bd40c7eafb449fa648ba`),
+  preserving `academic-writing-skills` `1.8.0` and leaving historical
+  accepted-source baselines (`research-workspace` `0.5.20`) and `verified_on`
+  dates unchanged:
+  - `research-hub`: records pre-approval delivery redaction
+    (`ActionService.redact_action_for_read`), non-overwriting atomic ZIP
+    placement + `POST /api/v1/actions/<id>/recover`
+    (`inspect`/`retry`/`abandon`), strict `no_tools=True` LLM CLI isolation
+    (excluding `gemini` from no-tools auto-selection), Zotero
+    `expected_library`/`expected_plan_digest`/`expected_revisions` guards,
+    progressive NotebookLM/Zotero sync receipts (`upload_receipt.json`,
+    `sync_receipt.json` with `locked_notebook_id`), and decrypted flat
+    `zotero_api_key` credentials.
+  - `paper-memory-builder`: records residual `rejected`-claim exclusion in
+    `supports_claims`, bounded `.docx`/`.tex`/`.md` embedded locator and
+    structural heading verification, pinned `academic-writing-skills` `1.7.1`
+    wrappers (`WritingAdapter.rebind`/`build_envelope`/`verify_numbers`),
+    unified `.paper/` authority resolution across `context_cli.py` and
+    `core.py`, and `GET /api/v1/tasks/<id>/preview` + Stage 4 freshness checks.
+  - `research-workflow-orchestrator`: records `release_authorization` +
+    `candidate_manifest_sha256` binding (`research-hub workflow complete`),
+    fresh re-proposal after `declined`/`cancelled` (`prior_rejected_actions`),
+    and visible `partial_failure`/`failed` sync receipts plus `.paper/`
+    authority drift in `check_alignment`.
+- Update `catalog/skills.yml` (`updated: "2026-12-02"` and install command
+  `research-hub-pipeline>=1.6.0`), `docs/accepted-source-verification.md`,
+  `docs/glossary*.md` (`1.7.31`), `docs/scientific-lifecycle*.md` (Stage 7–8
+  `v1.6.0` additions), and exact-identity regression expectations in
+  `tests/test_hub_source_acceptance.py` and `tests/test_install_contract.py`.
+
+## [1.7.30] - 2026-12-01
+
+### Changed
+
+- Align the `academic-writing-skills` cache observation with the released
+  `v1.8.0` manifest at merged `main` commit
+  `e8bebcef31dcb646a1115b04e1148ef4e90c3469` (incorporating PR #58
+  non-contiguous multi-block `prepare -> verify` contract +
+  `GROUP_VALUE_SWAP` checks, unified scholarly sentence splitting +
+  `PROSE019`/`PROSE020` cadence telemetry, opt-in `.writing/` outline &
+  principles ledger with layered cache keys, fail-closed OOXML verification +
+  `audit_revision_triad.py`, and complete `manuscript-delegate-pass`
+  flat-shim assets); record its exact tree
+  (`8dff6c27cdedabfd61f4664e91e89c0c6b3a4ff4`), manifest blob
+  (`670240511f8ed4408293ac59f6057248590b2c5c`), adapter provenance
+  (`1.0.0`, `171` verified files, `manifest_sha256`
+  `2308adfbd6349087c891e3dd73a07ff1acbd75b63cd7aafb66db663b9447d780`), and
+  bytes in the manifest-only observation.
+- Synchronize `marketplace.json`, observation provenance notes, bilingual
+  glossary version labels (`1.7.30`), and exact-identity regression
+  expectations. Historical accepted-source baseline (`1.3.24`) remains
+  unchanged.
+
+## [1.7.29] - 2026-12-01
+
+### Changed
+
+- Sync marketplace pins and manifest-only cache observations for three upstream
+  releases, keeping historical accepted-source baselines (`academic-writing-skills`
+  `1.3.24`, `codex-delegate` `0.1.5`, `antigravity-delegate` `0.1.3`) and
+  `verified_on` dates unchanged:
+  - `academic-writing-skills` -> `1.7.1` (`main` commit
+    `e13880e9b0c8b03f50e53be9e71b1a3e4aada440`, tree
+    `05972995bbe2ac8d925d6b13c684187bc8bd4dc2`, manifest blob
+    `2e1d1b5481f94b705b57174366f7aeb784a7a7aa`; adapter `1.0.0`, `165`
+    verified files, `manifest_sha256`
+    `77ac2ec65f8da0ba26086c136ff6e31e6085c1b002cd9f551cf36275063e30f5`,
+    `bundle_sha256`
+    `8eb010039b48b34621693280f0c8102f5337e6b231d74322b414b61e1c097e7a`):
+    fixes multi-list YAML loading in `scripts/build_context_envelope.py`.
+  - `codex-delegate` -> `0.1.6` (`master` commit
+    `727ef10cfc37e0bcc822fd8dd29d48ff1ca30b1c`, tree
+    `c88108123b3ffff9741fbd184a7a212a97a42c2d`, manifest blob
+    `19ba25a845a2df4f1a170d3486d545692d817562`): adds opt-in
+    `--stdin-prompt`, `--timeout` (`exit 124`), `--strict-exit`, and
+    `--scope-check`, plus Windows/MSYS2 path and BOM-free UTF-8 hardening.
+  - `antigravity-delegate` -> `0.1.4` (`master` commit
+    `1cdc3b84b2457ea15851ea5fb0b66fa521071337`, tree
+    `8f6cda9a3febfae31546a63027d5f60220b61d14`, manifest blob
+    `331c443a2407bb4053cd47e4fa710a41e1f89056`): hardens `run_agy.sh`
+    (MSYS2 path normalization, closed stdin, timeout `124`, opt-in
+    `--scope-check`) and adds `run_agy.ps1` with CI coverage.
+- Update `catalog/skills.yml` (`updated: "2026-12-01"`),
+  `test-corpus/integration/manifest-observations.json`,
+  `docs/accepted-source-verification.md`, `docs/glossary*.md` (`1.7.29`), and
+  `tests/test_academic_manifest_observation.py`.
+
+### Added
+
+- Upgrade `scripts/check_skill_drift.py` with two read-only, report-only local
+  layout checks (skipped cleanly when `~/.claude/` paths are absent):
+  `check_installed_plugins_json` (verifies `<plugin>@ai-research-skills`
+  recorded `version` and `installPath` against marketplace pins) and
+  `check_skills_dir_layout` (flags non-symlink directories colliding with
+  marketplace plugin/catalog names while reporting symlink/reparse shims such
+  as `manuscript-delegate-pass` as info), backed by offline `tmp_path` unit
+  tests in `tests/test_skill_health.py`.
+
+## [1.7.28] - 2026-11-30
+
+### Changed
+
+- Align the `research-workspace` cache observation with the released
+  `research-hub` `v1.5.0` / plugin `0.5.47` manifest at
+  `095db197e407a5b4b7a6d85108a1eb32c32f80ab` (tree
+  `93269299fa90bd4ee8571e71ab290ba4f58f3f3f`, manifest blob
+  `3324421b368bf1e0b8d052ef1160fa96290676cb`), keeping the historical `0.5.20`
+  accepted-source baseline unchanged.
+- Update `catalog/skills.yml` (`updated: "2026-11-30"`),
+  `docs/accepted-source-verification.md`, `docs/glossary*.md`, and
+  `docs/scientific-lifecycle*.md` to document Stage 4–6 `v1.5.0` additions:
+  `research-hub context check-scope` (`--write-snapshot` / `--before-snapshot`
+  / `--baseline-commit`), immutable `context record-run` execution receipts,
+  confirmatory `target_stage="confirmatory"` brief readiness gates, typed
+  `.paper/claims.yml` ↔ `.paper/figures.yml` (`tables[]`) reciprocity with
+  `manuscript_anchors` and `research-hub-check-claims` /
+  `research-hub-check-figures --strict`, and Workspace `decision-preview` /
+  exact `action_hash` approval binding.
+
 ## [1.7.27] - 2026-11-29
 
 ### Changed
@@ -2115,7 +2421,19 @@ Pinning `marketplace.json` plugin `ref` to `v0.1.0` is deferred — see
   matching, default-branch ↔ marketplace `ref` matching.
 - `LICENSE` — MIT.
 
-[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.27...HEAD
+[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.39...HEAD
+[1.7.39]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.38...v1.7.39
+[1.7.38]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.37...v1.7.38
+[1.7.37]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.36...v1.7.37
+[1.7.36]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.35...v1.7.36
+[1.7.35]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.34...v1.7.35
+[1.7.34]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.33...v1.7.34
+[1.7.33]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.32...v1.7.33
+[1.7.32]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.31...v1.7.32
+[1.7.31]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.30...v1.7.31
+[1.7.30]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.29...v1.7.30
+[1.7.29]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.28...v1.7.29
+[1.7.28]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.27...v1.7.28
 [1.7.27]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.26...v1.7.27
 [1.7.26]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.25...v1.7.26
 [1.7.25]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.24...v1.7.25

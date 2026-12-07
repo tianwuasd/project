@@ -1,39 +1,39 @@
 {
   "schema_version": 1,
-  "snapshot_date": "2026-11-30",
+  "snapshot_date": "2026-12-07",
   "timezone": "Asia/Shanghai",
-  "generated_at": "2026-11-30T13:16:10.325800+08:00",
+  "generated_at": "2026-12-07T10:19:27.109839+08:00",
   "representation": "Exact upstream Git trees, including executable modes, symlinks, and pinned gitlinks; repository history is not vendored.",
   "summary": {
     "repositories": 13,
-    "updated": 8,
-    "already_current": 5,
-    "files": 21097,
-    "tracked_bytes": 771572480,
+    "updated": 7,
+    "already_current": 6,
+    "files": 21123,
+    "tracked_bytes": 772506414,
     "gitlinks": 5,
     "symlinks": 0
   },
   "repositories": [
     {
       "name": "academic-research-skills",
-      "checked_at": "2026-11-30T13:16:05.025610+08:00",
+      "checked_at": "2026-12-07T10:18:47.564799+08:00",
       "origin": "https://github.com/Imbad0202/academic-research-skills.git",
-      "before": "1d42587c373890394edf0d0f9976069e13804b34",
+      "before": "325293d7792eb62a1ac57e047f76aa3903e4cc5e",
       "branch": "main",
-      "after": "325293d7792eb62a1ac57e047f76aa3903e4cc5e",
-      "remote": "325293d7792eb62a1ac57e047f76aa3903e4cc5e",
-      "changed_commits": 22,
-      "commit_date": "2026-11-30T10:08:39+08:00",
-      "commit_subject": "fix(reviewer): author-letter checker accepts the template's ## roadmap headings (#1210) (#1213)",
+      "after": "28a5f9ffd4ed70a80013decbf523e0ddfb5ef256",
+      "remote": "28a5f9ffd4ed70a80013decbf523e0ddfb5ef256",
+      "changed_commits": 10,
+      "commit_date": "2026-12-07T00:21:17+08:00",
+      "commit_subject": "fix(reviewer): reject dot segments in artifact_path, report symlink loops as unreachable (#1184 items 23-24) (#1227)",
       "status": "updated",
-      "tree": "3a67027dda7611de4ec1f25e5c2657f01290e12a",
+      "tree": "927d33c81ca4d3e5563ab4dd8a9c461d452e05e9",
       "submodules": [],
       "license_files": [
         "LICENSE",
         "NOTICE.md"
       ],
       "file_count": 2888,
-      "tracked_bytes": 41104363,
+      "tracked_bytes": 41143140,
       "skill_md_count": 5,
       "modes": {
         "100644": 2860,
@@ -41,23 +41,23 @@
       },
       "largest_file": {
         "path": "CHANGELOG.md",
-        "bytes": 931635
+        "bytes": 936929
       },
       "local_path": "skills/academic-research-skills",
-      "commit_url": "https://github.com/Imbad0202/academic-research-skills/commit/325293d7792eb62a1ac57e047f76aa3903e4cc5e"
+      "commit_url": "https://github.com/Imbad0202/academic-research-skills/commit/28a5f9ffd4ed70a80013decbf523e0ddfb5ef256"
     },
     {
       "name": "academic-research-skills-codex",
-      "checked_at": "2026-11-30T13:16:05.630681+08:00",
+      "checked_at": "2026-12-07T10:18:47.937107+08:00",
       "origin": "https://github.com/Imbad0202/academic-research-skills-codex.git",
-      "before": "82725acb393c4410ac6f47634a7f51b40a162fa4",
+      "before": "d300ddcccb3d0de6ea76c27b41b1c3da775e3d4b",
       "branch": "main",
       "after": "d300ddcccb3d0de6ea76c27b41b1c3da775e3d4b",
       "remote": "d300ddcccb3d0de6ea76c27b41b1c3da775e3d4b",
-      "changed_commits": 6,
+      "changed_commits": 0,
       "commit_date": "2026-11-26T16:10:32+08:00",
       "commit_subject": "Merge pull request #54 from Imbad0202/fix/repin-reviewer-detection-670",
-      "status": "updated",
+      "status": "current",
       "tree": "eb749b8883b13636743675811930e7fb00ae9a84",
       "submodules": [],
       "license_files": [
@@ -79,7 +79,7 @@
     },
     {
       "name": "AI-Research-SKILLs",
-      "checked_at": "2026-11-30T13:16:05.894583+08:00",
+      "checked_at": "2026-12-07T10:18:48.193322+08:00",
       "origin": "https://github.com/Orchestra-Research/AI-Research-SKILLs.git",
       "before": "773a52944ba4747a18bd4ae9ade53fff041adcbc",
       "branch": "main",
@@ -110,26 +110,26 @@
     },
     {
       "name": "Auto-claude-code-research-in-sleep",
-      "checked_at": "2026-11-30T13:16:06.458718+08:00",
+      "checked_at": "2026-12-07T10:18:52.523620+08:00",
       "origin": "https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep.git",
-      "before": "4ba94ae2a1c1fbbb14858750dd8764cabf6c28bd",
+      "before": "3c2cf025398bf4370ecad0f0ade11c5e1a62de36",
       "branch": "main",
-      "after": "3c2cf025398bf4370ecad0f0ade11c5e1a62de36",
-      "remote": "3c2cf025398bf4370ecad0f0ade11c5e1a62de36",
-      "changed_commits": 31,
-      "commit_date": "2026-11-30T02:04:35+08:00",
-      "commit_subject": "Merge pull request #514 from chuenchen309/fix/queue-kill-exact-screen",
+      "after": "ae2e4ae49d12ed8cce01f4927c43c7ade97271df",
+      "remote": "ae2e4ae49d12ed8cce01f4927c43c7ade97271df",
+      "changed_commits": 13,
+      "commit_date": "2026-12-02T13:04:44+08:00",
+      "commit_subject": "Merge pull request #516 from chuenchen309/fix/model-worker-queued-cancel",
       "status": "updated",
-      "tree": "9c4ab1b165963b5cb2cc1bf8c8ae66591a425819",
+      "tree": "636ffef89f3fffedc4099ab5ed4651f258ce9e38",
       "submodules": [],
       "license_files": [
         "LICENSE"
       ],
-      "file_count": 775,
-      "tracked_bytes": 39254721,
+      "file_count": 776,
+      "tracked_bytes": 39257166,
       "skill_md_count": 197,
       "modes": {
-        "100644": 742,
+        "100644": 743,
         "100755": 33
       },
       "largest_file": {
@@ -137,21 +137,21 @@
         "bytes": 8525922
       },
       "local_path": "skills/Auto-claude-code-research-in-sleep",
-      "commit_url": "https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/commit/3c2cf025398bf4370ecad0f0ade11c5e1a62de36"
+      "commit_url": "https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/commit/ae2e4ae49d12ed8cce01f4927c43c7ade97271df"
     },
     {
       "name": "auto-empirical",
-      "checked_at": "2026-11-30T13:16:07.083615+08:00",
+      "checked_at": "2026-12-07T10:18:56.961955+08:00",
       "origin": "https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills.git",
-      "before": "87549b03a622f7bc146ec4860475dadc357320ef",
+      "before": "e0f6130670da4e442cec96745342c5a2d6455e2b",
       "branch": "main",
-      "after": "e0f6130670da4e442cec96745342c5a2d6455e2b",
-      "remote": "e0f6130670da4e442cec96745342c5a2d6455e2b",
-      "changed_commits": 1,
-      "commit_date": "2026-11-24T20:14:10+08:00",
-      "commit_subject": "CI: pin the quality matrix to ubuntu-24.04 so Python 3.9 installs (#90)",
+      "after": "13131594972d767e25a9d5bc716be76742206beb",
+      "remote": "13131594972d767e25a9d5bc716be76742206beb",
+      "changed_commits": 8,
+      "commit_date": "2026-12-05T01:33:53+08:00",
+      "commit_subject": "docs(readme): refresh the shared StatsPAI ecosystem block",
       "status": "updated",
-      "tree": "b397e6b578908f8fe1c6cea03955c825688526d0",
+      "tree": "076a30074cbaf4e62981ee171d433210f224f677",
       "submodules": [
         {
           "path": "skills/69-Paper-WorkFlow",
@@ -162,7 +162,7 @@
         "LICENSE"
       ],
       "file_count": 4856,
-      "tracked_bytes": 97115857,
+      "tracked_bytes": 97127661,
       "skill_md_count": 1262,
       "modes": {
         "100644": 4785,
@@ -174,20 +174,20 @@
         "bytes": 2751949
       },
       "local_path": "skills/auto-empirical",
-      "commit_url": "https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills/commit/e0f6130670da4e442cec96745342c5a2d6455e2b"
+      "commit_url": "https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills/commit/13131594972d767e25a9d5bc716be76742206beb"
     },
     {
       "name": "claude-scholar",
-      "checked_at": "2026-11-30T13:16:07.627844+08:00",
+      "checked_at": "2026-12-07T10:18:57.463160+08:00",
       "origin": "https://github.com/Galaxy-Dawn/claude-scholar.git",
-      "before": "1cb9760c21f5075e30d69592edb3e7c8d4d907e1",
+      "before": "a37613ce49bd3e1fafce05cd47ac804bc9d5d04f",
       "branch": "main",
       "after": "a37613ce49bd3e1fafce05cd47ac804bc9d5d04f",
       "remote": "a37613ce49bd3e1fafce05cd47ac804bc9d5d04f",
-      "changed_commits": 5,
+      "changed_commits": 0,
       "commit_date": "2026-11-27T11:30:44+08:00",
       "commit_subject": "Merge pull request #69 from Gavin-Meng/feat/granola-claude-code",
-      "status": "updated",
+      "status": "current",
       "tree": "5e0ffa00be2d25f2bffaaa9de6948e17f57f9eac",
       "submodules": [
         {
@@ -227,7 +227,7 @@
     },
     {
       "name": "codex-claude-academic-skills",
-      "checked_at": "2026-11-30T13:16:07.879819+08:00",
+      "checked_at": "2026-12-07T10:18:57.726287+08:00",
       "origin": "https://github.com/zLanqing/codex-claude-academic-skills.git",
       "before": "7ed6377f0efb6a38951b48ef03b19d996e454b1f",
       "branch": "main",
@@ -257,26 +257,26 @@
     },
     {
       "name": "nature-skills",
-      "checked_at": "2026-11-30T13:16:08.411133+08:00",
+      "checked_at": "2026-12-07T10:19:01.044478+08:00",
       "origin": "https://github.com/Yuan1z0825/nature-skills.git",
-      "before": "c6701dbea29afa7c596d029b957b7edc92130ea5",
+      "before": "efcd39d975ef7db817c9513e91ea83f6556739eb",
       "branch": "main",
-      "after": "efcd39d975ef7db817c9513e91ea83f6556739eb",
-      "remote": "efcd39d975ef7db817c9513e91ea83f6556739eb",
-      "changed_commits": 5,
-      "commit_date": "2026-11-28T02:24:26Z",
-      "commit_subject": "chore: update star history",
+      "after": "91f6da071e3b45b633cc75aaac52e19d3660d468",
+      "remote": "91f6da071e3b45b633cc75aaac52e19d3660d468",
+      "changed_commits": 8,
+      "commit_date": "2026-12-06T14:49:59+08:00",
+      "commit_subject": "Update README customer support QR image",
       "status": "updated",
-      "tree": "0d7fb47dc8451b591d490dbb8162dd2aed6faab8",
+      "tree": "9822cc17175e89c1b535015769c4e901e5651ccb",
       "submodules": [],
       "license_files": [
         "LICENSE"
       ],
-      "file_count": 897,
-      "tracked_bytes": 46015807,
-      "skill_md_count": 24,
+      "file_count": 919,
+      "tracked_bytes": 46400113,
+      "skill_md_count": 25,
       "modes": {
-        "100644": 868,
+        "100644": 890,
         "100755": 29
       },
       "largest_file": {
@@ -284,11 +284,11 @@
         "bytes": 1866658
       },
       "local_path": "skills/nature-skills",
-      "commit_url": "https://github.com/Yuan1z0825/nature-skills/commit/efcd39d975ef7db817c9513e91ea83f6556739eb"
+      "commit_url": "https://github.com/Yuan1z0825/nature-skills/commit/91f6da071e3b45b633cc75aaac52e19d3660d468"
     },
     {
       "name": "paper-craft-skills",
-      "checked_at": "2026-11-30T13:16:08.657918+08:00",
+      "checked_at": "2026-12-07T10:19:01.271574+08:00",
       "origin": "https://github.com/zsyggg/paper-craft-skills.git",
       "before": "3be47a2a53cc35a411c587bca5231a08de57287a",
       "branch": "main",
@@ -317,26 +317,26 @@
     },
     {
       "name": "PaperSpine",
-      "checked_at": "2026-11-30T13:16:09.172062+08:00",
+      "checked_at": "2026-12-07T10:19:11.965277+08:00",
       "origin": "https://github.com/WUBING2023/PaperSpine.git",
-      "before": "f68989ccea75312d57884e0c1df423b77fb4ba3c",
+      "before": "8c3d70c18e6f516ac52328961375c5bd3a5ff8af",
       "branch": "main",
-      "after": "8c3d70c18e6f516ac52328961375c5bd3a5ff8af",
-      "remote": "8c3d70c18e6f516ac52328961375c5bd3a5ff8af",
-      "changed_commits": 7,
-      "commit_date": "2026-11-27T11:24:49+08:00",
-      "commit_subject": "Credit PaperSpine V6 contributors",
+      "after": "fc38fab29c0f744c601fa41a07bd665c8ca8b4be",
+      "remote": "fc38fab29c0f744c601fa41a07bd665c8ca8b4be",
+      "changed_commits": 2,
+      "commit_date": "2026-12-07T10:02:58+08:00",
+      "commit_subject": "Refresh the WeChat Group 1 invite",
       "status": "updated",
-      "tree": "973074577707e56bcc7f53ed1de5793307425fe6",
+      "tree": "87b4e816424a8d49d413654f3f21963b98407af2",
       "submodules": [],
       "license_files": [
         "LICENSE"
       ],
-      "file_count": 1741,
-      "tracked_bytes": 112402725,
+      "file_count": 1744,
+      "tracked_bytes": 112844705,
       "skill_md_count": 14,
       "modes": {
-        "100644": 1740,
+        "100644": 1743,
         "100755": 1
       },
       "largest_file": {
@@ -344,11 +344,11 @@
         "bytes": 15902759
       },
       "local_path": "skills/PaperSpine",
-      "commit_url": "https://github.com/WUBING2023/PaperSpine/commit/8c3d70c18e6f516ac52328961375c5bd3a5ff8af"
+      "commit_url": "https://github.com/WUBING2023/PaperSpine/commit/fc38fab29c0f744c601fa41a07bd665c8ca8b4be"
     },
     {
       "name": "Research-Paper-Writing-Skills",
-      "checked_at": "2026-11-30T13:16:09.414670+08:00",
+      "checked_at": "2026-12-07T10:19:12.187654+08:00",
       "origin": "https://github.com/Master-cai/Research-Paper-Writing-Skills.git",
       "before": "77e7c2c1ba06f7d71844873147665437a03aac1b",
       "branch": "main",
@@ -378,17 +378,17 @@
     },
     {
       "name": "scientific-agent-skills",
-      "checked_at": "2026-11-30T13:16:09.720641+08:00",
+      "checked_at": "2026-12-07T10:19:24.669306+08:00",
       "origin": "https://github.com/K-Dense-AI/scientific-agent-skills.git",
       "before": "c21d13b3cc2894680229ba9959a53281acb9200e",
       "branch": "main",
-      "after": "c21d13b3cc2894680229ba9959a53281acb9200e",
-      "remote": "c21d13b3cc2894680229ba9959a53281acb9200e",
-      "changed_commits": 0,
-      "commit_date": "2026-11-23T09:18:26Z",
+      "after": "4c84072e38c381581b8217a314211d24cc20a4d3",
+      "remote": "4c84072e38c381581b8217a314211d24cc20a4d3",
+      "changed_commits": 1,
+      "commit_date": "2026-11-30T09:18:38Z",
       "commit_subject": "chore: update security scan report [skip ci]",
-      "status": "current",
-      "tree": "31ebd978f00022ad335ab0a189bfabe014f909b3",
+      "status": "updated",
+      "tree": "efa936eea42e38e36cedb16ede423764c50a21f5",
       "submodules": [],
       "license_files": [
         "LICENSE.md"
@@ -405,27 +405,27 @@
         "bytes": 23042128
       },
       "local_path": "skills/scientific-agent-skills",
-      "commit_url": "https://github.com/K-Dense-AI/scientific-agent-skills/commit/c21d13b3cc2894680229ba9959a53281acb9200e"
+      "commit_url": "https://github.com/K-Dense-AI/scientific-agent-skills/commit/4c84072e38c381581b8217a314211d24cc20a4d3"
     },
     {
       "name": "WenyuChiou-ai-research-skills",
-      "checked_at": "2026-11-30T13:16:10.237992+08:00",
+      "checked_at": "2026-12-07T10:19:27.032949+08:00",
       "origin": "https://github.com/WenyuChiou/ai-research-skills.git",
-      "before": "b3b615748f9050ba16d912dee0369b273fbc1cf0",
+      "before": "c4078965f6aabe3fe84da5fa006d9b1df63d731e",
       "branch": "main",
-      "after": "c4078965f6aabe3fe84da5fa006d9b1df63d731e",
-      "remote": "c4078965f6aabe3fe84da5fa006d9b1df63d731e",
-      "changed_commits": 9,
-      "commit_date": "2026-11-29T21:24:30+09:00",
-      "commit_subject": "Merge pull request #121 from WenyuChiou/chore/sync-academic-writing-1.7.0",
+      "after": "aee64816ef263d040a9f67d44fc46242ced6803d",
+      "remote": "aee64816ef263d040a9f67d44fc46242ced6803d",
+      "changed_commits": 18,
+      "commit_date": "2026-12-06T09:30:41-05:00",
+      "commit_subject": "chore(catalog): align academic-writing-skills v2.1.0 (1.7.39) (#135)",
       "status": "updated",
-      "tree": "14501d23129f912e272ec29462a94614d9296fd3",
+      "tree": "2c5803da0256e934066c936e2f307c5f4e577e74",
       "submodules": [],
       "license_files": [
         "LICENSE"
       ],
       "file_count": 162,
-      "tracked_bytes": 10311463,
+      "tracked_bytes": 10366085,
       "skill_md_count": 0,
       "modes": {
         "100644": 162
@@ -435,7 +435,7 @@
         "bytes": 1648034
       },
       "local_path": "skills/WenyuChiou-ai-research-skills",
-      "commit_url": "https://github.com/WenyuChiou/ai-research-skills/commit/c4078965f6aabe3fe84da5fa006d9b1df63d731e"
+      "commit_url": "https://github.com/WenyuChiou/ai-research-skills/commit/aee64816ef263d040a9f67d44fc46242ced6803d"
     }
   ],
   "sync_record": {
@@ -443,5 +443,11 @@
     "model": "GPT-6",
     "role": "GitHub同步助手",
     "content": "上游源码与固定版本核验"
+  },
+  "discussion_metadata": {
+    "date": "2026-12-07",
+    "model": "GPT-6",
+    "role": "GitHub同步助手",
+    "content": "每周核对上游与发布快照"
   }
 }

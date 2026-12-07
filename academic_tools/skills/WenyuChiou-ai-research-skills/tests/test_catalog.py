@@ -135,7 +135,7 @@ def test_paper_review_is_generic_with_progressive_and_explicit_overlays():
     assert "progressively loaded" in review["purpose"]
     assert "psychometrics or SEM" in use_when
     assert "hybrid studies" in use_when
-    assert "explicitly request an Ethan-style" in use_when
+    assert "explicitly request an advisor-strict" in use_when
 
     marketplace = (ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8")
     pipeline = (ROOT / "docs" / "pipeline.md").read_text(encoding="utf-8")
@@ -317,7 +317,7 @@ def test_retired_gemini_is_replaced_by_healthy_antigravity_lane():
 def test_direction_handoff_requires_human_choice_without_refreshing_historical_tiers():
     data = yaml.safe_load((ROOT / "catalog/skills.yml").read_text(encoding="utf-8"))
     skills = {skill["name"]: skill for family in data["families"] for skill in family["skills"]}
-    for name, date in (("gap-to-topic", "2026-05-21"), ("research-design-helper", "2026-04-25")):
+    for name, date in (("gap-to-topic", "2026-12-02"), ("research-design-helper", "2026-12-02")):
         skill = skills[name]
         assert skill["verified_on"] == date
         assert skill["verification_tier"] == "T1"

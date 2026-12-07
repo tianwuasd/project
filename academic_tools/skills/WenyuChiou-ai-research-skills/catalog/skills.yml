@@ -1,5 +1,5 @@
 version: 4
-updated: "2026-11-28"
+updated: "2026-12-04"
 catalog_name: ai-research-skills
 description: Curated AI skills for research workflows, literature management, academic writing, and multi-agent delegation.
 
@@ -30,7 +30,7 @@ families:
     install:
       summary: Install all packaged research-hub skills through the research-hub CLI; `setup` is the recommended onboarding (init + install + persona + optional NotebookLM login in one command), and `open` (in `research-hub-pipeline>=1.3.0` or source install; check `research-hub open --help` first) launches the local SQLite visual workstation.
       commands:
-        - pip install -U "research-hub-pipeline>=1.3.0"
+        - pip install -U "research-hub-pipeline>=1.9.0"
         - research-hub setup --persona researcher  # or: analyst | humanities | internal
       optional_commands:
         - pip install "research-hub-pipeline[playwright]"
@@ -60,16 +60,41 @@ families:
           - Optional Obsidian Vault Markdown notes (targeted node-span YAML frontmatter updates for valid unique-key mapping frontmatter, failing closed without modifying non-mapping, duplicate-key, or invalid-YAML frontmatter), scoped read-only vault metadata import into Workspace SQLite (`obsidian/import`), and workspace `.base` + Markdown export packs under `.research/exports/` (`obsidian/pack`; configured and authorized operations only)
           - Optional NotebookLM bundles and briefs (configured and authorized use only)
           - research-hub local visual workspace (`research-hub open`; split Reading Desk, Master Literature Table, append-only category/metadata notes, Markdown/CSV export) and dashboards
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
-        verification_notes: doctor green; search returned 3 real results from CrossRef + DBLP
+        verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox Stage 1-8 pass (`flood-sandbox`, `research-hub 1.7.0`, http://127.0.0.1:8776/app/ HTTP 200, `project submission-readiness`, Writing 1.8.0 `manuscript bind/ledger/audit/scoped-pass`).
+          doctor green; search returned 3 real results from CrossRef + DBLP
+          Sync note (`research-hub` `v1.6.0` / `0.5.48`, 2026-12-02): adds
+          `ActionService.redact_action_for_read` pre-approval delivery redaction,
+          non-overwriting atomic ZIP placement + `POST /api/v1/actions/<id>/recover`
+          (`inspect`/`retry`/`abandon`), strict `no_tools=True` LLM CLI isolation
+          (excluding `gemini` from no-tools auto-selection), Zotero
+          `expected_library`/`expected_plan_digest`/`expected_revisions` guards,
+          progressive NotebookLM/Zotero sync receipts (`upload_receipt.json`,
+          `sync_receipt.json` with `locked_notebook_id`), decrypted flat
+          `zotero_api_key` credentials, and PyPI `research-hub-pipeline==1.6.0`.
+          Sync note (`research-hub` `v1.8.0` / `0.5.50`, 2026-12-04): PyPI
+          `research-hub-pipeline==1.8.0` (wheel SHA-256
+          `5cd0c4628b1cd1dc6c8d68470f6eec5f1e2c9fd0f217d195e2f6c5b1642198b2`) ships the
+          docked Workstation Inspector Rail, Smart Visual Studio (4 interactive
+          SVG charts: Year Brick, Screen Sankey, PRISMA Flow, Evidence Landscape),
+          WebMCP `document`/`navigator.modelContext` (8 workstation tools), Workspace v2
+          optimistic concurrency (`expected_revision` / `409 Conflict`), and Writing
+          `2.0.1` adapter support.
+          Sync note (`research-hub` `v1.9.0` / `0.5.51`, 2026-12-06): PyPI
+          `research-hub-pipeline==1.9.0` (wheel SHA-256
+          `54a1999d72662b3dd811aa2f5d9e36073a54b0d1c234aa7ca8f7cf7000857366`) adds
+          SHA-256-verified local Writing adapter auto-discovery, One-Shot Topic
+          Bootstrap (`POST /api/v1/projects/{id}/bootstrap` / MCP `bootstrap` / inline UI),
+          and cross-host `research-hub install --mcp` + `antigravity` platform support.
         lifecycle_status: active
         workflow_stages: [discover, synthesize, cross-cutting]
         runtime_mode: hybrid
         mutation_class: mixed
         human_gates: [external_write, release_authorization]
-        integrations: [research-hub, mcp, cli, zotero, obsidian, notebooklm]
+        integrations: [research-hub, mcp, webmcp, cli, zotero, obsidian, notebooklm]
       - name: research-hub-multi-ai
         directory: skills/research-hub-multi-ai
         repo_url: https://github.com/WenyuChiou/research-hub
@@ -82,10 +107,11 @@ families:
         outputs:
           - .coord/multi_ai_plan.md (YAML schema with plan_id, goal, success_criteria, tasks[], reconciliation)
           - Heterogeneous per-task result files at the path each task declares
-        verified_on: "2026-05-09"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox `.coord/multi_ai_plan.md` disjoint fan-out routing across `codex-delegate` and `research-hub` verification lanes.
           T1 retained. Repositioned as router in router/leaves architecture
           via upstream PR https://github.com/WenyuChiou/research-hub/pull/30:
           tightened trigger to >=2 delegate same round (no longer competes
@@ -100,6 +126,12 @@ families:
           2026-08-30 catalog update records codex-delegate +
           antigravity-delegate as the supported leaves and heterogeneous
           per-task results as the reconciliation surface.
+          Sync note (`research-hub` `v1.5.0` / `0.5.47`): pairs with
+          `research-hub context check-scope` (`--write-snapshot` pre-run
+          capture + `--before-snapshot` / `--baseline-commit` post-run
+          isolation covering `.research/`, `.paper/`, and `.git/` config/hooks),
+          Windows host `C:/...` path normalization, explicit builder-vs-evaluated
+          model attribution, and non-empirical Stage 4 acceptance checks.
         lifecycle_status: active
         workflow_stages: [execute, cross-cutting]
         runtime_mode: instructions
@@ -119,10 +151,11 @@ families:
           - .research/project_manifest.yml
           - .research/experiment_matrix.yml
           - .research/data_dictionary.yml
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox `context init` + `.research/{project_manifest,experiment_matrix,data_dictionary}.yml` + `context audit --target-stage confirmatory --strict` exit 0.
           T1 promoted. Output committed to
           test-corpus/ai-agents-social-interaction/.research/{project_manifest,
           experiment_matrix,data_dictionary}.yml + run_log.md +
@@ -163,10 +196,11 @@ families:
           - Resume a research project after context has been compressed.
         outputs:
           - Orientation memo in conversation
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox `orientation_memo.md` synthesized from `.research/` manifests in `flood-sandbox`.
           T1 promoted. Output committed to
           test-corpus/ai-agents-social-interaction/.research/orientation_memo.md.
           Followed the exact memo template in SKILL.md; read 0 source
@@ -192,10 +226,11 @@ families:
           - Produce a design_brief artifact that compressor / orienter can read.
         outputs:
           - .research/design_brief.md
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox locked `.research/projects/flood-sandbox/design_brief.md` passing strict `context audit`.
           Historical T1 evidence (2026-04-25). Output committed to
           test-corpus/ai-agents-social-interaction/.research/design_brief.md.
           5-segment Socratic dialog completed all sections (no _TODO_
@@ -251,6 +286,11 @@ families:
           `placeholder_segments: []`, non-`_TODO_` §1 RQ; §§2–5 `_TODO_`s
           emit non-blocking advisories), supports all 7 research archetypes,
           and ships hardened `brief_to_docx.js` + `check_design_brief_readiness`.
+          Sync note (`research-hub` `v1.5.0` / `0.5.47`): adds
+          `target_stage="confirmatory"` readiness checks requiring resolved
+          §§3–4 items and falsification conditions (or `not-applicable: <reason>`)
+          before Stage 5 confirmatory execution, plus Central Theorem / Thesis
+          framing for formal and qualitative briefs.
         lifecycle_status: active
         workflow_stages: [scope, design]
         runtime_mode: instructions
@@ -268,10 +308,11 @@ families:
         outputs:
           - .research/literature_matrix.md
           - .research/literature_matrix.bib (optional, verified metadata only)
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live `research-hub search --verify` + Crossref/OpenAlex verification of 4 real DOIs (`10.59075/0nxvz726`, `10.1061/ajrua6.rueng-1899`, `10.5194/egusphere-egu26-8244`, `10.54560/jracr.v16i3.904`) registered as `abstract-only`.
           T1 promoted. Output committed to
           test-corpus/ai-agents-social-interaction/.research/literature_matrix.md.
           5 papers x 9 columns matrix from test corpus
@@ -295,10 +336,11 @@ families:
         outputs:
           - .paper/claims.yml
           - .paper/figures.yml
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox `run-001` receipt + `figs/fig1.png` + `.paper/{claims,figures}.yml` passing `research-hub-check-claims --strict` and `check-figures --strict`.
           T1 promoted. Output committed to test-corpus/ai-agents-social-interaction/.paper/lim-2025/{claims,figures}.yml.
           5 claims (C1-C5) extracted verbatim from Lim 2025 abstract;
           C5 marked status:draft (non-significant trend). figures.yml
@@ -321,6 +363,22 @@ families:
           evidence chain. Pure additive doc change; mirrored in
           skills_data; sentinel additions are documented as
           limitation rather than permanent solution.
+          Sync note (`research-hub` `v1.5.0` / `0.5.47`): adds
+          `manuscript_anchors` (separating prose locators from filesystem
+          `evidence_artifacts`), `evidence_type` / `run_ids` /
+          `execution_status` / `scientific_outcome`, `figures.schema.json`
+          (`source_data`, `generating_script`, `tables[]`, embedded
+          `document_sha256` + `embedded_locator`), and strict two-way claim ↔
+          display verification via `research-hub-check-claims` and
+          `research-hub-check-figures` (`--strict`).
+          Sync note (`research-hub` `v1.6.0` / `0.5.48`, 2026-12-02): rejects
+          residual `rejected` claims in `supports_claims`, adds bounded
+          `.docx`/`.tex`/`.md` embedded locator and structural heading
+          verification, pins `academic-writing-skills` `1.7.1` with
+          `WritingAdapter.rebind` / `build_envelope` / `verify_numbers`,
+          unifies single `.paper/` authority resolution across `context_cli.py`
+          and `core.py`, and adds `GET /api/v1/tasks/<id>/preview` + Stage 4
+          writing freshness accuracy.
         lifecycle_status: active
         workflow_stages: [synthesize, write]
         runtime_mode: instructions
@@ -342,10 +400,11 @@ families:
           - Obsidian markdown blocks (`## Key Findings`, `## Methodology`, `## Relevance` per paper in abstract-only CLI mode)
           - Owned Zotero summary child note HTML (confirmed or unknown outcome; guarded best-effort local compensation, not a distributed transaction)
           - Fallback prompt at `<vault>/.research_hub/artifacts/<slug>/summarize-prompt.md` when no LLM CLI on PATH
-        verified_on: "2026-05-09"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox authored `source_curation` summary (`52265c8747f6423dacff4458bf783f6e`) linked to verified DOI source with explicit `abstract-only` scope.
           Historical T1 evidence (2026-05-09). The recorded suite had 23 tests across
           three files (`tests/test_v069_summarize.py` 17 cases,
           `tests/test_v073_parallel_summarize.py` 3 cases,
@@ -380,10 +439,11 @@ families:
         outputs:
           - Verification report in conversation
           - Follow-up NotebookLM prompts
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Offline sandbox brief-vs-bundle comparison (`nlm_brief_verification.md`) catching 2 omitted sources + 2 unsupported claims; live `nlm_session` noted expired in `research-hub doctor`.
           T1 verified in BOTH modes (research-hub-managed + Manual fallback).
           Mode 1 (research-hub-managed, 2026-04-25): full cycle - cluster
           create, 5-paper ingest, bundle, upload to live NLM, generate,
@@ -423,10 +483,11 @@ families:
           - A .bib companion (the Gate 1 reference list)
           - A .gaps.yml companion (structured gaps + open questions)
           - An optional .direction-review.json companion (supplied records for offline checks; not required for an ordinary dossier)
-        verified_on: "2026-05-21"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox `gap_to_topic_brief.md` w/ `candidate_version`, `human_selection: outside-checker`, `execution_authorized: false`.
           Historical T1 evidence: dogfood-verified end-to-end 2026-05-21;
           a run on the topic
           "LLM-generated agent profiles in agent-based models" produced a
@@ -514,10 +575,11 @@ families:
         outputs:
           - Audit report in conversation
           - Preview-only cleanup plan (handed to zotero-skills for apply)
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live read-only Zotero Web API audit (`collections=100`, `sampled_items=50`, `0` duplicates in sample, zero mutations).
           T1 promoted. Output committed to
           test-corpus/ai-agents-social-interaction/.research_hub/zotero-curator-audit-20260425.md.
           Read-only audit of real vault (我的文獻庫 + 1102 obsidian
@@ -557,6 +619,17 @@ families:
           containment, blocks unready briefs or brief/orient-only grounding
           in `execute`/`write`/`release`, and exempts human stop/revise
           decisions plus completed external-write reconciliation.
+          Sync note (`research-hub` `v1.5.0` / `0.5.47`): enforces
+          tamper-evident `context record-run` receipts, fail-closed symlink/junction
+          path guards across locks and workflow roots, preserved external-action
+          reconciliation states across revise/decline/cancel, and Workspace
+          `decision-preview` / exact `action_hash` approval binding.
+          Sync note (`research-hub` `v1.6.0` / `0.5.48`, 2026-12-02): enforces
+          `release_authorization` + `candidate_manifest_sha256` binding with
+          `research-hub workflow complete`, adds fresh re-proposal after
+          `declined`/`cancelled` (`prior_rejected_actions`), and surfaces
+          `partial_failure`/`failed` sync receipts and `.paper/` authority drift
+          in `check_alignment`.
         lifecycle_status: active
         workflow_stages: [orient, scope, discover, synthesize, design, execute, write, release]
         runtime_mode: hybrid
@@ -605,6 +678,15 @@ families:
           qualitative, and computational manuscripts, and exact-package
           release gates without forcing IMRAD or unsupported mechanisms.
           Source v1.1.6 passed 12 tests.
+          2026-12-01 sync note (1.7.1, manifest-only commit `e13880e`): fixes
+          `_load_simple_yaml_records` in `scripts/build_context_envelope.py`
+          so PyYAML dict loading collects all list-of-dicts records (e.g.
+          `tables:` after empty `figures: []`) rather than returning early on
+          the first list key, mirrored across `en`/`zh-TW`/`zh-CN`; adapter
+          provenance records `adapter_version: 1.0.0`, `verified_files: 165`
+          (`manifest_sha256: 77ac2ec65f8da0ba26086c136ff6e31e6085c1b002cd9f551cf36275063e30f5`,
+          `bundle_sha256: 8eb010039b48b34621693280f0c8102f5337e6b231d74322b414b61e1c097e7a`).
+          Historical accepted baseline `1.3.24` and `verified_on` remain unchanged.
         lifecycle_status: active
         workflow_stages: [write, release]
         runtime_mode: instructions
@@ -621,17 +703,18 @@ families:
           - Review psychometrics or SEM, AI or LLM, water or CNHS, flood or hydrodynamic, computational, or hybrid studies.
           - Audit equation symbols, derived display quantities, normalization, aggregation, uncertainty displays, or cross-artifact notation consistency.
           - Calibrate a developmental, substantive, integration, submission, or explicit R1-R4 review.
-          - Compare a current revision with supplied prior comments or explicitly request an Ethan-style lab review.
+          - Compare a current revision with supplied prior comments or explicitly request an advisor-strict internal review.
         outputs:
           - Priority-ranked scientific review memo
           - Selected-module and review-basis header
           - Scope, severity, evidence-status, and blocking-stage classifications
           - Cross-round status when prior evidence is available
           - Functional-completeness retrospective
-        verified_on: "2026-08-02"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live sandbox 4-pass review-only report (`paper_review_report.md`) on unmodified `manuscript.md` paired with Writing 1.8.0 prose audit/ledger/scoped-pass.
           Version 1.1.1 routing tests confirmed hybrid psychometrics-plus-LLM
           module composition, one-question handling of materially ambiguous
           study design, neutral water review without Ethan-style activation,
@@ -671,10 +754,12 @@ families:
         outputs:
           - Updated Zotero items
           - Updated collections and tags
-        verified_on: "2026-04-25"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
-        verification_notes: Zotero local API returned real collection (key GH5CN2ZZ from library 我的文獻庫); add_literature.py and zotero_client.py present.
+        verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live isolated Zotero sandbox CRUD via `ZoteroDualClient`/`get_client()`: created temporary `[Sandbox-Phase2-20261202]`, added/tagged item, deleted both completely (`remaining_cols: []`).
+          Zotero local API returned real collection (key GH5CN2ZZ from library 我的文獻庫); add_literature.py and zotero_client.py present.
         lifecycle_status: active
         workflow_stages: [discover, synthesize]
         runtime_mode: hybrid
@@ -710,10 +795,20 @@ families:
           - Codex task brief at .ai/codex_task_<name>.md
           - Wrapper result.json contract (status / files_changed / summary / risks)
           - Supervisor review checklist
-        verified_on: "2026-07-03"
+        verified_on: "2026-12-02"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-02 Stage 1-8 pass: Live `scripts/run_codex.ps1 -Effort low -Timeout 180 -ScopeCheck -Allowed hello_sandbox.py` on `sandbox-repo` (`0.1.7`, exit 0, `scope_check.passed=true`, `compute_lift` diff verified).
+          2026-12-01 sync note (0.1.6, manifest-only commit `727ef10`): adds
+          opt-in `--stdin-prompt`/`-StdinPrompt`, `--timeout`/`-Timeout`
+          (process-tree kill, exit `124`), `--strict-exit`/`-StrictExit` (exit
+          `4` on quota fallback), and `--scope-check`/`-ScopeCheck` (invoking
+          `research-hub context check-scope`; fail-closed exit `2` pre-run /
+          exit `3` post-run), plus Windows/MSYS2 path, npm shim, repo-toplevel
+          snapshot, and BOM-free UTF-8 fixes across `run_codex.sh` and
+          `run_codex.ps1`. Historical accepted baseline `0.1.5` and
+          `verified_on` remain unchanged.
           2026-10-17 (0.1.3, `73eb7d8`): optional `--effort` / `-Effort`
           (default from CODEX_DELEGATE_EFFORT) passes
           `-c model_reasoning_effort=<level>`; with neither the flag nor the
@@ -771,6 +866,13 @@ families:
         verification_status: pass
         verification_tier: T2
         verification_notes: |
+          2026-12-01 sync note (0.1.4, manifest-only commit `1cdc3b8`): hardens
+          `run_agy.sh` (`cygpath -m` MSYS2 normalization, duplicate
+          `--verify-sentinel` rejection, relative `--verify-file` resolution,
+          closed stdin, portable timeout exit `124`, opt-in `--scope-check`)
+          and adds byte-parity `run_agy.ps1` PowerShell wrapper plus
+          Ubuntu/Windows CI workflow. Historical accepted baseline `0.1.3` and
+          `verified_on` remain unchanged.
           2026-10-25 source refresh (0.1.3, accepted `49d9569`): independent
           optional `--effort` with Argon `--model` forwarding; no default,
           permission or global-setting changes. Two pytest tests and 62 synthetic

@@ -122,26 +122,43 @@ records in tests are not upstream evidence.
 The offline validator binds recorded manifest bytes to their Git blob hash.
 Commit/tree IDs are recorded provenance: it does **not** independently prove
 commit-to-tree-to-path linkage or remote origin. A maintainer must verify that
-linkage from the canonical source before adding a real observation. The Zotero
-0.4.0 observation comes from commit `e390313c82e76856a525e87a0ae2d0281499e3ab`;
+lineage from the canonical source before adding a real observation. The Zotero
+0.4.0 observation comes from commit `9313766a53f1335929e59520fd5c33adbae601b5`;
 that is an unpublished source candidate, not a published release (latest checked
 release v0.2.0). The earlier Hub 0.5.10 observation and accepted source reviews through 0.5.20
-are preserved in the Hub source history. The active Hub 0.5.46 record is a
-manifest-only observation at commit `bd8369026de9fa4ee35334f2c23faccf51a273f3`,
-with tree `d9041d6533c73fc46e73fd4a69be68fce5e5b4fa` and plugin manifest
-blob `69e662675be4dba9c0ab6343ba0c7927d56f249c`, not an accepted-source
+are preserved in the Hub source history. The active Hub 0.5.51 record
+(`research-hub` `v1.9.0`, PyPI `research-hub-pipeline==1.9.0`, wheel SHA-256
+`54a1999d72662b3dd811aa2f5d9e36073a54b0d1c234aa7ca8f7cf7000857366`) is a
+manifest-only observation at commit `3a6c407dd84675e2fc48e5ab5738b2e9b9f97b12`,
+with tree `7fe3b0faa1936d20ddc2bb5d80849951bd170800` and plugin manifest
+blob `c7a71ae3e6759902e8e1cabce111b1ef9f25f559`, not an accepted-source
 review. The accepted Hub baseline remains 0.5.20, and the floating installation
 ref remains `master`. No source-content or host-loading acceptance is renewed.
-The academic-writing-skills 1.7.0 cache observation is bound to commit
-`1077a61452232af0e9b22041b980da4d9073dd53`, tree
-`e079f39c9e611022a53ca3af00425c0cbcb99264` and plugin manifest blob
-`1676fe38a97424fde99c7a48fefc8596e0f9fa80`. The accepted academic snapshot
-remains 1.3.24. At that observed commit, the two cataloged English entrypoints
-remain `skills/academic-writing-skills/SKILL.md` and
-`skills/paper-review/SKILL.md`; upstream also contains four `-zh-tw`/`-zh-cn`
-companion entrypoints. This cache-only update neither adds those companions to
-the 17-skill catalog nor reviews their content, translation parity or host
-loading. The floating installation ref remains `main`; it is not a source pin.
+The academic-writing-skills 2.1.0 cache observation is bound to commit
+`dda89236d43e40dbc47fb255a94cccee0b033e72`, tree
+`1585189832b12123473f9b8d867e5e5b25d99455` and plugin manifest blob
+`66ca09f4bd7f46d763f517bd31bbc5e2d28dbe69` (adapter provenance:
+`adapter_version` `1.0.0`, `verified_files` `180`, `manifest_sha256`
+`2315e0abb55014d081984a8498f2bd74b8a7e27cfebddef959269c1d563d4918`). The
+accepted academic snapshot remains 1.3.24. At that observed commit, the two
+cataloged English entrypoints remain `skills/academic-writing-skills/SKILL.md`
+and `skills/paper-review/SKILL.md`; upstream also contains four
+`-zh-tw`/`-zh-cn` companion entrypoints. This cache-only update neither adds
+those companions to the 17-skill catalog nor reviews their content, translation
+parity or host loading. The floating installation ref remains `main`; it is not
+a source pin.
+
+The codex-delegate 0.1.7 cache observation is bound to commit
+`5b3d10112237e64716a685ec07170cb951e26c2d`, tree
+`a93cb546d601a3054cd0179d644895e0976c2b17` and plugin manifest blob
+`fbbebe86f95ea742eff0a9ae235cda2b687efed4`; the accepted codex-delegate
+baseline remains 0.1.5 and the floating installation ref remains `master`. The
+antigravity-delegate 0.1.5 cache observation is bound to commit
+`8f48484a41768fed3b67cbe37b41f57757dd7349`, tree
+`cfb9a366c3c75776557047b5a3d222ccdb27f5e4` and plugin manifest blob
+`92c119c72852a3317dbbddce81fb4776404bede4`; the accepted antigravity-delegate
+baseline remains 0.1.3 and the floating installation ref remains `master`. No
+source-content or host-loading acceptance is renewed for either delegate.
 
 The validator still rejects extra records for an unchanged accepted version.
 
