@@ -8,6 +8,25 @@ from ..observability.events import Stage
 from ..training.host import host_capacity
 
 
+def validate_source_geometry(image, label, policy):
+    if len(image.shape) != 3 or len(label.shape) != 3:
+        raise ValueError('图像与标签必须是三维')
+    if image.shape != label.shape:
+        raise ValueError("图像与标签尺寸不一致")
+    if policy == "matching_affine_author_spacing":
+        if not np.allclose(image.affine, label.affine, atol=1e-5, rtol=0):
+            raise ValueError("ImageCHD 图像与标签空间变换不一致")
+        return [0., 0., 0.]
+    if policy != "shared_index_excel":
+        raise ValueError("未确认的图像标签空间处理规则")
+    if not np.array_equal(image.affine[:3, :3], label.affine[:3, :3]):
+        raise ValueError("1282 的图像与标签轴矩阵不一致")
+    delta = np.linalg.solve(image.affine[:3, :3], label.affine[:3, 3] - image.affine[:3, 3])
+    if not (np.allclose(delta, 0) or np.allclose(delta, 1)):
+        raise ValueError("1282 空间头不符合已确认的占位原点模式")
+    return delta.tolist()
+
+
 class SourceReader:
     def __init__(self, prepared, reserve_ram_bytes, with_label=True, log_dir=None, logging=None):
         self.prepared, self.reserve, self.with_label = prepared, reserve_ram_bytes, with_label
@@ -33,17 +52,7 @@ class SourceReader:
             raise ValueError("原图必须是三维")
         label = nib.load(self._source(row, "label")) if self.with_label and row.get("label") else None
         if label is not None:
-            if image.shape != label.shape:
-                raise ValueError("图像与标签尺寸不一致")
-            if row["geometry_policy"] == "matching_affine_author_spacing":
-                if not np.allclose(image.affine, label.affine, atol=1e-5, rtol=0):
-                    raise ValueError("ImageCHD 图像与标签空间变换不一致")
-            else:
-                if not np.array_equal(image.affine[:3, :3], label.affine[:3, :3]):
-                    raise ValueError("1282 的图像与标签轴矩阵不一致")
-                delta = np.linalg.solve(image.affine[:3, :3], label.affine[:3, 3] - image.affine[:3, 3])
-                if not (np.allclose(delta, 0) or np.allclose(delta, 1)):
-                    raise ValueError("1282 空间头不符合已确认的占位原点模式")
+            validate_source_geometry(image, label, row["geometry_policy"])
         roi = self.prepared["technical"]["roi_xyz"]
         roi = roi if roi is not None else [[0, int(size)] for size in image.shape]
         if len(roi) != 3 or any(not (0 <= begin < end <= size) for (begin, end), size in zip(roi, image.shape)):

@@ -151,11 +151,13 @@ def evaluate_records(prediction_dir,prepared,output,config,q3_reference,q3_cases
         roi = tuple(slice(begin, end) for begin, end in receipt["roi_xyz"])
         surface = dict(surface_mm=surfaces,spacing=row['spacing_xyz'],guard=guard) if row['case_id'] in evidence_keys else {}
         by_class = count_labels(path,row['label'],roi,classes,row['unknown_classes'],
-                               row.get('ignore_label_ids',[]),config,**surface) if row.get('label') else {}
+                               row.get('ignore_label_ids',[]),config,source=row,
+                               export_space=receipt.get('export_space','source'),**surface) if row.get('label') else {}
         results.append({"case_id": row["case_id"], "scope": receipt["scope"], "roi_xyz": receipt["roi_xyz"], "classes": by_class})
         if 'baseline_file' in receipt and row.get('label'):
             results[-1]['mechanism_classes'] = count_labels(paths.path(receipt['file']),row['label'],roi,classes,
-                row['unknown_classes'],row.get('ignore_label_ids',[]),config,**surface)
+                row['unknown_classes'],row.get('ignore_label_ids',[]),config,source=row,
+                export_space=receipt.get('export_space','source'),**surface)
         event(config["run_dir"], "evaluation_case_completed", case_id=row["case_id"], completed=len(results),
               total=len(selection), seconds=perf_counter() - mark, supervised_classes=list(by_class),
               skipped_unknown_classes=row["unknown_classes"])

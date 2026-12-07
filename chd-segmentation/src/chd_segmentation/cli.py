@@ -74,6 +74,7 @@ def main(argv=None):
     test.add_argument("--set", dest="test_set", required=True, choices=("internal", "external"))
     test.add_argument("--group", choices=("target_primary", "target_secondary"))
     test.add_argument("--case", action="append")
+    test.add_argument('--evaluate-only',action='store_true',help='仅评价已完成预测，不加载模型或创建新预测')
     status = commands.add_parser("status")
     status.add_argument("--run", required=True)
     bind = commands.add_parser("bind-inputs", help="将私有迁移包绑定到本机已有数据，不复制原始数据")
@@ -178,7 +179,7 @@ def main(argv=None):
     elif args.command == "test":
         with stage(config, "load_test_modules"):
             from .prediction.testing import run_test
-        result = run_test(config, args.test_set, args.group, args.case)
+        result = run_test(config, args.test_set, args.group, args.case,evaluate_only=args.evaluate_only)
     else:
         with stage(config, "load_evaluation_modules"):
             from .prediction.metrics import evaluate

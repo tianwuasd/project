@@ -60,6 +60,9 @@ class ResourceSession:
         self.requested_layout = self._layout(layout)
         self.pending_token = None
         self.planner = planner
+        self.last_registry = None
+        self.registry_refresh_pending = True
+        self.registry_delay_started = None
 
     @staticmethod
     def _layout(layout):
@@ -287,7 +290,7 @@ class ResourceSession:
                 raise MemoryError('本任务缺少完整RSS观测，停止新增分配')
             spare, scopes = system_headroom(facts, host_fraction(r), r.get('reserve_ram_bytes', 4*2**30))
             root = Path(self.request.registry_root)
-            if not hasattr(self, 'last_registry') or monotonic()-self.last_registry >= 5.:
+            if self.registry_refresh_pending or self.last_registry is None or monotonic()-self.last_registry >= 5.:
                 # 2026-11-29，模型未提供，代码助手3：登记锁竞争不阻塞本机安全采样。
                 try:
                     with FileLock(str(root / '.resource.lock'), timeout=0):
@@ -296,12 +299,19 @@ class ResourceSession:
                         own.update(rss_bytes=rss, members=[m for m in members if m != self.owner])
                         write_json(root/'active.json', self.rows, durable=False)
                     self.last_registry = monotonic()
+                    self.registry_refresh_pending = False
+                    self.registry_delay_started = None
                     self.state['registry_delayed'] = False
                 except Timeout:
                     self.state['registry_delayed'] = True
+                    delayed_at = monotonic()
+                    if self.registry_delay_started is None:
+                        self.registry_delay_started = delayed_at
                     if monotonic()-getattr(self, 'registry_delay_log', -float('inf')) >= 30:
-                        event(self.request.run_dir, 'resource_registry_delayed', seconds=monotonic()-getattr(self, 'last_registry', began))
-                        self.registry_delay_log = monotonic()
+                        event(self.request.run_dir, 'resource_registry_delayed',
+                              seconds=delayed_at-self.registry_delay_started,
+                              last_success_age_seconds=None if self.last_registry is None else delayed_at-self.last_registry)
+                        self.registry_delay_log = delayed_at
             own = next(row for row in self.rows if row['pid']==self.owner['pid'] and row['birth']==self.owner['birth'])
             own['rss_bytes'] = rss
             shared = None
@@ -449,7 +459,7 @@ class ResourceSession:
                         keep_gpus=None if changed_gpu else self.gpus,minimum_memory_bytes=minimum_memory_bytes)
             with self.control_lock, self.condition:
                 self.requested_layout = self.state['layout']
-                self.last_registry = -float('inf')
+                self.registry_refresh_pending = True
                 self.allocation.memory_bytes = self.capacity
                 self.allocation.gpus = self.gpus
                 self.allocation.cpu_threads = self.cpu_slots
