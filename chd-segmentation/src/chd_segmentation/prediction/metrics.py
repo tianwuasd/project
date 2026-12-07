@@ -12,7 +12,7 @@ def case_data_identity(prepared, row, *, include_generation=False):
     plan = prepared['plan'] if include_generation else {
         key:value for key,value in prepared['plan'].items() if key!='generation'}
     return digest({"dataset": prepared["dataset"], "labels": prepared["dataset_json"]["labels"],
-                   "image_sha256": row.get('sha256', {}).get('image', row.get('image')), "spacing_xyz": row["spacing_xyz"],
+                   "image_sha256": (row.get('sha256') or {}).get('image', row.get('image')), "spacing_xyz": row["spacing_xyz"],
                    "geometry_policy": row["geometry_policy"], "unknown_classes": row["unknown_classes"],
                    "ignore_label_ids": row.get("ignore_label_ids", []), "plan": plan,
                    "technical": prepared["technical"]})
@@ -108,13 +108,25 @@ def evaluate_records(prediction_dir,prepared,output,config,q3_reference,q3_cases
             raise ValueError('评价期间独立参考发生变化')
     for index, (row, receipt) in enumerate(selection, 1):
         if receipt["data_identity"] not in (case_data_identity(prepared, row),
-                case_data_identity(prepared, row, include_generation=True)) or \
-                receipt.get("reference_sha256") not in (None, row.get('sha256', {}).get('label')):
+                case_data_identity(prepared, row, include_generation=True)):
             raise ValueError("预测与评价的数据、类别或标签版本不同")
+    from .evaluation_geometry import evaluation_source_bindings, verify_evaluation_source_bindings
+    source_bindings = evaluation_source_bindings(prepared,config,selection,
+        boundary=guard.checkpoint if guard is not None else None)
+    for row,receipt in selection:
+        expected = (row.get('sha256') or {}).get('label')
+        if expected is None and row['case_id'] in source_bindings:
+            expected = source_bindings[row['case_id']]['sha256']['label']
+        if receipt.get('reference_sha256') not in (None,expected):
+            raise ValueError('预测与评价的标签内容版本不同')
     identity = digest({"cases": [{"data": receipt['data_identity'], "label": row.get('label'),
                                  "prediction": receipt.get('identity', receipt['file']),
                                  "checkpoint": receipt.get('checkpoint', receipt.get('checkpoint_file',receipt.get('checkpoint_sha256')))}
                                 for row, receipt in selection], "metric": "supervised-dice-v2"})
+    if source_bindings:
+        identity = digest([identity,'legacy-path-source-audit-v1',{
+            name:{key:value for key,value in proof.items() if key != 'source_stamp'}
+            for name,proof in source_bindings.items()}])
     if q3 or evidence_keys:
         from .q3_statistics import surface_registry
         surfaces = surface_registry(surface_reference,prepared['dataset_json']['labels'])
@@ -136,6 +148,7 @@ def evaluate_records(prediction_dir,prepared,output,config,q3_reference,q3_cases
                 elif not prior_limited and current_limited:
                     evidence_rows[name] = prior
         if not improved:
+            verify_evaluation_source_bindings(source_bindings,boundary=guard.checkpoint if guard is not None else None)
             event(config["run_dir"], "evaluation_reused", cases=len(selection), output=str(output),seconds=perf_counter()-started)
             return {**previous, "reused": True}
     results = []
@@ -152,12 +165,14 @@ def evaluate_records(prediction_dir,prepared,output,config,q3_reference,q3_cases
         surface = dict(surface_mm=surfaces,spacing=row['spacing_xyz'],guard=guard) if row['case_id'] in evidence_keys else {}
         by_class = count_labels(path,row['label'],roi,classes,row['unknown_classes'],
                                row.get('ignore_label_ids',[]),config,source=row,
-                               export_space=receipt.get('export_space','source'),**surface) if row.get('label') else {}
+                               export_space=receipt.get('export_space','source'),
+                               source_binding=source_bindings.get(row['case_id']),**surface) if row.get('label') else {}
         results.append({"case_id": row["case_id"], "scope": receipt["scope"], "roi_xyz": receipt["roi_xyz"], "classes": by_class})
         if 'baseline_file' in receipt and row.get('label'):
             results[-1]['mechanism_classes'] = count_labels(paths.path(receipt['file']),row['label'],roi,classes,
                 row['unknown_classes'],row.get('ignore_label_ids',[]),config,source=row,
-                export_space=receipt.get('export_space','source'),**surface)
+                export_space=receipt.get('export_space','source'),
+                source_binding=source_bindings.get(row['case_id']),**surface)
         event(config["run_dir"], "evaluation_case_completed", case_id=row["case_id"], completed=len(results),
               total=len(selection), seconds=perf_counter() - mark, supervised_classes=list(by_class),
               skipped_unknown_classes=row["unknown_classes"])
@@ -169,12 +184,15 @@ def evaluate_records(prediction_dir,prepared,output,config,q3_reference,q3_cases
     summary = {"identity": identity, "scope": prepared["scope"], "labels": prepared["dataset_json"]["labels"],
                "cases": results, "aggregate": aggregates,
                "reused": False, "interpretation": "技术子区域运行结果，不证明泛化效果" if prepared["scope"] == "technical" else "按有监督类别评价"}
+    if source_bindings:
+        summary['source_provenance'] = source_bindings
     if q3 or evidence_keys:
         from ..models.q3.evidence import patient_summary
         from .q3_statistics import paired_and_safety
         summary.update(identity=identity,q3_metric_schema=schema,q3=evidence_rows,q3_evaluation_cohort=cohort,
             q3_anomalous_branch=patient_summary(evidence_rows,rows,20261120),
             q3_patient_comparisons=paired_and_safety(evidence_rows,rows))
+    verify_evaluation_source_bindings(source_bindings,boundary=guard.checkpoint if guard is not None else None)
     write_json(output, summary)
     event(config["run_dir"], "evaluation_completed", cases=len(results), aggregate=aggregates,
           seconds=perf_counter() - started, output=str(output))

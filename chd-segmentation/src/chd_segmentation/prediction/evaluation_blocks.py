@@ -27,7 +27,7 @@ def local_image(path, name, workspace):
     return nib.load(destination)
 
 
-def count_labels(prediction_path, reference_path, roi, classes, unknown, ignore, config, *, surface_mm=None, spacing=None,guard=None,source=None,export_space='source'):
+def count_labels(prediction_path, reference_path, roi, classes, unknown, ignore, config, *, surface_mm=None, spacing=None,guard=None,source=None,export_space='source',source_binding=None):
     block_bytes = config['prediction'].get('max_block_bytes', 64*1024**2)
     policy = config['resources'].get('memory_policy')
     resources = dict(config['resources'],device='cpu',cpu_processes=1,gpu_ids=None,
@@ -57,7 +57,7 @@ def count_labels(prediction_path, reference_path, roi, classes, unknown, ignore,
         prediction_image = local_image(prediction_path,'prediction',workspace)
         reference_image = local_image(reference_path,'reference',workspace)
         geometry = require_evaluation_geometry(prediction_image, reference_image, reference_path,
-                                               source, export_space, guard.checkpoint)
+                                               source, export_space, guard.checkpoint,source_binding=source_binding)
         event(config['run_dir'], 'evaluation_geometry_checked',
               case_id=None if source is None else source['case_id'], **geometry)
         shape = tuple(s.stop-s.start for s in roi)

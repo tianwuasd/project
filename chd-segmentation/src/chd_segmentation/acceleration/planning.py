@@ -104,7 +104,7 @@ def cpu_plan(config, prepared, world, peers=(), stage="train", own=(), estimates
         budget = max(0,min(int(facts['total_bytes']*r['ram_fraction']),
             facts['available_bytes']+credit-r['reserve_ram_bytes'])-pending)
         cores = max(0,max(1,math.floor(facts['cores']*r['cpu_fraction']))-sum(p['cpu_slots'] for p in peers))
-    available_budget = budget
+    available_budget = int(budget)
     compute_slots = 0
     if 'q3' in config and r['device']=='cuda':
         compute_slots = world*(max(1,min(8,cores//world))-1)
@@ -114,6 +114,8 @@ def cpu_plan(config, prepared, world, peers=(), stage="train", own=(), estimates
     budget = math.floor(budget / (1 + margin))
     def apply_margin(minimum):
         nonlocal budget, margin
+        # 病例形状可来自NumPy；预算乘法须使用Python任意精度整数。
+        minimum = int(minimum)
         planned = reserve_margin(minimum, available_budget, requested_margin)
         margin = planned['memory_margin_fraction']
         budget = max(0, int(available_budget)*minimum//planned['memory_bytes']) if minimum else max(0,int(available_budget))
