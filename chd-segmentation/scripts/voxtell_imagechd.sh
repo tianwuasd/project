@@ -11,9 +11,16 @@ case "$ACTION" in
   *) printf '未知动作：%s\n' "$ACTION" >&2; exit 64 ;;
 esac
 VOX_SERVER_ROOT="${VOX_SERVER_ROOT:-/data4/zhangruichen}"
-VOX_EXPERIMENT="$(realpath -m -- "${VOX_EXPERIMENT:-$VOX_SERVER_ROOT/course/chd-segmentation/experiments/voxtell-imagechd-fold0-bf16-ampere-v1}")"
+VOX_WORLD_SIZE="${VOX_WORLD_SIZE:-1}"
+[[ "$VOX_WORLD_SIZE" == 1 || "$VOX_WORLD_SIZE" == 2 ]]
+VOX_RECIPE_DIR=voxtell-imagechd-fold0-bf16-ampere-v1
+if [[ "$VOX_WORLD_SIZE" == 2 ]]; then
+  VOX_RECIPE_DIR=voxtell-imagechd-fold0-bf16-ddp2-v1
+fi
+VOX_EXPERIMENT="$(realpath -m -- "${VOX_EXPERIMENT:-$VOX_SERVER_ROOT/course/chd-segmentation/experiments/$VOX_RECIPE_DIR}")"
 [[ "$VOX_EXPERIMENT" == "$(realpath -m -- "$VOX_SERVER_ROOT/course/chd-segmentation/experiments")/"* ]]
 export VOX_EXPERIMENT
+export VOX_WORLD_SIZE
 VOX_TRAIN="$VOX_EXPERIMENT/train"
 if [[ "$ACTION" == status ]]; then
   VOX_CHT_PY="${VOX_CHT_PY:-$VOX_SERVER_ROOT/env/chd-segmentation/bin/python}"
@@ -75,7 +82,9 @@ if [[ "$ACTION" == install-native ]]; then
     git -C "$VOX_RELEASE_ROOT" fetch --depth=1 --filter=blob:none origin "$VOX_CHT_DEPLOYED_SHA"
     VOX_INSTALL_SOURCE=local-complete-objects
   else
-    git -C "$VOX_RELEASE_ROOT" remote add origin https://github.com/tianwuasd/project.git
+    VOX_GIT_URL="${VOX_GIT_URL:-https://github.com/tianwuasd/project.git}"
+    [[ "$VOX_GIT_URL" == https://* && "$VOX_GIT_URL" != *$'\n'* && "$VOX_GIT_URL" != *$'\r'* ]]
+    git -C "$VOX_RELEASE_ROOT" remote add origin "$VOX_GIT_URL"
     git -C "$VOX_RELEASE_ROOT" config remote.origin.promisor true
     git -C "$VOX_RELEASE_ROOT" config remote.origin.partialclonefilter blob:none
     git -C "$VOX_RELEASE_ROOT" fetch --depth=1 --filter=blob:none origin "$VOX_CHT_DEPLOYED_SHA"
@@ -94,9 +103,20 @@ fi
 : "${VOX_MODEL:?填写已有作者权重目录}"
 : "${VOX_BANK:?填写已有作者text_embeddings.npz}"
 VOX_GPU_ID="${VOX_GPU_ID:-2}"
+if [[ "$VOX_WORLD_SIZE" == 2 ]]; then
+  VOX_GPU_IDS="${VOX_GPU_IDS:-2,3}"
+  IFS=',' read -r -a VOX_DEVICES <<< "$VOX_GPU_IDS"
+  [[ "${#VOX_DEVICES[@]}" == 2 && "${VOX_DEVICES[0]}" != "${VOX_DEVICES[1]}" ]]
+  for DEVICE in "${VOX_DEVICES[@]}"; do
+    [[ "$DEVICE" =~ ^[0-9]+$|^GPU-[A-Za-z0-9-]+$ ]]
+  done
+  export VOX_GPU_IDS
+else
+  [[ "$VOX_GPU_ID" =~ ^[0-9]+$|^GPU-[A-Za-z0-9-]+$ ]]
+  VOX_GPU_IDS="$VOX_GPU_ID"
+fi
 VOX_CONFIG="$VOX_EXPERIMENT/config/voxtell_imagechd.yaml"
 SELF="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/$(basename -- "${BASH_SOURCE[0]}")"
-[[ "$VOX_GPU_ID" =~ ^[0-9]+$|^GPU-[A-Za-z0-9-]+$ ]]
 test -x "$VOX_CHT_PY"
 "$VOX_CHT_PY" -B -c 'import sys; assert sys.version_info >= (3,11), "CHT前端及评价要求Python>=3.11"'
 test -x "$VOX_NATIVE_PY"
@@ -105,7 +125,7 @@ test -s "$VOX_MODEL/fold_0/checkpoint_final.pth"
 test -s "$VOX_BANK"
 verify_native_release
 export CHD_RUNTIME_DIR="$VOX_EXPERIMENT/runtime" PYTHONDONTWRITEBYTECODE=1
-export CUDA_VISIBLE_DEVICES="$VOX_GPU_ID"
+export CUDA_VISIBLE_DEVICES="$VOX_GPU_IDS"
 VOX_CODE="$("$VOX_CHT_PY" -B "$VOX_CODE/run.py" --code-info | "$VOX_CHT_PY" -B -c 'import json,sys; d=json.load(sys.stdin); assert d["sha"]==sys.argv[1] and not d["modified"] and d.get("digest"), "需要完整、未修改的已审核代码快照"; print(d["code"])' "$VOX_CHT_DEPLOYED_SHA")"
 export VOX_FIXED_CODE="$VOX_CODE"
 CMD=("$VOX_CHT_PY" -u -B "$VOX_CODE/run.py" models voxtell)
@@ -123,12 +143,15 @@ printf '%s\n' "$$" >"$VOX_EXPERIMENT/logs/active-launcher.pid"
 trap 'VOX_EXIT=$?; printf "EXIT %s rc=%s %s\n" "$ACTION" "$VOX_EXIT" "$(date -Is)"' EXIT
 printf 'START %s %s\n' "$ACTION" "$(date -Is)"
 # check会在实际VOX_NATIVE_PY子进程中核Python/Torch、全部依赖和设备，不加载模型。
+if [[ "$ACTION" != configure ]]; then
+  "$VOX_CHT_PY" -B -c 'import sys,yaml; c=yaml.safe_load(open(sys.argv[1])); assert c.get("experiment",{}).get("distributed",{}).get("world_size",1)==int(sys.argv[2]), "脚本world与原配置不同；使用独立实验目录，不能跨world恢复"' "$VOX_CONFIG" "$VOX_WORLD_SIZE"
+fi
 if [[ "$ACTION" != configure && "$ACTION" != check ]]; then
   "${CMD[@]}" check --config "$VOX_CONFIG"
 fi
 case "$ACTION" in
   configure)
-    "${CMD[@]}" prepare-imagechd --root "$VOX_SERVER_ROOT" --backend-root "$VOX_BACKEND_ROOT" --model-dir "$VOX_MODEL" --embedding-bank "$VOX_BANK" --python "$VOX_NATIVE_PY" --manifest "$VOX_COURSE/inputs/imagechd_manifest.json" --cohort "$VOX_COURSE/inputs/imagechd_splits.json" --fold 0 --output "$VOX_EXPERIMENT/config" --updates 1000 --learning-rate 0.001 --precision bf16 --ram-bytes 51539607552 --vram-bytes 17179869184 --cpu-threads 16
+    "${CMD[@]}" prepare-imagechd --root "$VOX_SERVER_ROOT" --backend-root "$VOX_BACKEND_ROOT" --model-dir "$VOX_MODEL" --embedding-bank "$VOX_BANK" --python "$VOX_NATIVE_PY" --manifest "$VOX_COURSE/inputs/imagechd_manifest.json" --cohort "$VOX_COURSE/inputs/imagechd_splits.json" --fold 0 --output "$VOX_EXPERIMENT/config" --updates 1000 --learning-rate 0.001 --precision bf16 --world-size "$VOX_WORLD_SIZE" --ram-bytes "$((51539607552 * VOX_WORLD_SIZE))" --vram-bytes 17179869184 --cpu-threads "$((16 * VOX_WORLD_SIZE))"
     "${CMD[@]}" check --config "$VOX_CONFIG"
     ;;
   check) "${CMD[@]}" check --config "$VOX_CONFIG" ;;

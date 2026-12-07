@@ -29,6 +29,8 @@ def main(argv=None):
     prepare.add_argument('--ram-bytes', type=int, default=32*2**30)
     prepare.add_argument('--vram-bytes', type=int, default=20*2**30)
     prepare.add_argument('--cpu-threads', type=int, default=8)
+    prepare.add_argument('--world-size',type=int,choices=(1,2),default=1,
+                         help='双卡global batch2，须独立新实验目录，不恢复单卡检查点')
     prepare.add_argument('--precision',choices=('fp32','bf16'),default='fp32')
     prepare.add_argument('--tf32',action=argparse.BooleanOptionalAction,default=True)
     prepare.add_argument('--cudnn-benchmark',action=argparse.BooleanOptionalAction,default=True)

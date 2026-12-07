@@ -1,5 +1,15 @@
 # 2026-12-05_模型未提供_代码助手3_VoxTell ImageCHD实验接口
 
+## 2026-12-07_模型未提供_N1_双卡独立配方
+
+`prepare-imagechd --world-size 2`创建`voxtell-ddp2-v1`科学合同，要求两张CUDA卡和真实NCCL。每rank一个已知case/query，global batch2；原seed的每epoch排列接为连续流，更新消费两个连续位置，跨epoch不重复填充或丢弃尾样本。逐样本原BCE+Dice等权平均梯度，原SGD、momentum、学习率和clip不变；不同global batch不声称与单卡轨迹等价。新合同记录world/batch、归约、采样和rank种子，单卡检查点禁止跨模式恢复。
+
+rank0原子写完整模型、optimizer和两rank四组RNG/全局游标，验证pending、latest/best及原指标摘要均纳入恢复校验。恢复同时核实际GPU架构/NCCL版本；各rank真实参数探针与原检查点比较。七类验证沿原冻结角色按case分片，空片也参加合并，按原病例次序归并计数；原七类有效分母及best门槛保持。主资源会话先登记两rank的真实PID/出生身份，再发送模型载荷；两rank完成计算后继续等待，父端核监控并停止后放行退出。
+
+脚本设置`VOX_WORLD_SIZE=2`、`VOX_GPU_IDS=2,3`，默认独立目录`voxtell-imagechd-fold0-bf16-ddp2-v1`。总主存声明96GiB、CPU32线程，显存估计每rank16GiB另加原安全预留；整机5%余量、排他GPU准入和未知状态拒绝保持。配置/预测/评价仍使用同一实验合同，推断调用单GPU，微调调用两GPU。原单卡默认目录与参数保持，已有单卡run不迁入双卡目录。
+
+本机实核仅一张RTX4060 Laptop 8188MiB，Python3.10.22/Torch2.5.1+cu124的Gloo可用、NCCL不可用。当前双卡代码只作源码准备；本机真实Vox参数通信组件与Linux两卡完整decoder的两次更新/一次新进程恢复分别验收。旧单卡投影层结果不用于声明双卡已通过。新批次产物、时间和资源单独确认，服务器命令交用户执行。
+
 本模块新增显式`cht-voxtell-imagechd-v1`实验协议，原1–2例有限诊断协议及其次数上限保留。当前源码准备不等于完成正式训练或部署；目标服务器需要先具备包含本模块的固定CHT、与backend.py逐文件pin一致的VoxTell/hc06、两套可用Python及原模型材料。不能把本地分支提交当作服务器已经更新。
 
 模型环境按作者pyproject.toml：Python>=3.10，torch>=2.1.2且排除2.9.*，nnunetv2>=2.7、dynamic-network-architectures>=0.4.1,<0.5、acvl-utils>=0.2.3,<0.3、numpy>=1.24，另有nibabel/SimpleITK/positional-encodings/einops/tqdm/transformers>=4.56,<6/huggingface_hub及工程所需packaging、psutil、filelock、pyyaml。服务器既有MedSAM3 Torch2.9.1不符合这一作者约束，不能直接用作VX_PYTHON。本机既有实测环境为Python3.10.22/Torch2.5.1+cu124/NumPy1.26.4；服务器依赖和CUDA仍须实核。本模块不自动安装或下载模型。
@@ -113,6 +123,8 @@ fa8b9311修复原生元数据进入冻结摘要前的JSON数值转换。随后�
 训练整卷采用workspace_bytes的75%字节LRU；根据原头保守工作区预先逐出、只保留无变更的只读数组，独立局部种子生成补丁。按绝对attempt有序载入，双线程预取当前及后续补丁，不推进主线程游标或全局RNG；验证及退出清空队列，恢复按原检查点epoch/cursor重新供数。命中、载入、逐出、实际驻留及供数时间记录在结果中。
 
 scripts/voxtell_imagechd.sh的install-native优先从服务器code仓库的完整固定提交对象检出VoxTell；否则按同一固定SHA远端获取，验证提交及逐文件blob，不要求main仍停留该SHA。失败时只删除本次新建的未完成release。author/finetuned发现summary.json时调用verify-predictions，核当前合同、模型、原角色全部病例及七类文件完整性，成功后跳过predict并执行evaluate；已有同identity评价按原规则复用。部分输出、内容变化或身份不符直接失败，保留现场。
+
+2026-12-07，N1：远端固定提交获取可显式设置`VOX_GIT_URL=https://gh-proxy.com/https://github.com/tianwuasd/project.git`，保持TLS、固定完整提交和逐文件blob校验；不更改服务器全局Git配置。双卡入口为`VOX_WORLD_SIZE=2 VOX_GPU_IDS=2,3`，独立目录`voxtell-imagechd-fold0-bf16-ddp2-v1`，global batch2与两rank独立RNG进入科学合同，禁止跨单卡/双卡恢复。每次全局更新包括两次rank的真实SGD更新，验证按原病例名单汇总七类计数。用户选择跳过新增本地动态测试，本轮只完成AST、差异与Bash语法检查；真实双CUDA/NCCL、完整decoder和双卡恢复尚未验证。
 
 新BF16/TF32配方默认独立目录voxtell-imagechd-fold0-bf16-ampere-v1；可用VOX_EXPERIMENT显式指定同一course/experiments内的其他独立目录，并传递给后台阶段。已有FP32配置、检查点及冻结来源保持，不在原目录自动生成新配方。
 

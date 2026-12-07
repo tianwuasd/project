@@ -102,6 +102,9 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
         resources['max_wait'] = remaining
         resources['host_max_wait'] = remaining
     cuda = resources['device'] == 'cuda'
+    world = config.get('experiment',{}).get('distributed',{}).get('world_size',1) if action == 'train' else 1
+    if config.get('experiment',{}).get('distributed'):
+        resources.update(gpu_count=world,min_gpus=world,batch_layout=[1]*world)
     resources['precision'] = native['training']['precision'] if action == 'train' else ('fp16' if cuda else 'fp32')
     # 冷启动VoxTell没有容量实测，估计工作集与原安全余量一起参与公共准入。
     if cuda:
@@ -110,8 +113,8 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
         queries=len(config['targets']), precision=resources['precision'],
         estimated_vram_bytes=config['estimated_vram_bytes'], parameter_precision='fp32')
     demand = ResourceDemand(fixed_bytes=config['fixed_ram_bytes'], workspace_bytes=config['workspace_bytes'],
-                             cpu_slots=resources['cpu_threads'], gpu_count=int(cuda),
-                             gpu_ids=resources['gpu_ids'] if cuda else None, local_batches=[1])
+                             cpu_slots=resources['cpu_threads'], gpu_count=world if cuda else 0,
+                             gpu_ids=resources['gpu_ids'] if cuda else None, local_batches=[1]*world)
     request = RuntimeRequest(str(root), 'voxtell_'+action, Path(config['work_root'])/'resources', root, resources, demand)
     root.mkdir(parents=True, exist_ok=resume)
     with parent_signals(), operation_lock(root), ResourceSession(request) as session:
@@ -122,7 +125,7 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
         payload = dict(config=config, native=native, cases=checked['cases'], output=str(root), action=action,
             identity=checked['identity'], backend_commit=checked['backend']['backend_commit'],
             save_weights=save_weights, timeout_seconds=remaining if timeout is not None else None,
-            cpu_threads=session.allocation.cpu_threads)
+            cpu_threads=max(1,session.allocation.cpu_threads//world))
         if formal:
             payload.update(experiment_contract=checked['contract'], resume=resume, stop_after=stop_after,
                            validation_cases=checked['validation_cases'], capacity_bytes=session.capacity)
@@ -136,10 +139,15 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
         ready_path = root/('worker-ready-'+uuid4().hex+'.json' if formal else 'worker-ready.json')
         completed_path = root/('worker-completed-'+uuid4().hex+'.json')
         payload['completion_ready'] = str(completed_path)
+        rank_workers = None
+        if world == 2:
+            payload.update(ranks_ready=str(root/('ranks-ready-'+uuid4().hex+'.json')),
+                           ranks_admitted=str(root/('ranks-admitted-'+uuid4().hex+'.json')))
         environment = dict(os.environ, PYTHONPATH=os.pathsep.join([source, config['backend_root']]),
             PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8', PYTHONUTF8='1',
             HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
-            CUDA_CACHE_DISABLE='1', nnUNet_compile='false', CUDA_VISIBLE_DEVICES=gpu_uuid or '',
+            CUDA_CACHE_DISABLE='1', nnUNet_compile='false',
+            CUDA_VISIBLE_DEVICES=','.join(gpu['uuid'] for gpu in session.allocation.gpus[:world]) if cuda else '',
             OMP_NUM_THREADS=str(payload['cpu_threads']), MKL_NUM_THREADS=str(payload['cpu_threads']),
             OPENBLAS_NUM_THREADS='1', NUMEXPR_NUM_THREADS='1',
             ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=str(payload['cpu_threads']),
@@ -182,6 +190,23 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
                 while not delivery.done():
                     if supervisor is not None:
                         supervisor(session.handle)
+                    if world == 2 and rank_workers is None and Path(payload['ranks_ready']).is_file():
+                        admitted = read_json(payload['ranks_ready'])
+                        identities = admitted.get('rank_workers',[])
+                        if (admitted.get('worker_identity') != {key:worker_identity[key] for key in ('pid','birth')} or
+                                admitted.get('identity') != checked['identity'] or len(identities) != 2 or
+                                {row.get('rank') for row in identities} != {0,1} or
+                                len({row['pid'] for row in identities}) != 2):
+                            raise ValueError('双rank登记列表/协调进程身份不同')
+                        for row in identities:
+                            member = psutil.Process(row['pid'])
+                            if member.create_time() != row['birth'] or not any(
+                                    p.pid == worker_identity['pid'] and p.create_time() == worker_identity['birth']
+                                    for p in member.parents()):
+                                raise ValueError('双rank不是已登记协调进程的真实后代')
+                            register_process(session.handle,member)
+                        rank_workers = identities
+                        write_json(payload['ranks_admitted'],admitted)
                     if completed_path.exists():
                         expected = dict(worker_identity={key:worker_identity[key] for key in ('pid','birth')},
                                         action=action,identity=checked['identity'])
@@ -194,7 +219,7 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
                         process.stdin.write(json.dumps(dict(action='release_completed_worker'))+'\n')
                         process.stdin.flush()
                         process.stdin.close()
-                        process.wait(timeout=10)
+                        process.wait(timeout=60 if world == 2 else 10)
                         break
                     snapshot = client.snapshot()
                     with session.handle.condition:
@@ -258,5 +283,10 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
             sampled_peak_rss_bytes=sampled_peak_rss, sampled_peak_accounted_bytes=sampled_peak_accounted,
             memory_policy=resources.get('memory_policy'), ram_fraction=resources['ram_fraction'],
             reserve_ram_bytes=resources['reserve_ram_bytes'])
+        if world == 2:
+            if result.get('rank_workers') != rank_workers:
+                raise ValueError('双卡结果未由实际准入的两个rank生成')
+            result['allocation'].update(gpu_uuids=[gpu['uuid'] for gpu in session.allocation.gpus],
+                                       rank_workers=rank_workers,world_size=2)
         write_json(root/'summary.json', result)
         return result

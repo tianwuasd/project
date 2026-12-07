@@ -33,11 +33,17 @@ def load_config(path):
     config['targets'] = target_spec(config['dataset'], config['targets'])
     resources = _merge(DEFAULTS['resources'], config['resources'])
     device = raw['resources'].get('device', 'cuda')
-    resources.update(device=device, gpu_count=1, min_gpus=1, cpu_processes=1, workers=0, batch_layout=[1])
+    world = raw.get('experiment',{}).get('distributed',{}).get('world_size',1)
+    resources.update(device=device, gpu_count=world, min_gpus=world, cpu_processes=world,
+                     workers=0, batch_layout=[1]*world)
+    if world == 2 and device != 'cuda':
+        raise ValueError('正式ddp2要求两个实际CUDA设备；CPU组件不作为正式训练入口')
+    if world == 2 and resources['cpu_threads'] < 2:
+        raise ValueError('双rank至少需要两个实际CPU线程额度')
     vram = config['estimated_vram_bytes']
     if type(vram) is not int or vram < 0 or (device == 'cuda' and vram == 0) or (device == 'cpu' and vram != 0):
         raise ValueError('显存工作集在CUDA时须为正整数，在CPU时须明确为0')
-    validate_resources(resources, 1)
+    validate_resources(resources, world)
     config['resources'] = resources
     config['identity'] = digest(raw)
     if 'experiment' in config:

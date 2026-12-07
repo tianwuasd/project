@@ -50,7 +50,7 @@ def checkpoint_pointer(path, contract, *, kind='latest'):
 def experiment_spec(value):
     required = {'protocol', 'source_sha256', 'updates', 'max_attempts', 'checkpoint_every',
                 'checkpoint_seconds', 'validate_every', 'sampling', 'validation', 'early_stopping', 'recipe_status'}
-    if not isinstance(value, dict) or not required <= set(value) or set(value)-required-{'technical','execution'} or value['protocol'] != PROTOCOL:
+    if not isinstance(value, dict) or not required <= set(value) or set(value)-required-{'technical','execution','distributed'} or value['protocol'] != PROTOCOL:
         raise ValueError('ImageCHD实验协议字段缺失或未知')
     for key in ('updates', 'max_attempts', 'checkpoint_every', 'validate_every'):
         if type(value[key]) is not int or value[key] <= 0:
@@ -60,7 +60,13 @@ def experiment_spec(value):
     if (type(value['checkpoint_seconds']) not in (int, float) or
             not math.isfinite(value['checkpoint_seconds']) or value['checkpoint_seconds'] <= 0):
         raise ValueError('检查点时间间隔必须为正秒数')
-    if value['sampling'] != 'seeded-known-case-query-permutation-v1' or value['validation'] != 'full-volume-known-class-macro-dice-v1':
+    distributed = value.get('distributed')
+    if distributed is not None and distributed != dict(protocol='voxtell-ddp2-v1',world_size=2,
+            local_batch=1,global_batch=2,gradient_reduction='mean-case-query-loss',
+            rank_seed='seed-plus-rank',sampling='continuous-global-pair-stream'):
+        raise ValueError('双卡合同必须完整声明world/batch/归约/采样和rank随机种子')
+    sampling = 'seeded-known-case-query-stream-ddp2-v1' if distributed is not None else 'seeded-known-case-query-permutation-v1'
+    if value['sampling'] != sampling or value['validation'] != 'full-volume-known-class-macro-dice-v1':
         raise ValueError('训练抽样或开发选模定义不同')
     if value['early_stopping'] is not None:
         raise ValueError('本配方未启用早停；不得隐式改变正式更新目标')
@@ -183,7 +189,8 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
             manifest=None, cohort=None, fold=0, updates=1000, learning_rate=0.001,
             seed=20261204, ram_bytes=32*2**30, vram_bytes=20*2**30, cpu_threads=8,
             technical_cases=None,data_root=None,trainable='decoders', precision='fp32', tf32=True,
-            cudnn_benchmark=True, inference_precision='author', accumulation_policy='auto',technical_roi=None):
+            cudnn_benchmark=True, inference_precision='author', accumulation_policy='auto',technical_roi=None,
+            world_size=1):
     started = monotonic()
     root = Path(root).resolve(strict=True)
     course = root/'course/chd-segmentation'
@@ -199,6 +206,8 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
         raise ValueError('资源估计必须为明确正整数，不能以组件下界代替实测峰值')
     if precision not in ('fp32','bf16') or type(tf32) is not bool or type(cudnn_benchmark) is not bool:
         raise ValueError('精度或CUDA运算政策无效')
+    if type(world_size) is not int or world_size not in (1,2):
+        raise ValueError('world_size仅支持1或2，双卡须用独立实验目录')
     technical = None
     if technical_cases is not None:
         technical = dict(case_ids=list(technical_cases),data_root=str(Path(data_root).resolve(strict=True)),trainable=trainable)
@@ -223,6 +232,11 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
                        inference_precision=inference_precision,accumulation_policy=accumulation_policy))
     if technical is not None:
         experiment.update(technical=technical,checkpoint_every=1,validate_every=1)
+    if world_size == 2:
+        experiment.update(sampling='seeded-known-case-query-stream-ddp2-v1',
+            distributed=dict(protocol='voxtell-ddp2-v1',world_size=2,local_batch=1,global_batch=2,
+                gradient_reduction='mean-case-query-loss',rank_seed='seed-plus-rank',
+                sampling='continuous-global-pair-stream'))
     experiment_spec(experiment)
     target = require_output(output, course, [source['data_root'], manifest, cohort, backend_root, model_dir])
     paths = [target/'voxtell_imagechd.yaml', target/'voxtell_imagechd_native.json']

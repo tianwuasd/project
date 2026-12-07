@@ -28,6 +28,10 @@ def main():
     worker_identity = dict(pid=os.getpid(), birth=psutil.Process().create_time())
     write_json(Path(os.environ['CHD_VOXTELL_READY']), worker_identity)
     payload = json.loads(sys.stdin.readline())
+    if payload['action'] == 'train' and payload['config'].get('experiment',{}).get('distributed'):
+        from .distributed_worker import coordinate
+        coordinate(payload,worker_identity)
+        return
     if 'experiment' in payload['config']:
         from .experiment_training import execute
         execute(payload, worker_identity)

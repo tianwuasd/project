@@ -18,11 +18,14 @@ class PrefetchCancelled(InterruptedError):
 
 
 class PreparedSupply:
-    def __init__(self, config, sources, pairs, *, device, check_source, boundary):
+    def __init__(self, config, sources, pairs, *, device, check_source, boundary, stride=1):
         from hc06.native_io import inspect_native_volume_bytes, load_native_volume, sample_native_patch
 
         self.config, self.sources, self.pairs = config, sources, pairs
         self.device, self.check_source, self.boundary = device, check_source, boundary
+        if type(stride) is not int or stride not in (1,2):
+            raise ValueError('预取步幅仅支持单卡1或双卡2')
+        self.stride = stride
         self.inspect, self.load, self.sample = inspect_native_volume_bytes, load_native_volume, sample_native_patch
         self.budget = config['workspace_bytes']
         self.patch_bytes = 6*192**3+1
@@ -108,7 +111,7 @@ class PreparedSupply:
                     self.loads += 1
                 self.leases[name] += 1
             finally:
-                self.next_index += 1
+                self.next_index += self.stride
                 self.condition.notify_all()
         try:
             mark = monotonic()
@@ -136,11 +139,11 @@ class PreparedSupply:
             self.stopping = False
             self.next_index = index
             self.pool = ThreadPoolExecutor(max_workers=2,thread_name_prefix='voxtell-patch')
-        for step in range(index,min(index+2,limit)):
+        for step in range(index,min(index+2*self.stride,limit),self.stride):
             if step not in self.pending:
                 self.pending[step] = self.pool.submit(self.prepare,step)
         prepared = self.pending.pop(index).result()
-        ahead = index+2
+        ahead = index+2*self.stride
         if ahead < limit:
             self.pending[ahead] = self.pool.submit(self.prepare,ahead)
         return prepared

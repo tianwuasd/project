@@ -1,5 +1,17 @@
 # 2026-12-02_模型未提供_代码助手3_CHT原生VoxTell适配
 
+## 2026-12-07_N1_独立双卡微调
+
+`prepare-imagechd --world-size 2`声明`voxtell-ddp2-v1`新合同：两张真实CUDA卡、NCCL，每rank一个已知case/query，global batch2。原seed的各epoch排列连续连接，每次更新消费两个连续位置，跨epoch不填充、不丢弃；BCE+Dice逐样本等权梯度归约，SGD、学习率与clip保持配置值。单卡配置缺少distributed字段时原行为保持；禁止单卡/双卡检查点互相恢复。
+
+双rank四组RNG、共同采样流进度及验证pending与完整模型/optimizer一并保存。七类验证按病例分片、回收原名单顺序汇总，七类有效分母及best规则保持。资源父进程实际登记协调worker和两rank，全部计算完成后核监控成功，再允许所有worker正常退出。每rank有独立日志，父worker/result保留两rank恢复与峰值字段。
+
+脚本`VOX_WORLD_SIZE=2 VOX_GPU_IDS=2,3`使用独立`voxtell-imagechd-fold0-bf16-ddp2-v1`目录；总RAM声明96GiB、CPU32线程，显存估计每rank16GiB并继续加原安全预留，实际准入不满足时等待或拒绝。原单卡默认目录和GPU参数保持。本机仅一张RTX4060 Laptop 8GiB且NCCL不可用；双CUDA完整decoder训练/恢复/正常退出尚未验证，不把旧单卡投影层证据扩为双卡通过。服务器验收和正式执行命令由用户运行。
+
+用户明确跳过本轮新增动态验证；仅完成Python AST、差异及Bash语法检查，未启动Gloo或新模型。每次全局更新包含两个rank各一次optimizer.step，两个全局更新共四次rank更新；一次训练恢复包含两个rank重新加载和各自RNG恢复。更新前两rank共同核loss、元素范数及总L2范数，全部通过后仍使用原stock梯度裁剪。
+
+作者v1.1最小材料来自`mrokuss/VoxTell`固定revision `4e3afbac2a8e30b13c5d6e3a76002bff5571bf32`：`voxtell_v1.1/plans.json`、`voxtell_v1.1/fold_0/checkpoint_final.pth`、`embeddings/voxtell_v1.1/text_embeddings.npz`。原生加载器只消费这三项，不需另外下载Qwen模型或生成文本向量。安装到独立环境并使用原生pyproject完整依赖，Torch要求`>=2.1.2,!=2.9.*`；正式双卡还要求Linux、NCCL、两张可用CUDA设备和两卡均支持BF16。
+
 日期：2026-12-02，更新2026-12-06，Asia/Shanghai。模型：模型未提供；身份：代码助手3。外部原生实现固定为N4的4d01cbdf9616c89d818d25300dbeaf4f76fd127b，十二份运行文件按SHA256核验，具体清单见backend.py。N5编排作者读取、原解码器训练、权重导出和预测接口。
 
 公共注册由N2维护：`models.voxtell.cli.main(argv=None)`。train/predict默认只做元数据核对，--execute才会准入资源并启动指定Python中的模型工作进程。没有experiment字段时保持有限诊断协议，累计尝试及成功更新各最多2次；可显式--save-weights保存约1.8GB完整原生权重，该诊断权重不含optimizer/RNG恢复状态。显式ImageCHD实验协议增加prepare-imagechd、完整decoder训练/恢复与独立evaluate，完整配置、来源和命令见[ImageCHD实验接口](../../../../docs/VOXTELL_IMAGECHD.md)。本机两例技术批次已通过两次局部投影更新、真实状态保存/新进程恢复、pending补验证及末次七类验证/提交，逐类Dice及计算计数已保存核对；完整decoder及双卡仍未验证。
