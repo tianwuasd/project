@@ -18,11 +18,33 @@ def read_json(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def write_json(path, value):
+def json_payload(value):
+    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+
+
+def write_json(path, value, *, artifact_budget_bytes=None):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_name(path.name + ".pending")
-    pending.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = json_payload(value)
+    if path.is_symlink() or pending.exists() or pending.is_symlink():
+        raise FileExistsError("JSON目标含软链接或尚未提交的文件，保留原件")
+    entries = list(path.parent.iterdir()) if path.parent.exists() else []
+    if artifact_budget_bytes is not None:
+        if type(artifact_budget_bytes) is not int or artifact_budget_bytes <= 0:
+            raise ValueError("保存预算须为正整数字节数")
+        if any(item.is_symlink() or not item.is_file() for item in entries):
+            raise ValueError("预测产物目录含非普通文件，不能核验保存预算")
+        occupied = sum(item.stat().st_size for item in entries)
+        unchanged = path.exists() and path.read_bytes() == payload
+        peak = occupied if unchanged else occupied + len(payload)
+        if peak > artifact_budget_bytes:
+            raise OSError(f"预测保存预算不足：现存{occupied}B，待写{len(payload)}B，原子提交峰值{peak}B，预算{artifact_budget_bytes}B")
+        if unchanged:
+            return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pending.open("xb") as stream:
+        stream.write(payload)
+        stream.flush()
     pending.replace(path)
 
 

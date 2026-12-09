@@ -12,7 +12,8 @@ from .classification import LABEL_MAPS
 from .data import guard_inputs
 from .exclusions import usable_cases
 from .inputs import save_frozen
-from .records import CLASSIFICATION_TARGET, RELEASE, admit_stage, event, read_json, signature, write_json
+from .records import CLASSIFICATION_TARGET, RELEASE, admit_stage, event, json_payload, read_json, signature, write_json
+from .prediction_storage import save_prediction
 
 
 GROUPS = ("author", "finetune", "finetune_robust")
@@ -260,6 +261,9 @@ def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
                 "requested_cases": len(selected), "skipped": len(exclusions),
                 "device": device, "threshold": threshold, "output": str(directory / "predictions.json")}
     result = predict(local, manifest)
+    budget = settings.get("artifact_budget_bytes")
+    if budget is None:
+        budget = max(2 * 2**20, 2 * len(json_payload(result)) + 65536)
     if split == "validation" and not result["test_only"]:
         threshold = validation_threshold(result["results"])
         threshold_record = {"group": group, "selection_split": "validation", "threshold": threshold,
@@ -267,7 +271,7 @@ def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
             "member_files": [signature(item["path"]) for item in descriptors]}
         if corrected_context is not None:
             threshold_record.update(corrected_evaluation_context=corrected_context, member_descriptors=descriptors)
-        write_json(calibration, threshold_record)
+        write_json(calibration, threshold_record, artifact_budget_bytes=budget)
     lookup = {row["case_id"]: row for row in manifest["cases"]}
     by_source = {}
     for dataset in ("aaoca", "chd1282", "imagechd"):
@@ -281,7 +285,9 @@ def predict_ensemble(config, manifest, split="test", device="cpu", check=False):
             metrics_fixed_0_5=metrics([row["truth"] for row in known], [row["probability"] for row in known], 0.5))
     if split == "test" and not result["test_only"]:
         result["confidence_intervals"] = patient_confidence_intervals(result["results"], result["decision_threshold"])
-    write_json(directory / "predictions.json", result)
+    if settings.get("artifact_budget_bytes") is None:
+        budget = max(budget, 2 * len(json_payload(result)) + 65536)
+    save_prediction(directory / "predictions.json", result, budget=budget)
     return {"group": group, "split": split, "output": str(directory / "predictions.json"),
             "metrics": result["metrics"], "source_metrics": by_source, "members": len(descriptors),
             "test_only": result["test_only"], "seconds": result["seconds"], "validation_selected_threshold": threshold}

@@ -12,8 +12,9 @@ from .data import guard_inputs, load_array, prepared_receipt
 from .exclusions import usable_cases
 from .labels import read_label_rows, reviewed_labels, validate_manifest
 from .preprocessing import network_tensor
-from .records import admit_stage, event, identity, read_json, signature, write_json
+from .records import admit_stage, event, identity, json_payload, read_json, signature
 from .resources import admit_model, classification_device, configure_cpu, memory_guard, smoke_shape
+from .prediction_storage import prediction_budget, reuse_prediction, save_prediction
 
 
 def metrics(truth, probabilities, threshold=0.5):
@@ -56,7 +57,7 @@ def predict(config, manifest):
         raise ValueError("未知预测任务")
     validate_manifest(manifest)
     budget = settings.get("artifact_budget_bytes")
-    if budget is not None and (not isinstance(budget, int) or budget <= 0):
+    if budget is not None and (type(budget) is not int or budget <= 0):
         raise ValueError("显式产物预算须为正整数；省略时根据所选输入数估计")
     requested = settings["prediction_case_ids"]
     if not requested or len(set(requested)) != len(requested):
@@ -89,21 +90,39 @@ def predict(config, manifest):
     label_policy = config.get("label_policy", "confirmed")
     truths = reviewed_labels(read_label_rows(config["diagnoses"], config.get("diagnosis_sheet")), manifest,
                              label_policy, aaoca_root=config["aaoca_root"]) if config.get("diagnoses") else {}
-    directory = Path(settings["prediction_directory"]).resolve()
+    requested_directory = Path(settings["prediction_directory"])
+    if requested_directory.is_symlink():
+        raise ValueError("预测目录不能是软链接")
+    directory = requested_directory.resolve()
     course = Path(config["course_root"]).resolve()
     if directory == course or not directory.is_relative_to(course):
         raise ValueError("预测状态与日志须放course专用目录")
-    if directory.exists() and any(directory.iterdir()):
-        raise FileExistsError("预测目录已有内容，拒绝覆盖既有结果")
-    configure_cpu(config)
-    admission = admit_model(config, training=False)
-    budget = budget if budget is not None else max(2 * 2**20, len(rows) * count * 16384)
-    device = classification_device(config, settings.get("estimated_gpu_working_bytes", admission["plan"]["estimated_gpu_working_bytes"]))
+    if directory.is_symlink():
+        raise ValueError("预测目录不能是软链接")
     started = perf_counter()
-    run_identity = identity({"task": task, "weights": [(d, signature(p)) for d, p in zip(descriptors, weight_paths)],
+    weight_records = [[d, signature(p)] for d, p in zip(descriptors, weight_paths)]
+    run_identity = identity({"task": task, "weights": weight_records,
                              "inputs": [p["identity"] for p in receipts], "direction": review, "coverage": coverage})
     if "decision_threshold" in settings or "evaluation_role" in settings:
         run_identity = identity({"base": run_identity, "threshold": threshold, "evaluation_role": evaluation_role})
+    cohort_plan = read_json(config["evaluation_plan"]) if label_policy in {"independent_ct_diagnosis", "reused_patient_research"} else None
+    source_contract = {"weights": weight_records, "inputs": receipts,
+        "reference_identity": identity({"manifest": manifest, "truths": truths, "label_policy": label_policy,
+            "cohort_plan": cohort_plan, "threshold": threshold, "evaluation_role": evaluation_role})}
+    source_contract = json.loads(json_payload(source_contract))
+    metadata = {"source_contract": source_contract, "direction": review, "coverage": coverage,
+                "cohort_plan": cohort_plan, "exclusions": exclusions, "reference": truths}
+    budget = prediction_budget(settings, case_count=len(rows), member_count=count, metadata=metadata)
+    if settings.get("artifact_budget_bytes") is None and (directory / "predictions.json").is_file():
+        budget = max(budget, 2 * (directory / "predictions.json").stat().st_size + 65536)
+    reused = reuse_prediction(directory, run_identity=run_identity, source_contract=source_contract,
+        case_ids=[row["case_id"] for row in rows], member_indices=members, budget=budget)
+    if reused is not None:
+        event("classification_prediction_reused", identity=run_identity, cases=len(rows), members=count)
+        return reused
+    configure_cpu(config)
+    admission = admit_model(config, training=False)
+    device = classification_device(config, settings.get("estimated_gpu_working_bytes", admission["plan"]["estimated_gpu_working_bytes"]))
     directory.mkdir(parents=True, exist_ok=True)
     results = [{"case_id": row["case_id"], "patient_key": row["patient_key"], "task": task,
                 "preprocessing_id": receipt["identity"], "members": [], "ensemble_mode": settings["ensemble_mode"]}
@@ -111,6 +130,7 @@ def predict(config, manifest):
     with memory_guard(config) as memory:
         local_cohorts = set()
         local_seeds = set()
+        provenances = {}
         for descriptor in descriptors:
             if descriptor.get("archive_entry"):
                 admit_stage(config, "author_archive_decode", {"archive_and_state_buffers": descriptor["archive_entry_bytes"] * 3})
@@ -127,6 +147,10 @@ def predict(config, manifest):
                 if provenance["seed"] in local_seeds or len(local_cohorts) > 1:
                     raise ValueError("本地初始化成员种子重复或训练/验证患者划分不一致")
                 local_seeds.add(provenance["seed"])
+            provenance_key = identity(provenance)
+            provenances[provenance_key] = provenance
+            budget = prediction_budget(settings, case_count=len(rows), member_count=count,
+                                       metadata=metadata, provenances=provenances.values())
             model = model.to(device).eval()
             with torch.no_grad():
                 for index, receipt in enumerate(receipts):
@@ -142,7 +166,7 @@ def predict(config, manifest):
                         raise ValueError("实际模型未产生有限单logit")
                     probability = float(torch.sigmoid(logit).item())
                     results[index]["members"].append({"member_index": descriptor["member_index"],
-                                                       "probability": probability, "provenance": provenance})
+                                                       "probability": probability, "provenance_ref": provenance_key})
                     event("classification_prediction_member", case_id=rows[index]["case_id"],
                           task=task, member_index=descriptor["member_index"], probability=probability)
             del model
@@ -177,6 +201,7 @@ def predict(config, manifest):
                 confirmed_truth.append(confirmed_value)
                 confirmed_probability.append(probability)
         report = {"identity": run_identity, "task": task, "results": results, "metrics": metrics(valid_truth, valid_probability, threshold),
+                  "source_contract": source_contract, "member_provenance": provenances,
                   "decision_threshold": threshold, "evaluation_role": evaluation_role,
                   "test_only": bool(small) or config.get("run_purpose") == "smoke",
                   "localization_exclusions": exclusions,
@@ -189,7 +214,7 @@ def predict(config, manifest):
                   "confirmed_reference_metrics": metrics(confirmed_truth, confirmed_probability, threshold),
                   "paper_performance_validated": False, "clinical_diagnostic_validity": "not_established"}
         if label_policy in {"independent_ct_diagnosis", "reused_patient_research"}:
-            report["cohort_plan"] = read_json(config["evaluation_plan"])
+            report["cohort_plan"] = cohort_plan
             report["actual_source_counts"] = dict(Counter(row["dataset"] for row in rows))
             report["known_truth_source_counts"] = dict(Counter(row["dataset"] for row, result in zip(rows, results) if result["truth"] is not None))
             report["source_metrics"] = {}
@@ -205,7 +230,5 @@ def predict(config, manifest):
                 for name, subset in {"actual_train_or_validation": [r for r in results if r["truth"] is not None and (r["previous_exposure"]["actual_training"] or r["previous_exposure"]["actual_validation"])],
                     "not_in_actual_train_or_validation": [r for r in results if r["truth"] is not None and not r["previous_exposure"]["actual_training"] and not r["previous_exposure"]["actual_validation"]]}.items():
                     report["previous_exposure_metrics"][name] = metrics([r["truth"] for r in subset], [r["probability"] for r in subset], threshold)
-        if len(json.dumps(report, ensure_ascii=False).encode("utf-8")) * 2 > budget:
-            raise OSError("预测结果超过获准保存预算")
-        write_json(directory / "predictions.json", report)
+        report = save_prediction(directory / "predictions.json", report, budget=budget)
     return report

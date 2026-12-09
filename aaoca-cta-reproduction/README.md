@@ -6,6 +6,10 @@
 
 ## 入口
 
+2026-12-09，N1：分类预测的`artifact_budget_bytes`限制输出目录在原子提交期间的实际文件共存字节数。保存与计量共用同一份带缩进UTF-8序列化结果；模型前按实际元数据、逐例数值和指标预留检查，省略预算时从这些内容计算默认值。完整成员来源保存在`member_provenance`，逐例成员用`provenance_ref`引用，`prediction_storage_version=2`，原概率、阈值和来源信息保留。
+
+`predict-retrained`同目录重试仅复用本版本生成、身份及完整病例/成员/权重/输入/标签合同完全相同的正式结果，复用期间不加载模型；不同结果、部分文件和缺来源的旧日志均拒绝覆盖。阈值记录和追加指标同样执行保存预算检查。普通进度日志中的概率不作为恢复缓存，未知历史来源不能通过填入当前信息补齐。
+
 ```bash
 python -B setup_env.py
 python -B run.py audit --config project.local.json

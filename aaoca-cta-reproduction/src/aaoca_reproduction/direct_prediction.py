@@ -175,7 +175,5 @@ def predict_direct(config, manifest, training_record):
         for name, subset in {"actual_train_or_validation": [r for r in known if r["previous_exposure"]["actual_training"] or r["previous_exposure"]["actual_validation"]],
                 "not_in_actual_train_or_validation": [r for r in known if not r["previous_exposure"]["actual_training"] and not r["previous_exposure"]["actual_validation"]]}.items():
             report["previous_exposure_metrics"][name] = metrics([r["truth"] for r in subset], [r["probability"] for r in subset], settings["decision_threshold"])
-        if len(json.dumps(report, ensure_ascii=False).encode("utf-8")) * 2 > budget:
-            raise OSError("直接预测报告超过获准产物预算")
-        write_json(directory / "predictions.json", report)
+        write_json(directory / "predictions.json", report, artifact_budget_bytes=budget)
     return report
