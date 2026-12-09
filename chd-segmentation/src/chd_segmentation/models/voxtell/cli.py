@@ -17,6 +17,10 @@ def main(argv=None):
         patients.add_argument('--'+name, required=True)
     check = commands.add_parser('check', help='只读核对CHT冻结输入与本地后端，不加载模型')
     check.add_argument('--config', required=True)
+    repair = commands.add_parser('repair-config',help='备份并修复未训练实验的解释器、固定后端和自动资源等待')
+    for name in ('config','python','backend-root'):
+        repair.add_argument('--'+name,required=True)
+    repair.add_argument('--launcher-lock-fd',type=int,help='Linux启动脚本已持有的本实验flock描述符')
     prepare = commands.add_parser('prepare-imagechd', help='由绑定清单和冻结fold自动生成实验配置，不读像素')
     for name in ('root', 'backend-root', 'model-dir', 'embedding-bank', 'python', 'output'):
         prepare.add_argument('--'+name, required=True)
@@ -67,6 +71,10 @@ def main(argv=None):
     if args.command == 'prepare-imagechd':
         from .experiment import prepare as prepare_imagechd
         result = prepare_imagechd(args.root, **{key:value for key,value in vars(args).items() if key not in ('root','command')})
+    elif args.command == 'repair-config':
+        from .repair import repair_config
+        result = repair_config(args.config,python=args.python,backend_root=args.backend_root,
+                               launcher_lock_fd=args.launcher_lock_fd)
     elif args.command == 'verify-predictions':
         from .experiment_evaluation import verify_predictions
         result = verify_predictions(args.config,args.prediction_dir,role=args.role,names=args.case,checkpoint=args.checkpoint)

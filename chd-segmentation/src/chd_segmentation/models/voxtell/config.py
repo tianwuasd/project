@@ -6,7 +6,7 @@ import yaml
 from ...artifacts.store import digest, read_json
 from ...config import DEFAULTS, _merge, validate_resources
 from ...datasets.splits import apply_split
-from .backend import annotation_spec, geometry_spec, inspect_backend, training_spec
+from .backend import annotation_spec, geometry_spec, inspect_backend, training_spec, python_executable
 from .binding import bind_source_view
 from .targets import bind_case, geometry_arguments, target_spec
 from .patients import patient_contract, project_case
@@ -15,14 +15,20 @@ from .patients import patient_contract, project_case
 def load_config(path):
     path = Path(path).resolve(strict=True)
     raw = yaml.safe_load(path.read_text(encoding='utf-8'))
+    config = config_value(raw)
+    for key in ('manifest', 'cohort', 'backend_root', 'native_manifest', 'work_root'):
+        config[key] = str((path.parent/str(config[key])).resolve(strict=True))
+    config['python'] = str(python_executable(config['python'],base=path.parent))
+    return config
+
+
+def config_value(raw):
     required = {'model', 'dataset', 'manifest', 'cohort', 'fold', 'backend_root', 'python',
                 'native_manifest', 'work_root', 'targets', 'resources', 'fixed_ram_bytes',
                 'workspace_bytes', 'estimated_vram_bytes', 'seed'}
     if not isinstance(raw, dict) or set(raw) not in (required, required | {'experiment'}) or raw['model'] != 'voxtell':
         raise ValueError('VoxTell配置字段缺失、未知或模型名称不同')
     config = dict(raw)
-    for key in ('manifest', 'cohort', 'backend_root', 'python', 'native_manifest', 'work_root'):
-        config[key] = str((path.parent/str(config[key])).resolve(strict=True))
     if type(config['fold']) is not int or config['fold'] < 0:
         raise ValueError('fold必须为非负整数')
     if type(config['seed']) is not int or not 0 <= config['seed'] < 2**32:

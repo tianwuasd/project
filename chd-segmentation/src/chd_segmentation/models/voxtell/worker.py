@@ -28,6 +28,13 @@ def main():
     worker_identity = dict(pid=os.getpid(), birth=psutil.Process().create_time())
     write_json(Path(os.environ['CHD_VOXTELL_READY']), worker_identity)
     payload = json.loads(sys.stdin.readline())
+    from .native_check import inspect_environment
+    config = payload['config']
+    world = config.get('experiment',{}).get('distributed',{}).get('world_size',1) if payload['action'] == 'train' else 1
+    environment = inspect_environment(dict(backend_root=config['backend_root'],python=config['python'],
+        device=config['resources']['device'],precision=payload['native']['training']['precision'],
+        world_size=world,allocated=True))
+    print(json.dumps(dict(event='native_allocated_environment',**environment)),flush=True)
     if payload['action'] == 'train' and payload['config'].get('experiment',{}).get('distributed'):
         from .distributed_worker import coordinate
         coordinate(payload,worker_identity)

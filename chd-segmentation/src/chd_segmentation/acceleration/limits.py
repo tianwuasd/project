@@ -4,7 +4,9 @@ import math
 def memory_wait_limit(resources):
     limit = resources.get('max_wait')
     if resources.get('memory_policy') == 'shared_host_95':
-        return min([30.,*(value for value in (limit,resources.get('host_max_wait')) if value is not None)])
+        waits = [value for value in (resources.get('memory_wait_seconds',30.),limit,resources.get('host_max_wait'))
+                 if value is not None]
+        return min(waits) if waits else None
     return limit
 
 

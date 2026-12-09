@@ -3,11 +3,11 @@
 set -euo pipefail
 ACTION="${1:-help}"
 if [[ "$ACTION" == help ]]; then
-  printf '%s\n' 'install-native | configure | check | author | capacity | capacity-resume | train | resume | finetuned | status | background-author | background-train | background-resume'
+  printf '%s\n' 'install-native | configure | repair-config | check | author | capacity | capacity-resume | train | resume | finetuned | status | background-author | background-train | background-resume'
   exit 0
 fi
 case "$ACTION" in
-  install-native|configure|check|author|capacity|capacity-resume|train|resume|finetuned|status|background-author|background-train|background-resume) ;;
+  install-native|configure|repair-config|check|author|capacity|capacity-resume|train|resume|finetuned|status|background-author|background-train|background-resume) ;;
   *) printf '未知动作：%s\n' "$ACTION" >&2; exit 64 ;;
 esac
 VOX_SERVER_ROOT="${VOX_SERVER_ROOT:-/data4/zhangruichen}"
@@ -104,12 +104,14 @@ fi
 : "${VOX_BANK:?填写已有作者text_embeddings.npz}"
 VOX_GPU_ID="${VOX_GPU_ID:-2}"
 if [[ "$VOX_WORLD_SIZE" == 2 ]]; then
-  VOX_GPU_IDS="${VOX_GPU_IDS:-2,3}"
-  IFS=',' read -r -a VOX_DEVICES <<< "$VOX_GPU_IDS"
-  [[ "${#VOX_DEVICES[@]}" == 2 && "${VOX_DEVICES[0]}" != "${VOX_DEVICES[1]}" ]]
-  for DEVICE in "${VOX_DEVICES[@]}"; do
-    [[ "$DEVICE" =~ ^[0-9]+$|^GPU-[A-Za-z0-9-]+$ ]]
-  done
+  VOX_GPU_IDS="${VOX_GPU_IDS:-auto}"
+  if [[ "$VOX_GPU_IDS" != auto ]]; then
+    IFS=',' read -r -a VOX_DEVICES <<< "$VOX_GPU_IDS"
+    [[ "${#VOX_DEVICES[@]}" == 2 && "${VOX_DEVICES[0]}" != "${VOX_DEVICES[1]}" ]]
+    for DEVICE in "${VOX_DEVICES[@]}"; do
+      [[ "$DEVICE" =~ ^[0-9]+$|^GPU-[A-Za-z0-9-]+$ ]]
+    done
+  fi
   export VOX_GPU_IDS
 else
   [[ "$VOX_GPU_ID" =~ ^[0-9]+$|^GPU-[A-Za-z0-9-]+$ ]]
@@ -125,7 +127,11 @@ test -s "$VOX_MODEL/fold_0/checkpoint_final.pth"
 test -s "$VOX_BANK"
 verify_native_release
 export CHD_RUNTIME_DIR="$VOX_EXPERIMENT/runtime" PYTHONDONTWRITEBYTECODE=1
-export CUDA_VISIBLE_DEVICES="$VOX_GPU_IDS"
+if [[ "$VOX_GPU_IDS" == auto ]]; then
+  unset CUDA_VISIBLE_DEVICES
+else
+  export CUDA_VISIBLE_DEVICES="$VOX_GPU_IDS"
+fi
 VOX_CODE="$("$VOX_CHT_PY" -B "$VOX_CODE/run.py" --code-info | "$VOX_CHT_PY" -B -c 'import json,sys; d=json.load(sys.stdin); assert d["sha"]==sys.argv[1] and not d["modified"] and d.get("digest"), "需要完整、未修改的已审核代码快照"; print(d["code"])' "$VOX_CHT_DEPLOYED_SHA")"
 export VOX_FIXED_CODE="$VOX_CODE"
 CMD=("$VOX_CHT_PY" -u -B "$VOX_CODE/run.py" models voxtell)
@@ -146,10 +152,15 @@ printf 'START %s %s\n' "$ACTION" "$(date -Is)"
 if [[ "$ACTION" != configure ]]; then
   "$VOX_CHT_PY" -B -c 'import sys,yaml; c=yaml.safe_load(open(sys.argv[1])); assert c.get("experiment",{}).get("distributed",{}).get("world_size",1)==int(sys.argv[2]), "脚本world与原配置不同；使用独立实验目录，不能跨world恢复"' "$VOX_CONFIG" "$VOX_WORLD_SIZE"
 fi
-if [[ "$ACTION" != configure && "$ACTION" != check ]]; then
+if [[ "$ACTION" != configure && "$ACTION" != check && "$ACTION" != repair-config ]]; then
   "${CMD[@]}" check --config "$VOX_CONFIG"
 fi
 case "$ACTION" in
+  repair-config)
+    # 当前shell已持有experiment.lock，Python仍核验生产运行锁和已有训练产物。
+    "${CMD[@]}" repair-config --config "$VOX_CONFIG" --python "$VOX_NATIVE_PY" --backend-root "$VOX_BACKEND_ROOT" --launcher-lock-fd 9
+    "${CMD[@]}" check --config "$VOX_CONFIG"
+    ;;
   configure)
     "${CMD[@]}" prepare-imagechd --root "$VOX_SERVER_ROOT" --backend-root "$VOX_BACKEND_ROOT" --model-dir "$VOX_MODEL" --embedding-bank "$VOX_BANK" --python "$VOX_NATIVE_PY" --manifest "$VOX_COURSE/inputs/imagechd_manifest.json" --cohort "$VOX_COURSE/inputs/imagechd_splits.json" --fold 0 --output "$VOX_EXPERIMENT/config" --updates 1000 --learning-rate 0.001 --precision bf16 --world-size "$VOX_WORLD_SIZE" --ram-bytes "$((51539607552 * VOX_WORLD_SIZE))" --vram-bytes 17179869184 --cpu-threads "$((16 * VOX_WORLD_SIZE))"
     "${CMD[@]}" check --config "$VOX_CONFIG"
@@ -166,10 +177,10 @@ case "$ACTION" in
       "${CMD[@]}" evaluate --config "$VOX_CONFIG" --role "$ROLE" --prediction-dir "$OUT" --output "$VOX_EXPERIMENT/evaluation/author-$ROLE.json"
     done
     ;;
-  capacity) "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --stop-after 1 --execute ;;
-  capacity-resume) "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --resume --stop-after 2 --execute ;;
-  train) "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --execute ;;
-  resume) "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --resume --execute ;;
+  capacity) exec "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --stop-after 1 --execute ;;
+  capacity-resume) exec "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --resume --stop-after 2 --execute ;;
+  train) exec "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --execute ;;
+  resume) exec "${CMD[@]}" train --config "$VOX_CONFIG" --output "$VOX_TRAIN" --resume --execute ;;
   finetuned)
     "$VOX_CHT_PY" -B -c 'import json,sys,yaml; c=yaml.safe_load(open(sys.argv[1])); r=json.load(open(sys.argv[2])); assert r["action"]=="train" and not r["technical_stop"] and r["updates"]==c["experiment"]["updates"] and r["sampling_state"]["completed_validation"]==r["updates"] and r["best_score"] is not None, "正式训练与末次完整验证尚未完成"' "$VOX_CONFIG" "$VOX_TRAIN/result.json"
     for ROLE in validation test; do

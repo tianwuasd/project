@@ -1,7 +1,7 @@
 # 2026-12-02，模型未提供，代码助手3：公共资源准入与独立VoxTell环境调用。
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import json
 import math
 import os
@@ -40,6 +40,21 @@ def parent_signals():
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
+
+
+@contextmanager
+def output_session(request, root, resume):
+    # 2026-12-09，N1：等待资源仅写实验日志，成功准入后才创建训练输出。
+    with operation_lock(root.parent), ExitStack() as locks:
+        if root.exists():
+            if not resume:
+                raise FileExistsError('本批输出目录已存在，不覆盖现有运行')
+            locks.enter_context(operation_lock(root))
+        with ResourceSession(request) as session:
+            root.mkdir(parents=True,exist_ok=resume)
+            if not resume:
+                locks.enter_context(operation_lock(root))
+            yield session
 
 
 def run(config_path, action, output, *, names=None, save_weights=False, resume=False, stop_after=None, checkpoint=None, role=None,
@@ -115,9 +130,9 @@ def run(config_path, action, output, *, names=None, save_weights=False, resume=F
     demand = ResourceDemand(fixed_bytes=config['fixed_ram_bytes'], workspace_bytes=config['workspace_bytes'],
                              cpu_slots=resources['cpu_threads'], gpu_count=world if cuda else 0,
                              gpu_ids=resources['gpu_ids'] if cuda else None, local_batches=[1]*world)
-    request = RuntimeRequest(str(root), 'voxtell_'+action, Path(config['work_root'])/'resources', root, resources, demand)
-    root.mkdir(parents=True, exist_ok=resume)
-    with parent_signals(), operation_lock(root), ResourceSession(request) as session:
+    request = RuntimeRequest(str(root), 'voxtell_'+action, Path(config['work_root'])/'resources',
+        root.parent/'logs'/('resources-'+root.name), resources, demand)
+    with parent_signals(), output_session(request,root,resume) as session:
         remaining = deadline-monotonic()
         if remaining <= 0:
             raise TimeoutError('资源准入已达到本批时限，未启动模型')

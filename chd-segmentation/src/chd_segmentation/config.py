@@ -34,6 +34,7 @@ DEFAULTS = {
                   "reserve_ram_bytes": 4 * 1024 ** 3, "cpu_fraction": 0.8, "ram_fraction": 0.8,
                   "memory_policy": "project_limit",
                   "host_max_wait": None,
+                  "memory_wait_seconds": 30.,
                   "memory_margin_fraction": 0.5,
                   "validation_block_bytes": 64 * 1024 ** 2,
                   "localizer_block_bytes": 2 * 1024 ** 3,
@@ -244,8 +245,12 @@ def validate_resources(r,batch):
     host_wait = r.get('host_max_wait')
     if host_wait is not None and (type(host_wait) not in (int,float) or not math.isfinite(host_wait) or host_wait <= 0):
         raise ValueError('host_max_wait必须为正秒数或null')
+    memory_wait = r.get('memory_wait_seconds',30.)
+    if memory_wait is not None and (type(memory_wait) not in (int,float) or not math.isfinite(memory_wait) or memory_wait <= 0):
+        raise ValueError('memory_wait_seconds必须为正秒数或null')
     if r.get('memory_policy') == 'shared_host_95':
-        r['host_max_wait'] = min(30.,host_wait) if host_wait is not None else 30.
+        waits = [value for value in (memory_wait,host_wait) if value is not None]
+        r['host_max_wait'] = min(waits) if waits else None
         cap = 4*2**30
         if r.get('validation_max_block_bytes') is None:
             r['validation_max_block_bytes'] = min(cap, r['memory_limit_bytes'])

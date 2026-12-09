@@ -102,6 +102,17 @@ def training_spec(root, training):
     module.validate_training_scope(training['trainable'])
 
 
+def python_executable(value, *, base=None):
+    # 2026-12-09，N1：保留venv启动路径，文件校验允许解释器本身为符号链接。
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd().joinpath(path) if base is None else Path(base).joinpath(path)
+    path = Path(os.path.abspath(path))
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError('Python入口不存在或不可执行：'+str(path))
+    return path
+
+
 def check_native_environment(config, training):
     environment = dict(os.environ, PYTHONPATH=config['backend_root'], PYTHONDONTWRITEBYTECODE='1',
         CUDA_CACHE_DISABLE='1', nnUNet_compile='false', HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
@@ -111,7 +122,8 @@ def check_native_environment(config, training):
     command = [config['python'], '-B', str(Path(__file__).with_name('native_check.py'))]
     result = subprocess.run(command, input=json.dumps(dict(backend_root=config['backend_root'],
         device=config['resources']['device'], precision=training['precision'],
-        world_size=config.get('experiment',{}).get('distributed',{}).get('world_size',1))), text=True, encoding='utf-8',
+        world_size=config.get('experiment',{}).get('distributed',{}).get('world_size',1),
+        python=str(python_executable(config['python'])), allocated=False)), text=True, encoding='utf-8',
         env=environment, cwd=config['backend_root'], stdout=subprocess.PIPE, timeout=120, check=True)
     return json.loads(result.stdout)
 

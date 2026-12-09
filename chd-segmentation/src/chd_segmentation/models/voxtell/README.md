@@ -6,7 +6,7 @@
 
 双rank四组RNG、共同采样流进度及验证pending与完整模型/optimizer一并保存。七类验证按病例分片、回收原名单顺序汇总，七类有效分母及best规则保持。资源父进程实际登记协调worker和两rank，全部计算完成后核监控成功，再允许所有worker正常退出。每rank有独立日志，父worker/result保留两rank恢复与峰值字段。
 
-脚本`VOX_WORLD_SIZE=2 VOX_GPU_IDS=2,3`使用独立`voxtell-imagechd-fold0-bf16-ddp2-v1`目录；总RAM声明96GiB、CPU32线程，显存估计每rank16GiB并继续加原安全预留，实际准入不满足时等待或拒绝。原单卡默认目录和GPU参数保持。本机仅一张RTX4060 Laptop 8GiB且NCCL不可用；双CUDA完整decoder训练/恢复/正常退出尚未验证，不把旧单卡投影层证据扩为双卡通过。服务器验收和正式执行命令由用户运行。
+脚本`VOX_WORLD_SIZE=2 VOX_GPU_IDS=auto`使用独立`voxtell-imagechd-fold0-bf16-ddp2-v1`目录，自动分配两张空闲卡；显式`2,3`可限定范围。总RAM声明96GiB、CPU32线程，显存估计每rank16GiB并继续加原安全预留，实际准入不满足时等待或拒绝。原单卡默认目录和GPU参数保持。本机仅一张RTX4060 Laptop 8GiB且NCCL不可用；双CUDA完整decoder训练/恢复/正常退出尚未验证，不把旧单卡投影层证据扩为双卡通过。服务器验收和正式执行命令由用户运行。
 
 用户明确跳过本轮新增动态验证；仅完成Python AST、差异及Bash语法检查，未启动Gloo或新模型。每次全局更新包含两个rank各一次optimizer.step，两个全局更新共四次rank更新；一次训练恢复包含两个rank重新加载和各自RNG恢复。更新前两rank共同核loss、元素范数及总L2范数，全部通过后仍使用原stock梯度裁剪。
 

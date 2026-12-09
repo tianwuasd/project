@@ -11,7 +11,7 @@ import yaml
 from ...artifacts.store import digest, file_digest, read_json, require_output, write_json
 from ...datasets.manifest import load_manifest
 from ...datasets.splits import apply_split
-from .backend import contract_module, inspect_backend
+from .backend import contract_module, inspect_backend, python_executable
 from .targets import target_spec
 
 
@@ -197,7 +197,7 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
     manifest = Path(manifest or course/'inputs/imagechd_manifest.json').resolve(strict=True)
     cohort = Path(cohort or course/'inputs/imagechd_splits.json').resolve(strict=True)
     backend_root, model_dir = Path(backend_root).resolve(strict=True), Path(model_dir).resolve(strict=True)
-    bank, executable = Path(embedding_bank).resolve(strict=True), Path(python).resolve(strict=True)
+    bank, executable = Path(embedding_bank).resolve(strict=True), python_executable(python)
     if type(fold) is not int or fold < 0 or type(seed) is not int or not 0 <= seed < 2**32:
         raise ValueError('fold或seed无效')
     if not math.isfinite(learning_rate) or learning_rate <= 0:
@@ -251,7 +251,8 @@ def prepare(root, *, backend_root, model_dir, embedding_bank, python, output,
         targets=[dict(class_id=i, prompt=text) for i, text in enumerate(PROMPTS, 1)],
         resources=dict(device='cuda', cpu_threads=cpu_threads, cpu_fraction=.95, ram_fraction=.95,
             memory_policy='shared_host_95', reserve_ram_bytes=0, vram_reserve_bytes=1024**3,
-            vram_reserve_fraction=.1, memory_limit_bytes=ram_bytes, max_wait=900., share=False),
+            vram_reserve_fraction=.1, memory_limit_bytes=ram_bytes, max_wait=None,
+            host_max_wait=None, memory_wait_seconds=None, share=False),
         fixed_ram_bytes=ram_bytes//2, workspace_bytes=ram_bytes-ram_bytes//2,
         estimated_vram_bytes=vram_bytes, seed=seed, experiment=experiment)
     target.mkdir(parents=True, exist_ok=True)

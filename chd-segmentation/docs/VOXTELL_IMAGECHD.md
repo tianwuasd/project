@@ -1,12 +1,20 @@
 # 2026-12-05_模型未提供_代码助手3_VoxTell ImageCHD实验接口
 
+## 2026-12-09_N1_解释器入口与自动准入
+
+配置中的`python`保留虚拟环境启动入口的绝对路径，允许该文件为符号链接；环境检查同时记录真实`sys.executable`、`sys.prefix`和Torch版本。准入前要求可见卡数不少于world，双卡要求Linux/NCCL；准入后由已登记的真实worker检查恰好两张可见卡及所选卡BF16能力。
+
+已有未训练实验通过`scripts/voxtell_imagechd.sh repair-config`修复。该动作使用显式`VOX_NATIVE_PY`和新部署SHA对应的`VOX_BACKEND_ROOT`，核验12个原生接口摘要，保留原字节备份，只更新解释器、后端路径、自动选卡及等待设置。科学配方、划分、资产摘要和精度保持原值；存在活动锁或训练产物时拒绝。随后`check`继续核验全部原位来源和模型材料。重复相同修复保持配置mtime。
+
+新配置及该修复动作显式设置`gpu_ids=null`、`max_wait=null`、`host_max_wait=null`、`memory_wait_seconds=null`，资源不足时持续等待，可用SIGTERM取消后台启动器并按归属收尾；硬上限不可能满足、未知计量、实际模型错误仍直接失败。已有其他模型缺省的30秒主存等待不变。等待日志位于实验`logs/resources-train`，成功准入后才创建`train`；已有完整检查点继续使用`resume`。Linux真实双卡、NCCL及长期等待仍需目标环境验证。
+
 ## 2026-12-07_模型未提供_N1_双卡独立配方
 
 `prepare-imagechd --world-size 2`创建`voxtell-ddp2-v1`科学合同，要求两张CUDA卡和真实NCCL。每rank一个已知case/query，global batch2；原seed的每epoch排列接为连续流，更新消费两个连续位置，跨epoch不重复填充或丢弃尾样本。逐样本原BCE+Dice等权平均梯度，原SGD、momentum、学习率和clip不变；不同global batch不声称与单卡轨迹等价。新合同记录world/batch、归约、采样和rank种子，单卡检查点禁止跨模式恢复。
 
 rank0原子写完整模型、optimizer和两rank四组RNG/全局游标，验证pending、latest/best及原指标摘要均纳入恢复校验。恢复同时核实际GPU架构/NCCL版本；各rank真实参数探针与原检查点比较。七类验证沿原冻结角色按case分片，空片也参加合并，按原病例次序归并计数；原七类有效分母及best门槛保持。主资源会话先登记两rank的真实PID/出生身份，再发送模型载荷；两rank完成计算后继续等待，父端核监控并停止后放行退出。
 
-脚本设置`VOX_WORLD_SIZE=2`、`VOX_GPU_IDS=2,3`，默认独立目录`voxtell-imagechd-fold0-bf16-ddp2-v1`。总主存声明96GiB、CPU32线程，显存估计每rank16GiB另加原安全预留；整机5%余量、排他GPU准入和未知状态拒绝保持。配置/预测/评价仍使用同一实验合同，推断调用单GPU，微调调用两GPU。原单卡默认目录与参数保持，已有单卡run不迁入双卡目录。
+脚本设置`VOX_WORLD_SIZE=2`、`VOX_GPU_IDS=auto`，默认独立目录`voxtell-imagechd-fold0-bf16-ddp2-v1`。自动模式取消父进程GPU掩码，公共准入选择两张空闲卡，再按实际UUID限制模型进程；显式`2,3`仍可限定选卡范围。总主存声明96GiB、CPU32线程，显存估计每rank16GiB另加原安全预留；整机5%余量、排他GPU准入和未知状态拒绝保持。配置/预测/评价仍使用同一实验合同，推断调用单GPU，微调调用两GPU。原单卡默认目录与参数保持，已有单卡run不迁入双卡目录。
 
 本机实核仅一张RTX4060 Laptop 8188MiB，Python3.10.22/Torch2.5.1+cu124的Gloo可用、NCCL不可用。当前双卡代码只作源码准备；本机真实Vox参数通信组件与Linux两卡完整decoder的两次更新/一次新进程恢复分别验收。旧单卡投影层结果不用于声明双卡已通过。新批次产物、时间和资源单独确认，服务器命令交用户执行。
 
