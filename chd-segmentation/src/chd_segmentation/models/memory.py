@@ -95,10 +95,13 @@ def case_estimates(config,prepared,stage):
                     records[-1]['local_disk_bytes'] = PROBABILITY_LIMIT+features+128*2**10
             if 'q3' in config and stage in ('local','base','localizer','prediction'):
                 from .q3.resources import budget
+                # 2026-12-12｜先心代码助手2-2｜L1启动估计传递已冻结的定位器配置。
+                budget_options = {}
                 if config['q3'].get('route')=='Q3-A' and config.get('q3_localizer_mode')=='landmark_l1':
                     from .q3.l1.resources import budget
+                    budget_options['settings'] = config['localizer']
                 block = 16*2**20
-                records[-1].update(budget(target,original_shape,config['training']['patch'],config['local_size'],block,stage))
+                records[-1].update(budget(target,original_shape,config['training']['patch'],config['local_size'],block,stage,**budget_options))
                 if stored is not None:
                     records[-1]['retained_case_bytes'] = min(stored['array_bytes'],4*block)+stored['locations_bytes']
         else:

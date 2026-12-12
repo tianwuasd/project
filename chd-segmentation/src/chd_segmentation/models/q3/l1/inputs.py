@@ -1,5 +1,5 @@
 # 2026-11-29｜GPT-6｜代码助手2｜纯图像二倍池化与受控全例交界监督。
-import math
+# 2026-12-12｜先心代码助手2-2｜按逐例有界网格准备影像及有效视野。
 import numpy as np
 import torch
 from torch.nn import functional as F
@@ -8,10 +8,11 @@ from ...q_route1.preparation import preparation
 from ...q_route1.training_inputs import planned_sections,boundary
 from ..space import patient_affine
 from .config import NAMES
+from .grid import layout
 
 
-def grid(shape):
-    return tuple(math.ceil(n/16)*8 for n in shape)
+def grid(shape,settings=None):
+    return layout(shape,settings)['shape']
 
 
 def preparation_config(config):
@@ -29,11 +30,12 @@ def preparation_config(config):
 def pooled(entry,config,guard,stage):
     config = preparation_config(config)
     shape = entry['image'].shape[1:]
-    output = grid(shape)
+    geometry = layout(shape,config['localizer'])
+    output,stride = geometry['shape'],geometry['pool_stride']
     image,valid = torch.empty((1,*output)),torch.empty((1,*output))
 
     def produce(section):
-        axes = [np.arange(s.start*2,s.stop*2) for s in section]
+        axes = [np.arange(s.start*stride,s.stop*stride) for s in section]
         indices = np.ix_(*(a.clip(0,n-1) for a,n in zip(axes,shape)))
         raw = np.array(entry['image'][(0,*indices)],dtype=np.float32,copy=True)
         inside = np.ones(raw.shape,bool)
@@ -41,18 +43,20 @@ def pooled(entry,config,guard,stage):
             sizes = [1,1,1]
             sizes[axis] = len(positions)
             inside &= ((positions>=0)&(positions<n)).reshape(sizes)
-        return F.avg_pool3d(torch.from_numpy(raw)[None,None],2,2)[0],F.avg_pool3d(torch.from_numpy(inside)[None,None].float(),2,2)[0]
+        return (F.avg_pool3d(torch.from_numpy(raw)[None,None],stride,stride)[0],
+                F.avg_pool3d(torch.from_numpy(inside)[None,None].float(),stride,stride)[0])
 
     def consume(section,value):
         image[(slice(None),*section)],valid[(slice(None),*section)] = value
 
     maximum = config.get('cpu_preparation',{}).get('block_bytes',2*2**30)
+    per_voxel = (16*stride**3+63)//64
     with preparation(config,guard,entry,stage) as runtime:
         if runtime is not None:
-            # 四倍网格计划的2字节等于二倍源网格的16字节，覆盖复制、有效区与池化。
-            runtime.sections(output,(0,0,0),produce,consume,per_voxel=2)
+            # 公共规划使用四倍源网格，按当前池化步长计入真实复制与有效区工作量。
+            runtime.sections(output,(0,0,0),produce,consume,per_voxel=per_voxel)
         else:
-            for section,amount,_,_ in planned_sections(output,(0,0,0),maximum,guard,per_voxel=2):
+            for section,amount,_,_ in planned_sections(output,(0,0,0),maximum,guard,per_voxel=per_voxel):
                 with boundary(guard,amount):
                     consume(section,produce(section))
     return image[None],valid[None]

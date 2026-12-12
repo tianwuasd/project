@@ -1,4 +1,5 @@
 from contextlib import contextmanager, nullcontext
+# 2026-12-12｜先心代码助手2-2｜有界池化缓存与旧配方分别登记。
 from dataclasses import asdict
 import math
 
@@ -9,6 +10,7 @@ from ..q_route1.candidates import Candidate
 class Q3TrainingCache:
     def __init__(self,config,prepared,stage,parents=None):
         self.compressed = config.get('localizer',{}).get('mode')=='landmark_l1'
+        self.landmark_settings = config.get('localizer',{})
         numerical = {k:config[k] for k in ('tf32','cudnn_benchmark') if config.get(k) is not None}
         if self.compressed:
             from .cache import PreparedCache
@@ -17,7 +19,11 @@ class Q3TrainingCache:
             target = dict(cpu,localizer=config['localizer'],
                 geometry={r['case_id']:r.get('patient_geometry') for r in prepared['manifest']['cases']})
             self.cache = PreparedCache(config,prepared,'targets',target)
-            self.pool_cache = PreparedCache(config,prepared,'image-fov-pool2',dict(cpu,pool_stride=2))
+            pool = dict(cpu,pool_stride=2)
+            if config['localizer'].get('max_input_size') is not None:
+                pool.update(version=config['localizer']['version'],max_input_size=config['localizer']['max_input_size'])
+            payload = 'image-fov-bounded' if config['localizer'].get('max_input_size') is not None else 'image-fov-pool2'
+            self.pool_cache = PreparedCache(config,prepared,payload,pool)
             self.frozen_cache = PreparedCache(config,prepared,'frozen',dict(cpu,settings=config['q3'],
                 localizer=config['localizer'],geometry=target['geometry'],parents=parents,
                 precision=config['precision'],device=config['device']))
@@ -59,11 +65,15 @@ class Q3TrainingCache:
     def candidates(self,entry,workspace,produce):
         shape = entry['image'].shape[1:]
         pooled = math.prod(math.ceil(n/32)*8 for n in shape)
+        feature_bytes = 4*pooled
+        if self.compressed:
+            from .l1.grid import layout
+            feature_bytes = math.prod(n//8 for n in layout(shape,self.landmark_settings)['shape'])*64*4
         cache = self.frozen_cache if self.compressed else self.cache
         # 同时覆盖缓存读取结果及序列化缓冲，不复用病例工作区的预留。
-        amount = 2*(44*math.prod(shape)+4*pooled+2**20)
+        amount = 2*(44*math.prod(shape)+feature_bytes+2**20)
         caching = cache.settings['enabled'] and 0<amount<=cache.limit
-        host = (2*math.prod(math.ceil(n/16) for n in shape)*64*4+2**20) if self.compressed else amount
+        host = (2*feature_bytes+2**20) if self.compressed else amount
         reservation = workspace.guard.admit(host,label='q3_frozen_cache') if caching else nullcontext(True)
         with reservation as ticket:
             if ticket is None:

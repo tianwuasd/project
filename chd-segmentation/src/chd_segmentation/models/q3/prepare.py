@@ -1,4 +1,5 @@
 # 2026-11-30｜GPT-6｜代码助手2｜GPU准入前的纯CPU准备与压缩缓存复用。
+# 2026-12-12｜先心代码助手2-2｜CPU准备使用定位器的有界网格。
 from pathlib import Path
 from dataclasses import replace
 import gc
@@ -137,7 +138,7 @@ def run(config,prepared,stage,*,case_ids=None):
                 open_seconds = perf_counter()-start
                 shape = tuple(entry['image'].shape[1:])
                 voxels = math.prod(shape)
-                cells = math.prod(grid(entry['image'].shape[1:]))
+                cells = math.prod(grid(entry['image'].shape[1:],config['localizer']))
                 began_pool = perf_counter()
                 with guard.admit(cells*8+16*2**20,label='q3_cpu_prepared_image') as ready:
                     if ready is None:

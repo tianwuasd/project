@@ -1,4 +1,5 @@
 # 2026-11-29｜GPT-6｜代码助手2｜扩大视野的像素中心、监督与融合逆映射。
+# 2026-12-12｜先心代码助手2-2｜局部上下文使用逐例真实特征坐标。
 import numpy as np
 import torch
 from torch.nn import functional as F
@@ -15,7 +16,7 @@ def transform(source_size,network_size=128):
     return value
 
 
-def local_inputs(entry,probability,features,candidate,row,network_size=128):
+def local_inputs(entry,probability,features,candidate,row,network_size=128,*,feature_origin=.5,feature_stride=16):
     source_size = candidate.crop_size
     if source_size not in (128,160) or network_size!=128:
         raise ValueError('L1读取视野需为128或160，局部网络固定128')
@@ -42,7 +43,7 @@ def local_inputs(entry,probability,features,candidate,row,network_size=128):
     affine = local_affine(entry,start,row)@transform(source_size,network_size)
     scale = source_size/network_size
     center = tuple(s+(source_size-1)/2 for s in start)
-    context = sample_context(features,center,feature_origin=.5,feature_stride=16,samples=network_size//8,
+    context = sample_context(features,center,feature_origin=feature_origin,feature_stride=feature_stride,samples=network_size//8,
                              sample_step=16*scale)
     return inputs,editable,start,affine,context
 

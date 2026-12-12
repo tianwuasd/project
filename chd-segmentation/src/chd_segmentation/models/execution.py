@@ -62,6 +62,8 @@ def execution_config(config):
             wait = resources['wait_seconds']
             resources['host_max_wait'] = 30. if wait is None else min(30.,float(wait))
             common['q3_localizer_mode'] = config.get('localizer',{}).get('mode')
+            if common['q3_localizer_mode']=='landmark_l1':
+                common['localizer'] = deepcopy(config['localizer'])
     return common
 
 

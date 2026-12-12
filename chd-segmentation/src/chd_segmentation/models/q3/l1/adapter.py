@@ -1,4 +1,5 @@
 # 2026-11-29｜GPT-6｜代码助手2｜Q-3-A L1训练、冻结候选与物理坐标融合。
+# 2026-12-12｜先心代码助手2-2｜有界输入贯通训练、缓存消费与预测证据。
 import math
 import numpy as np
 import torch
@@ -8,13 +9,14 @@ from ..resources import admit_case
 from .resources import budget
 from ..space import LABELS,to_mm
 from ...q_route1.events import CLASSES
-from .config import overrides,NAMES,VERSION
+from .config import overrides,NAMES
 from .network import LocalizerL1
 from .candidates import LandmarkCandidate,select
 from .geometry import local_inputs,local_labels,fusion_region,transform
 from .inputs import pooled,targets,grid
 from .targets import losses
 from .space import local_affine,coordinate_contract
+from .grid import layout
 
 
 class LandmarkAdapter(DenseAdapter):
@@ -43,13 +45,13 @@ class LandmarkAdapter(DenseAdapter):
             self.q3_cache.candidate_type = LandmarkCandidate
 
     def localizer_model(self):
-        return LocalizerL1()
+        return LocalizerL1(self.config['localizer'])
 
     def case_affine(self,entry,start):
         return local_affine(entry,start,self.rows[entry['case_id']])
 
     def locator_targets(self,entry):
-        amount = math.prod(grid(entry['label'].shape))*108+2**20
+        amount = math.prod(grid(entry['label'].shape,self.landmark_settings))*108+2**20
         self.q3_cache.cache.guard = self.guard
         return self.q3_cache.cache.get(entry,lambda:targets(entry,self.rows[entry['case_id']],self.config,
             self.guard,self.stage,self.landmark_references),amount)
@@ -57,8 +59,11 @@ class LandmarkAdapter(DenseAdapter):
     def _locate(self,model,entry):
         produce = lambda:pooled(entry,self.config,self.guard,self.stage)
         self.q3_cache.pool_cache.guard = self.guard
-        image,valid = self.q3_cache.pool_cache.get(entry,produce,math.prod(grid(entry['image'].shape[1:]))*8+2**20)
-        return model.forward_pooled(image.to(self.device),valid.to(self.device))
+        geometry = layout(entry['image'].shape[1:],self.landmark_settings)
+        image,valid = self.q3_cache.pool_cache.get(entry,produce,math.prod(geometry['shape'])*8+2**20)
+        if tuple(image.shape[2:])!=geometry['shape'] or image.shape!=valid.shape:
+            raise ValueError('L1准备缓存与当前输入网格不同')
+        return model.forward_pooled(image.to(self.device),valid.to(self.device),geometry['pool_stride'])
 
     def locator_counts(self,entry):
         patient = self.rows[entry['case_id']]['patient']
@@ -119,8 +124,10 @@ class LandmarkAdapter(DenseAdapter):
         return coarse,features,candidates,candidates
 
     def local_tensors(self,entry,probability,features,candidate):
+        geometry = layout(entry['image'].shape[1:],self.landmark_settings)
         inputs,editable,start,affine,context = local_inputs(entry,probability,features,candidate,
-            self.rows[entry['case_id']],self.config['local_size'])
+            self.rows[entry['case_id']],self.config['local_size'],feature_origin=geometry['feature_origin'],
+            feature_stride=geometry['feature_stride'])
         inputs[:,1:12] = inputs[:,[1+CLASSES.index(label) for label in LABELS]]
         return inputs,editable,start,affine,context
 
@@ -136,7 +143,8 @@ class LandmarkAdapter(DenseAdapter):
 
     def case_scope(self,entry,workspace,stage,copies=1):
         shape = entry['image'].shape[1:]
-        estimate = budget(shape,entry['source_shape_xyz'],self.spec['patch'],self.config['local_size'],workspace.block_bytes,stage)
+        estimate = budget(shape,entry['source_shape_xyz'],self.spec['patch'],self.config['local_size'],workspace.block_bytes,
+                          stage,self.landmark_settings)
         return admit_case(entry,workspace,self.device,self.spec['patch'],self.config['local_size'],stage,self.settings,
                           copies,estimate=estimate)
 
@@ -146,7 +154,7 @@ class LandmarkAdapter(DenseAdapter):
         handle = self.guard.client.handle
         with handle.condition:
             block = max(16*2**20,min(512*2**20,available(handle.state,protect_pool=True)//16))
-        owner = dict(route='Q3-A',localizer=VERSION,case_id=entry['case_id'],
+        owner = dict(route='Q3-A',localizer=self.landmark_settings['version'],case_id=entry['case_id'],
             phase=phase,rank_device=str(self.device),rank=torch.distributed.get_rank(),
             run_dir=self.config['run_dir'],**(identity or {}))
         return LandmarkWorkspace(self.guard.config,owner,block,self.guard)
@@ -176,7 +184,10 @@ class LandmarkAdapter(DenseAdapter):
         if coordinates:
             evidence.update(space=coordinates['space'],coordinate_source=coordinates['source'],coordinates=coordinates,
                             source_units=entry['source_units'])
-        evidence['localizer'] = dict(mode='landmark_l1',version=VERSION,pool_stride=2,feature_origin=.5,feature_stride=16,
+        geometry = layout(entry['image'].shape[1:],self.landmark_settings)
+        evidence['localizer'] = dict(mode='landmark_l1',version=self.landmark_settings['version'],
+            input_shape=list(geometry['shape']),max_input_size=self.landmark_settings.get('max_input_size'),
+            **{key:geometry[key] for key in ('pool_stride','feature_origin','feature_stride')},
             enabled_tasks=self.landmark_settings['enabled_tasks'],disabled_tasks=sorted(set(range(6))-set(self.landmark_settings['enabled_tasks'])),
             low_confidence_tasks=sorted({k for c in original for k in c.uncertain_tasks}),
             confidence='uncalibrated',names=list(NAMES),proxy_tasks=[0,1,2,3,4])

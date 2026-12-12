@@ -1,4 +1,5 @@
 # 2026-12-01｜GPT-6｜代码助手2｜有界交界计算、跨块连通域合并及原目标重建。
+# 2026-12-12｜先心代码助手2-2｜块边界适配逐例池化步长。
 import math
 import os
 
@@ -18,6 +19,7 @@ from ..dataset import canonical_support
 from .config import NAMES
 from .targets import PAIRS, paint_points
 from .inputs import preparation_config
+from .grid import layout
 
 
 class Components:
@@ -90,9 +92,9 @@ def reviewed_centers(reviewed, shape, affine):
     return centers,'independent' if state=='present' else state
 
 
-def block_values(entry, section, halo, pair, independent, radius):
+def block_values(entry, section, halo, pair, independent, radius,pool_stride=2,block_stride=4):
     shape = entry['label'].shape
-    core = tuple(slice(s.start*4,min(n,s.stop*4)) for s,n in zip(section,shape))
+    core = tuple(slice(s.start*block_stride,min(n,s.stop*block_stride)) for s,n in zip(section,shape))
     region = tuple(slice(max(0,s.start-h),min(n,s.stop+h)) for s,h,n in zip(core,halo,shape))
     raw = np.array(entry['label'][region],copy=True)
     valid = raw>=0
@@ -118,9 +120,10 @@ def block_values(entry, section, halo, pair, independent, radius):
     reliable = ndimage.distance_transform_edt(np.pad(known,1),sampling=entry['processed_spacing'])[1:-1,1:-1,1:-1]>radius
     crop = tuple(slice(s.start-r.start,s.stop-r.start) for s,r in zip(core,region))
     reliable = reliable[crop]
-    pooled_shape = tuple((s.stop-s.start)*2 for s in section)
-    reliable = np.pad(reliable,tuple((0,2*n-old) for n,old in zip(pooled_shape,reliable.shape)))
-    pooled_mask = reliable.reshape(pooled_shape[0],2,pooled_shape[1],2,pooled_shape[2],2).all((1,3,5))
+    pooled_shape = tuple((s.stop-s.start)*block_stride//pool_stride for s in section)
+    reliable = np.pad(reliable,tuple((0,pool_stride*n-old) for n,old in zip(pooled_shape,reliable.shape)))
+    pooled_mask = reliable.reshape(pooled_shape[0],pool_stride,pooled_shape[1],pool_stride,
+                                  pooled_shape[2],pool_stride).all((1,3,5))
     return core,band[crop].copy(),pooled_mask,bool((valid[crop]&~known[crop]).any())
 
 
@@ -131,7 +134,11 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
     spacing = np.asarray(entry['processed_spacing'],dtype=np.float64)
     if len(shape)!=3 or min(shape)<1 or spacing.shape!=(3,) or not np.isfinite(spacing).all() or min(spacing)<=0:
         raise ValueError('L1分块需要有效三维输入与真实毫米间距')
-    output = tuple(math.ceil(n/16)*8 for n in shape)
+    geometry = layout(shape,settings)
+    output,stride = geometry['shape'],geometry['pool_stride']
+    block_stride = 4 if stride==2 else stride
+    factor = block_stride//stride
+    per_voxel = (192*max(4,block_stride)**3+63)//64
     heat = np.zeros((6,*output),np.float32)
     mask = np.zeros((6,*output),bool)
     offset = np.zeros((6,3,*output),np.float32)
@@ -168,7 +175,8 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
                     work['flush_seconds'] += perf_counter()-started
                     dirty_low,dirty_high,dirty_bytes = math.prod(shape)*8,0,0
             def produce(section):
-                core,band,validity,has_unknown = block_values(entry,section,halo,pair,reviewed is not None,settings['radius_mm'])
+                core,band,validity,has_unknown = block_values(entry,section,halo,pair,reviewed is not None,
+                    settings['radius_mm'],stride,block_stride)
                 if reviewed is not None or not band.any():
                     return core,None,None,validity,has_unknown
                 local,count = ndimage.label(band)
@@ -181,7 +189,7 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
                 core,local,rows,validity,has_unknown = value
                 work['blocks'] += 1
                 unknown |= has_unknown
-                pooled = tuple(slice(s.start*2,s.stop*2) for s in section)
+                pooled = tuple(slice(s.start*factor,s.stop*factor) for s in section)
                 mask[(task,*pooled)] = validity
                 if local is None:
                     work['no_component_blocks'] += 1
@@ -207,15 +215,15 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
                 dirty_bytes += ids.nbytes
                 if dirty_bytes>=dirty_limit:
                     flush()
-            domain = tuple(math.ceil(n/4) for n in shape)
+            domain = tuple((n+block_stride-1)//block_stride for n in shape)
             if runtime is None:
-                for section,amount,_,_ in planned_sections(domain,halo,maximum,guard,192):
+                for section,amount,_,_ in planned_sections(domain,halo,maximum,guard,per_voxel):
                     with guard.admit(amount,label='q3_l1_target_block'):
                         consume(section,produce(section))
             else:
                 runtime.executor.flush_output = flush
                 try:
-                    runtime.sections(domain,halo,produce,consume,per_voxel=192)
+                    runtime.sections(domain,halo,produce,consume,per_voxel=per_voxel)
                 finally:
                     del runtime.executor.flush_output
             flush()
@@ -224,7 +232,7 @@ def build_chunked_targets(entry, settings, guard, config, stage, independent=Non
                 state = 'weak_proxy' if len(centers) else 'unknown' if unknown else 'known_absent'
             if state=='unknown' or task not in settings['enabled_tasks']:
                 mask[task] = False
-            collided = paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings)
+            collided = paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings,stride)
             points.append(centers.tolist()); states.append(state); collisions.append(collided)
     event(Path(config['run_dir'])/stage,'q3_l1_targets_prepared',case_id=entry['case_id'],
         seconds=perf_counter()-began,peak_threads=runtime.executor.peak_threads if runtime is not None else 1,**work)

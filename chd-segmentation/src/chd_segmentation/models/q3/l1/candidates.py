@@ -1,4 +1,5 @@
 # 2026-11-29｜GPT-6｜代码助手2｜先取地标峰值，再分配覆盖名额。
+# 2026-12-12｜先心代码助手2-2｜候选中心按当前池化坐标返回原图。
 from dataclasses import dataclass
 from itertools import product
 import math
@@ -7,6 +8,7 @@ from scipy import ndimage
 
 from ...q_route1.candidates import Candidate
 from .targets import decode_point
+from .grid import layout
 
 
 @dataclass(frozen=True)
@@ -46,11 +48,15 @@ def select(heat,offset,shape,settings,coarse=None,budget=24):
         raise ValueError('L1候选需要六张有限概率图与逐通道三维偏移')
     if not 12<=budget<=24:
         raise ValueError('L1候选预算需为12至24，保留逐通道名额')
+    geometry = layout(shape,settings)
+    stride,origin = geometry['pool_stride'],geometry['feature_origin']
+    if settings.get('max_input_size') is not None and heat.shape[1:]!=geometry['shape']:
+        raise ValueError('L1候选概率图与当前有界输入网格不同')
     valid = np.ones(heat.shape[1:],bool)
     for axis,(n,limit) in enumerate(zip(heat.shape[1:],shape)):
         view = [1,1,1]
         view[axis] = n
-        valid &= (.5+2*np.arange(n)<limit).reshape(view)
+        valid &= (origin+stride*np.arange(n)<limit).reshape(view)
     uncertain = tuple(task for task in settings['enabled_tasks']
                       if float(np.where(valid,heat[task],0).max())<settings['low_conf_threshold'])
     pools = {}
@@ -64,13 +70,13 @@ def select(heat,offset,shape,settings,coarse=None,budget=24):
         values = []
         for idx in order:
             grid = np.unravel_index(indices[idx],h.shape)
-            point = decode_point(grid,offset[(task,slice(None),*grid)])
+            point = decode_point(grid,offset[(task,slice(None),*grid)],stride)
             if ((point<0)|(point>np.asarray(shape)-1)).any():
                 continue
             values.append(candidate(point,task,scores[idx],task in uncertain,uncertain))
         if task in uncertain:
             peak = np.unravel_index(np.where(valid,h,-1).argmax(),h.shape)
-            point = np.clip(decode_point(peak,offset[(task,slice(None),*peak)]),0,np.asarray(shape)-1)
+            point = np.clip(decode_point(peak,offset[(task,slice(None),*peak)],stride),0,np.asarray(shape)-1)
             values.insert(0,candidate(point,task,h[peak]*mean[peak],True,uncertain))
         pools[task] = values
     selected = []

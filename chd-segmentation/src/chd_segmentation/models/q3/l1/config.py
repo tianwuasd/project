@@ -1,4 +1,5 @@
 # 2026-11-29｜GPT-6｜代码助手2｜L1科学身份与配置。
+# 2026-12-12｜先心代码助手2-2｜有界定位器使用独立科学版本。
 from pathlib import Path
 import math
 
@@ -6,6 +7,7 @@ from ....artifacts.store import file_digest,read_json
 
 
 VERSION = 'q3-a-l1-20261129-v1'
+BOUNDED_VERSION = 'q3-a-l1-bounded-20261212-v1'
 NAMES = ('aortic_outflow_interface','pulmonary_interface_proxy','pulmonary_venous_interface',
          'caval_atrial_interface','septal_interface_proxy','aortic_arch_isthmus')
 
@@ -13,12 +15,20 @@ NAMES = ('aortic_outflow_interface','pulmonary_interface_proxy','pulmonary_venou
 def configure(value,root):
     defaults = dict(mode='landmark_l1',version=VERSION,pool_stride=2,num_landmarks=6,offset_channels=18,
         enabled_tasks=[0,1,2,3,4],radius_mm=4.,sigma_mm=2.,threshold=.15,low_conf_threshold=.25,nms_size=5,
-        max_peaks_per_channel=64,landmark_overrides=None,overrides_sha256=None)
+        max_peaks_per_channel=64,landmark_overrides=None,overrides_sha256=None,max_input_size=None)
     if not isinstance(value,dict) or set(value)-defaults.keys():
         raise ValueError('L1定位器配置字段无效')
     result = {**defaults,**value}
-    if any(result[k]!=defaults[k] for k in ('mode','version','pool_stride','num_landmarks','offset_channels')):
+    limit = result['max_input_size']
+    if limit is not None and (type(limit) is not int or limit<8 or limit%8):
+        raise ValueError('L1最大输入边长必须是正的8的倍数')
+    version = VERSION if limit is None else BOUNDED_VERSION
+    if 'version' not in value:
+        result['version'] = version
+    if result['version']!=version or any(result[k]!=defaults[k] for k in ('mode','pool_stride','num_landmarks','offset_channels')):
         raise ValueError('L1版本、池化及逐通道偏移布局必须相符')
+    if limit is None:
+        del result['max_input_size']
     if any(type(result[k]) not in (float,int) or not math.isfinite(result[k]) or result[k]<=0
            for k in ('radius_mm','sigma_mm','threshold','low_conf_threshold')) or not (
            result['threshold']<=result['low_conf_threshold']<1):

@@ -1,11 +1,12 @@
 # 2026-11-29｜GPT-6｜代码助手2｜交界弱监督与逐通道偏移坐标。
-import math
+# 2026-12-12｜先心代码助手2-2｜原图毫米监督映射至逐例有界网格。
 import numpy as np
 from scipy import ndimage
 import torch
 from torch.nn import functional as F
 
 from .config import NAMES
+from .grid import layout,sampling
 from ...q_route1.events import CLASSES
 
 
@@ -15,21 +16,23 @@ PAIRS = tuple(tuple(tuple(CLASSES.index(name) for name in side) for side in pair
               if pair is not None else None for pair in PAIR_NAMES)
 
 
-def encode_point(point):
+def encode_point(point,pool_stride=2):
     point = np.asarray(point,dtype=np.float64)
-    grid = np.floor((point-.5)/2+.5).astype(np.int64)
-    return grid,(point-(.5+2*grid))/2
+    origin = sampling(pool_stride)['feature_origin']
+    grid = np.floor((point-origin)/pool_stride+.5).astype(np.int64)
+    return grid,(point-(origin+pool_stride*grid))/pool_stride
 
 
-def decode_point(grid,offset):
-    return .5+2*np.asarray(grid)+2*np.asarray(offset)
+def decode_point(grid,offset,pool_stride=2):
+    return sampling(pool_stride)['feature_origin']+pool_stride*np.asarray(grid)+pool_stride*np.asarray(offset)
 
 
 def build_targets(support,valid,spacing,settings,independent=None,affine=None):
     if support.shape!=(11,*valid.shape) or support.dtype!=bool or valid.dtype!=bool or len(spacing)!=3 or (
             not np.isfinite(spacing).all() or min(spacing)<=0):
         raise ValueError('L1需要规范11通道允许类别、有效区和真实毫米间距')
-    shape = tuple(math.ceil(n/16)*8 for n in valid.shape)
+    geometry = layout(valid.shape,settings)
+    shape,stride = geometry['shape'],geometry['pool_stride']
     heat = np.zeros((6,*shape),np.float32)
     mask = np.zeros_like(heat,dtype=bool)
     offset = np.zeros((6,3,*shape),np.float32)
@@ -72,10 +75,10 @@ def build_targets(support,valid,spacing,settings,independent=None,affine=None):
             del distances,components,band
         reliable = ndimage.distance_transform_edt(np.pad(known,1),sampling=spacing)[1:-1,1:-1,1:-1]>settings['radius_mm']
         if state!='unknown' and task in settings['enabled_tasks']:
-            # 每个池化格的八个原体素均可靠，ignore及扫描外不能变成阴性监督。
-            padded = np.pad(reliable,tuple((0,2*n-old) for n,old in zip(shape,valid.shape)))
-            mask[task] = padded.reshape(shape[0],2,shape[1],2,shape[2],2).all((1,3,5))
-        collided = paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings)
+            # 当前池化格覆盖的全部原体素均可靠，才提供阴性监督。
+            padded = np.pad(reliable,tuple((0,stride*n-old) for n,old in zip(shape,valid.shape)))
+            mask[task] = padded.reshape(shape[0],stride,shape[1],stride,shape[2],stride).all((1,3,5))
+        collided = paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings,stride)
         points.append(centers.tolist())
         states.append(state)
         collisions.append(collided)
@@ -84,12 +87,12 @@ def build_targets(support,valid,spacing,settings,independent=None,affine=None):
         points=points,states=states,collisions=collisions)
 
 
-def paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings):
+def paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings,pool_stride=2):
     shape = np.asarray(heat.shape[1:])
     collided = 0
-    radius = np.ceil(3*settings['sigma_mm']/(2*np.asarray(spacing))).astype(int)
+    radius = np.ceil(3*settings['sigma_mm']/(pool_stride*np.asarray(spacing))).astype(int)
     for point in centers:
-        g,d = encode_point(point)
+        g,d = encode_point(point,pool_stride)
         if (g<0).any() or (g>=shape).any():
             raise ValueError('L1编码点不在输出网格')
         index = tuple(g)
@@ -99,7 +102,7 @@ def paint_points(heat,mask,offset,offset_mask,task,centers,spacing,settings):
             mask[section] = False
             continue
         axes = [np.arange(a,b) for a,b in zip(lo,hi)]
-        distance = sum(((a.reshape(tuple(-1 if i==j else 1 for j in range(3)))-g[i])*2*spacing[i])**2
+        distance = sum(((a.reshape(tuple(-1 if i==j else 1 for j in range(3)))-g[i])*pool_stride*spacing[i])**2
                        for i,a in enumerate(axes))
         np.maximum(heat[section],np.exp(-distance/(2*settings['sigma_mm']**2)),out=heat[section])
         if offset_mask[(task,*index)]:
