@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜诊断CPU线程消费宿主会话中的真实子额度。
 from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
@@ -41,6 +42,11 @@ class ModelCPU:
         self.slots,self.fair = 1,1
 
     def _change(self,wanted):
+        handle = self.workspace.guard.client.handle
+        if getattr(handle,'remote_resource',False):
+            result = handle.call('cpu_slots',wanted=wanted)
+            self.slots,self.fair,self.limit = result['slots'],result['fair'],result['limit']
+            return result['granted']
         host_wait = self.workspace.config['resources'].get('host_max_wait')
         with FileLock(self.root/'.resource.lock',timeout=-1 if host_wait is None else min(5.,host_wait)):
             path = self.root/'active.json'
@@ -72,6 +78,10 @@ class ModelCPU:
         return self._change(wanted)
 
     def shrink(self,granted):
+        handle = self.workspace.guard.client.handle
+        if getattr(handle,'remote_resource',False):
+            handle.call('cpu_slots',wanted=granted,shrink=True)
+            return
         host_wait = self.workspace.config['resources'].get('host_max_wait')
         with FileLock(self.root/'.resource.lock',timeout=-1 if host_wait is None else min(5.,host_wait)):
             path = self.root/'active.json'

@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜诊断内层核对宿主持有的真实离线引用。
 from contextlib import contextmanager
 from copy import deepcopy
 from functools import partial
@@ -61,7 +62,19 @@ def validate_model_storage(config, prepared):
 
 @contextmanager
 def model_storage_lease(config, prepared, stage):
-    expected = validate_model_storage(config, prepared)
+    if config.get('q3_check') is not None:
+        validate_model_storage(config, prepared)
+        from .q3.check import storage_proof
+        storage_proof(config,prepared)
+        yield
+        return
+    with host_model_storage_lease(config,prepared,stage):
+        yield
+
+
+@contextmanager
+def host_model_storage_lease(config,prepared,stage):
+    expected = validate_model_storage(config,prepared)
     reference = dict(config, run_dir=str(Path(config['run_dir'])/stage))
     with storage_lease(prepared, reference, expected_transform=expected['transform'], expected_recipe=expected):
         yield

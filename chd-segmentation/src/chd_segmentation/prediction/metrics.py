@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜正式评价拒绝两例诊断预测。
 from pathlib import Path
 from time import perf_counter
 
@@ -81,6 +82,8 @@ def evaluate_records(prediction_dir,prepared,output,config,q3_reference,q3_cases
     q3 = guard is not None
     receipt_file = directory/'predictions.json'
     records = read_json(receipt_file)['cases'] if receipt_file.exists() or not q3 else {}
+    if any(row.get('q3_check') is not None or row.get('scope')=='q3_diagnostic' for row in records.values()):
+        raise ValueError('正式评价入口拒绝Q3两例诊断预测')
     rows = prepared['manifest']['cases']
     cohort = None
     if q3:

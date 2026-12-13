@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜资源代理保留请求者的真实宿主出生身份。
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -14,8 +15,9 @@ from .wait_diagnostics import reservation_snapshot,emit_reservation_wait
 
 
 class ResourceClient:
-    def __init__(self, handle):
+    def __init__(self, handle,peer=None):
         self.handle, self.wait_started = handle, None
+        self.peer = peer
 
     def snapshot(self):
         h = self.handle
@@ -97,8 +99,8 @@ class ResourceClient:
         def register():
             nonlocal registered
             rows = dict(h.state.get('waiting', {}))
-            rows[token] = dict(bytes=amount, purpose=purpose, kind=kind,
-                pid=os.getpid(), birth=psutil.Process().create_time())
+            member = self.peer or dict(pid=os.getpid(),birth=psutil.Process().create_time())
+            rows[token] = dict(bytes=amount, purpose=purpose, kind=kind,**member)
             h.state['waiting'] = rows
             registered = True
             h.condition.notify_all()

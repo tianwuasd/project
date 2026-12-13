@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜独立A/B诊断使用单例latest及累计尝试限制。
 from copy import deepcopy
 from contextlib import nullcontext,ExitStack
 from dataclasses import asdict
@@ -55,6 +56,8 @@ def options(path,overrides=None):
         defaults['prepared_cache'] = {}
     if isinstance(raw,dict) and 'localizer' in raw:
         defaults['localizer'] = None
+    if isinstance(raw,dict) and 'q3_check' in raw:
+        defaults['q3_check'] = None
     if not isinstance(raw, dict) or set(raw)-set(defaults):
         raise ValueError('模型配置字段无效')
     config = {**defaults, **raw}
@@ -156,6 +159,8 @@ def options(path,overrides=None):
         config['input_source'] = dict(config['input_source'],path=str((root/Path(config['input_source']['path'])).resolve()))
     from .execution import execution_config
     execution_config(config)
+    from .q3.check_protocol import configure as configure_check
+    configure_check(config)
     return config
 
 
@@ -258,6 +263,9 @@ def training_names(config, prepared, stage):
         raise ValueError('正式模型训练需要正式准备描述')
     if config['model']=='q_route1':
         groups = validated_q_groups(config,prepared)
+        if config.get('q3_check') is not None:
+            from .q3.check_protocol import selected
+            return selected(config,prepared,groups,stage)
         return groups['B' if stage=='local' else 'A']
     names = [row['case_id'] for row in prepared['manifest']['cases'] if 'train' in row['roles']]
     if not names:
@@ -281,6 +289,8 @@ def selected_prepared(prepared, names):
 
 def stage_case_names(config, prepared, stage):
     names = training_names(config,prepared,stage)
+    if config.get('q3_check') is not None:
+        return names
     if config['technical']:
         from .roles import technical_names
         validation = technical_names(config['technical_roles'],stage,'validation',
@@ -294,11 +304,18 @@ def stage_case_names(config, prepared, stage):
     return list(dict.fromkeys(names+validation))
 
 
-def load_state(path):
-    return torch.load(path,map_location='cpu',weights_only=False)
+def load_state(path,diagnostic=None):
+    state = torch.load(path,map_location='cpu',weights_only=False)
+    from .q3.check_protocol import require_checkpoint
+    require_checkpoint(state,diagnostic)
+    return state
 
 
 def save_state(path, state):
+    from .q3.check_protocol import mark_checkpoint
+    state = mark_checkpoint(state,state.get('config',{}))
+    if state.get('q3_check') is not None and path.name!='latest.pt':
+        raise ValueError('诊断只允许原子保存latest.pt')
     pending = path.with_suffix('.pending')
     with pending.open('wb') as stream:
         torch.save(state,stream)
@@ -364,7 +381,7 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
             check_start(root,config['model'],prepared['identity'],stage)
         if resume and not (root/'latest.pt').is_file():
             raise FileNotFoundError('阶段缺少完整检查点')
-        if preparing:
+        if preparing and config.get('q3_check') is None:
             from .q3.prepare import run as prepare_cpu
             for current in (('localizer','local') if stage=='localizer' else (stage,)):
                 prepare_cpu(config,prepared,current)
@@ -389,6 +406,7 @@ def _train_q_rank(payload,rank,common,allocation,gate,device,memory):
 
 
 def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
+    from .q3.check_protocol import scope as checkpoint_scope
     from .execution import all_states,synchronize_gradients,pressure,rank_measurement
     from ..observability.events import event
     from ..training.resources import record_peaks
@@ -402,7 +420,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
     random.seed(seed)
     np.random.seed(seed)
     rng = np.random.default_rng(np.random.SeedSequence([seed,rank]))
-    previous = load_state(root/'latest.pt') if resume else None
+    previous = load_state(root/'latest.pt',config.get('q3_check')) if resume else None
     diagnostic = payload.get('diagnostic_budget')
     if previous is not None and previous.get('diagnostic_budget') != diagnostic:
         raise ValueError('恢复的独立诊断台账或累计更新预算不同')
@@ -414,7 +432,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
             raise ValueError('方案A续跑的父权重、科学合同或独立参考发生变化')
     if previous:
         if (previous['stage']!=stage or previous['config']['model']!=config['model'] or
-            previous['prepared']['dataset']!=prepared['dataset'] or previous['scope']!=prepared['scope'] or
+            previous['prepared']['dataset']!=prepared['dataset'] or previous['scope']!=checkpoint_scope(config,prepared) or
             previous['prepared']['dataset_json']!=prepared['dataset_json'] or previous['training_cases']!=names):
             raise ValueError('Q恢复的模型阶段、数据集类别或当前训练名单不同')
         from ..training.checkpoint import require_resume_device
@@ -497,7 +515,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
             (device.type!='cuda' or torch.equal(torch.cuda.get_rng_state(device),local_state['cuda_rng'])) and
             (source_changed or tensors_equal(bundle.extra_state(),local_state['extra'])) and
             rng.bit_generator.state==local_state['data_rng'])
-        if config['technical']:
+        if config['technical'] or config.get('q3_check') is not None:
             restored = restored and tensors_equal(model.state_dict(),state['model']) and tensors_equal(optimizer.state_dict(),state['optimizer'])
         if not restored:
             raise ValueError('Q模型、优化器或逐进程随机状态未完整恢复')
@@ -636,7 +654,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
             from ..training.attempts import claim_attempt, remaining_attempts
             remaining = remaining_attempts(config, stage) if rank == 0 else None
             remaining = all_states(remaining)[0]
-            if config['technical'] and remaining == 0:
+            if (config['technical'] or config.get('q3_check') is not None) and remaining == 0:
                 reason = 'attempt_limit'
                 break
             attempt = claim_attempt(config, stage) if rank == 0 else None
@@ -676,7 +694,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                             attempt=attempt,prepared=prepared,initialization_sha256=initial_sha,parent_models=bundle.parent_models,
                             q3_contract=q3_contract,skipped_field_patients=denominators,q3_empty_batches=empty_batches))
                     gate.ready.wait(rank,f'q3-empty-checkpoint:{update}',device)
-                    if (config['technical'] and remaining<=1) or empty_batches>=config['q3']['max_empty_batches']:
+                    if ((config['technical'] or config.get('q3_check') is not None) and remaining<=1) or empty_batches>=config['q3']['max_empty_batches']:
                         break
                     reason = None
                     continue
@@ -706,7 +724,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                 from ..observability.events import event
                 event(root,'model_optimizer_completed',model=config['model'],stage=stage,
                     attempt=attempt,update=update+1,successful=True)
-            if config['technical']:
+            if config['technical'] or config.get('q3_check') is not None:
                 import hashlib
                 checksum = hashlib.sha256()
                 for value in model.state_dict().values():
@@ -732,7 +750,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                 epoch=(update-1)//config['updates_per_epoch']+1,
                 step_in_epoch=(update-1)%config['updates_per_epoch']+1))
             improved = False
-            validation_due = update%config['validate_every']==0 or update==config['updates'] or update==stop_after
+            validation_due = config.get('q3_check') is None and (update%config['validate_every']==0 or update==config['updates'] or update==stop_after)
             if validation_due:
                 validation_names = validation_cases()
                 if 'q3' in config:
@@ -788,9 +806,11 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                        seconds=perf_counter()-started,rss_bytes=psutil.Process().memory_info().rss,
                        peak_vram_bytes=complete_peak(measurements),
                        reason=reason,world_size=allocation['world'],batch_layout=allocation['shares'],
-                       ranks=measurements,restored_exact=all(all_states(restored)) if resume and config['technical'] else None,
+                       ranks=measurements,restored_exact=all(all_states(restored)) if resume and (config['technical'] or config.get('q3_check') is not None) else None,
                        restored_state_loaded=all(all_states(restored)) if resume else None,
                        replicas_equal=replicas_equal)
+        if config.get('q3_check') is not None:
+            summary.update(scope=checkpoint_scope(config,prepared),q3_check=config['q3_check'],independent_effect=False)
         if 'q3' in config:
             summary.update(resumed_pending_validation=pending_validation is not None,new_updates=update-resumed_update)
         if rank==0:

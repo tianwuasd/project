@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜隔离诊断的主机容量由真实宿主会话提供。
 from concurrent.futures import ThreadPoolExecutor, wait
 from collections import deque
 from contextlib import contextmanager
@@ -17,7 +18,9 @@ class BlockExecution:
         self.config, self.guard = workspace.config, workspace.guard
         self.settings = self.config["preprocessing"]
         self.cpu = CaseCPU(self.config, self.guard.owner, workspace.case_id)
-        cores = max(1, math.floor(host_capacity()["cores"] * self.config["resources"]["cpu_fraction"]))
+        host = (self.guard.client.snapshot().host if getattr(self.guard.client.handle,'remote_resource',False)
+                else host_capacity())
+        cores = max(1, math.floor(host["cores"] * self.config["resources"]["cpu_fraction"]))
         self.ceiling = min(cores, self.settings["max_case_threads"] or cores)
         self.pool = ThreadPoolExecutor(self.ceiling, thread_name_prefix="stunet-block")
         self.local = threading.local()

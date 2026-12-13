@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜隔离诊断仍使用宿主统一卷锁。
 from contextlib import contextmanager,nullcontext
 from contextlib import ExitStack
 from pathlib import Path
@@ -136,6 +137,16 @@ def linux_volume_lock(device):
 
 @contextmanager
 def disk_lease(guard,path,amount):
+    if getattr(guard.client.handle,'remote_resource',False):
+        with guard.client.disk_lease(path,amount):
+            yield
+        return
+    with host_disk_lease(guard,path,amount):
+        yield
+
+
+@contextmanager
+def host_disk_lease(guard,path,amount):
     directory = Path(path)
     # 同主机参与作业使用统一锁目录，结果目录与资源会话均不参与锁的命名。
     device = directory.stat().st_dev

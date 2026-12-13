@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜正常诊断退出保留外层会话至凭据核验结束。
 from contextlib import contextmanager
 import ctypes
 import os
@@ -28,7 +29,7 @@ def children(*, exclude=()):
 
 
 @contextmanager
-def worker_lifecycle(config, owner, cancel, directory):
+def worker_lifecycle(config, owner, cancel, directory,*,cancel_on_success=True):
     # 2026-12-02｜模型未提供｜代码助手1-2｜生产launcher停止及本批子进程回收。
     before = set(children())
     subreaper = ctypes.c_int()
@@ -47,15 +48,18 @@ def worker_lifecycle(config, owner, cancel, directory):
         raise SystemExit(128 + number)
 
     previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+    completed = False
     try:
         for number in previous:
             signal.signal(number, stop)
         yield
+        completed = True
     finally:
         for number in previous:
             signal.signal(number, signal.SIG_IGN)
         try:
-            cancel.set()
+            if not completed or cancel_on_success:
+                cancel.set()
             closed = {}
             # subreaper使退出rank遗留的后代归属本launcher，第二次检查覆盖回收后的新归属。
             for _ in range(2):

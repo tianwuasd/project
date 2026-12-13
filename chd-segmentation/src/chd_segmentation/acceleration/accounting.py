@@ -1,3 +1,4 @@
+# 2026-12-13｜先心代码助手2-2｜诊断会话的可扩额度保留本批上限。
 def reconcile(state, rss, fixed_rss):
     # 只将申请之后采样到的工作内存增长抵扣预留；新worker的启动基数单独计入。
     working = max(0,rss-fixed_rss)
@@ -42,7 +43,10 @@ def expandable(state, *, protect_pool=True, protect_waiters=False):
     if state.get('memory_policy') == 'shared_host_95':
         waiting = (sum(row['bytes'] for row in state.get('waiting',{}).values() if row['kind']=='ordinary')
                    if protect_waiters else 0)
-        return max(0,available(state,protect_pool=protect_pool)+state['new_commit_headroom_bytes']-waiting)
+        extra = state['new_commit_headroom_bytes']
+        if state.get('grant_limit_bytes') is not None:
+            extra = min(extra,max(0,state['grant_limit_bytes']-state['capacity']))
+        return max(0,available(state,protect_pool=protect_pool)+extra-waiting)
     extra = max(0,min(state['project_limit_bytes']-state['limited_project_bytes'],
                       state['system_headroom_bytes']-state['pending_bytes']))
     if state.get('memory_burst',False):

@@ -1,5 +1,6 @@
 # 2026-11-30｜GPT-6｜代码助手2｜GPU准入前的纯CPU准备与压缩缓存复用。
 # 2026-12-12｜先心代码助手2-2｜CPU准备使用定位器的有界网格。
+# 2026-12-13｜先心代码助手2-2｜诊断CPU准备仅消费外层已批准的会话。
 from pathlib import Path
 from dataclasses import replace
 import gc
@@ -127,7 +128,9 @@ def run(config,prepared,stage,*,case_ids=None):
     cache = Q3TrainingCache(config,prepared,stage)
     try:
         from contextlib import ExitStack
-        with ResourceSession(request) as session,AGuard(session.handle) as guard,ExitStack() as retained:
+        from .check import cpu_session
+        session_context = cpu_session(config,request) if config.get('q3_check') is not None else ResourceSession(request)
+        with session_context as session,AGuard(session.handle) as guard,ExitStack() as retained:
             retained.callback(cache.clear)
             guard.config = dict(common,run_dir=str(log))
             cache.pool_cache.guard = cache.cache.guard = guard

@@ -1,0 +1,359 @@
+# 2026-12-13｜先心代码助手1-2｜两例检查专用宿主调度入口，仅随审核过的 Git 代码使用
+import argparse
+import hashlib
+from xml.etree import ElementTree
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+BASE = Path(__file__).resolve().parents[3]
+COURSE = BASE / "course/chd-segmentation"
+ENV = BASE / "env/chd-segmentation/bin"
+STAGES = ("prepare", "localizer", "local", "resume", "predict", "evaluate")
+GPU_STAGES = frozenset(("localizer", "local", "resume", "predict"))
+PROTOCOL = "q3-ab-smoke-v1"
+
+
+def device_count(stage):
+    if stage not in STAGES:
+        raise ValueError("未知检查阶段")
+    return 1 if stage == "predict" else 2 if stage in GPU_STAGES else 0
+
+
+def request_for(api, defaults, plan, stage, remaining):
+    # 用真实 CHT 类型限定最大资源与拓扑，仅作约束，准入由宿主工厂执行一次。
+    if stage not in STAGES or remaining <= 0:
+        raise ValueError("阶段或剩余时限无效")
+    gpu = stage in GPU_STAGES
+    world = max(1,device_count(stage))
+    slots = plan["cpus"]
+    amount = lease_bytes(plan)
+    batches = [2, 2] if stage in ("localizer", "local", "resume") else [1]*world
+    resources = dict(defaults, device="cuda" if gpu else "cpu", cpu_threads=slots,
+                     memory_policy="shared_host_95", ram_fraction=.95, memory_burst=False,
+                     memory_margin_fraction=0., memory_limit_bytes=amount, precision="fp32",
+                     gpu_count=world, min_gpus=world if gpu else None, gpu_ids=None,
+                     share=False, batch_layout=batches, host_max_wait=remaining,
+                     max_wait=remaining, wait_seconds=remaining, release_and_regroup=False,
+                     gpu_spec=dict(resource_model=PROTOCOL, stage=stage))
+    demand = api.ResourceDemand(fixed_bytes=amount, cpu_slots=slots,
+                                gpu_count=device_count(stage), local_batches=batches)
+    return api.RuntimeRequest(plan["job"], stage, Path(plan["registry"]),
+                              Path(plan["root"])/"admission"/stage, resources, demand)
+
+
+def lease_bytes(plan):
+    # 组硬上限包括未计入进程 PSS 的文件页和系统开销。
+    return plan["memory_bytes"] * 9 // 10
+
+
+def gpu_node(raw, key):
+    root = ElementTree.fromstring(raw)
+    cards = root.findall("gpu")
+    if len(cards) != 1 or cards[0].findtext("uuid") != key:
+        raise ValueError("显卡身份不匹配")
+    minor = cards[0].findtext("minor_number")
+    if not minor or not minor.isdecimal():
+        raise ValueError("无法核对显卡设备号")
+    return "/dev/nvidia" + minor
+
+
+def device_files(cards):
+    devices = ["/dev/nvidiactl", "/dev/nvidia-uvm"]
+    for card in cards:
+        if not re.fullmatch(r"GPU-[0-9a-fA-F-]{36}", card["uuid"]):
+            raise ValueError("显卡 UUID 无效")
+        raw = subprocess.check_output(["/usr/bin/nvidia-smi", "-q", "-x", "-i", card["uuid"]], timeout=8)
+        devices.append(gpu_node(raw, card["uuid"]))
+    if len(set(devices)) != len(cards)+2 or not all(Path(p).is_char_device() for p in devices):
+        raise RuntimeError("需要不同的已授权物理显卡及 NVIDIA 控制、UVM 设备")
+    return devices
+
+
+def child_command(plan, stage, cards, cpus, devices, storage, *, inspect_only=False):
+    if stage not in STAGES or len(cards) != device_count(stage):
+        raise ValueError("阶段和实际获准的显卡数量不一致")
+    if not max(1,len(cards)) <= len(cpus) <= plan["cpus"] or len(set(cpus)) != len(cpus):
+        raise ValueError("CPU 亲和性不足")
+    if len(devices) != (len(cards)+2 if cards else 0) or (cards and (
+            devices[:2] != ["/dev/nvidiactl","/dev/nvidia-uvm"] or
+            not all(re.fullmatch("/dev/nvidia[0-9]+",p) for p in devices[2:]))):
+        raise ValueError("设备绑定与实际分配不一致")
+    root = Path(plan["root"])
+    work = root / "work"
+    cmd = ["/usr/bin/taskset", "--cpu-list", ",".join(map(str, cpus)),
+           "/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+           "--clearenv", "--cap-drop", "ALL", "--dev", "/dev", "--tmpfs", "/dev/shm",
+           "--proc", "/proc", "--tmpfs", "/run"]
+    for path in ("/usr", "/lib", "/lib64", "/bin", "/etc/ld.so.cache", "/sys"):
+        cmd.extend(["--ro-bind-try", path, path])
+    cmd.extend(["--ro-bind", str(BASE), str(BASE), "--ro-bind", str(root), str(root),
+                "--ro-bind", str(storage), str(storage),
+                "--ro-bind", plan["registry"], plan["registry"], "--chdir", str(work)])
+    if inspect_only:
+        if stage!="prepare" or cards:
+            raise ValueError("检查只能在CPU准备之前执行")
+        cmd.extend(["--tmpfs", str(root/"ipc")])
+        operation = ["q3-inspect"]
+    else:
+        channel = str(root/"ipc"/stage)
+        cmd.extend(["--ro-bind", channel, channel,
+                    "--bind", str(work), str(work)])
+        operation = ["q3-check","--stage",stage]
+    for path in devices:
+        cmd.extend(["--dev-bind", path, path])
+    env = dict(HOME=str(work), TMPDIR="/run", CHD_RUNTIME_DIR=str(work),
+               PATH=f"{ENV}:/usr/bin:/bin", LANG="C.UTF-8", OMP_NUM_THREADS="1",
+               OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", NCCL_SOCKET_IFNAME="=lo",
+               GLOO_SOCKET_IFNAME="lo", NCCL_IB_DISABLE="1", NCCL_DEBUG="WARN",
+               CUDA_VISIBLE_DEVICES=",".join(card["uuid"] for card in cards))
+    for key, value in env.items():
+        cmd.extend(["--setenv", key, value])
+    return [*cmd, "--", str(ENV/"python"), "-u", "-E", "-s", "-B",
+            str(Path(plan["code"])/"run.py"), "models", *operation,
+            "--config", str(root/"plan.json"),
+            "--prepared", str(COURSE/"configs/ImageCHD-Q-R2_fold0/prepared.json")]
+
+
+def terminate(signum, frame):
+    raise SystemExit(128+signum)
+
+
+def idle(row, plan):
+    return (row["uuid"] in plan["allowed"] and not row["busy"] and row["utilization"] == 0
+            and row["free"] >= max(plan["min_free_mib"]*2**20, row["total"]*.95))
+
+
+def wait_visible(plan, stage, deadline, resources):
+    from chd_segmentation.acceleration.registry import inventory
+    count = device_count(stage)
+    os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(plan["allowed"]) if count else ""
+    if not count:
+        return
+    previous = set()
+    while time.monotonic() < deadline:
+        rows = inventory(resources=resources)
+        if len(rows) < count:
+            raise PermissionError("实际可见设备数量不足")
+        candidates = {row["uuid"] for row in rows if idle(row,plan)}
+        stable = previous & candidates
+        if len(stable) >= count:
+            os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(sorted(stable))
+            return
+        print(json.dumps(dict(stage=stage, waiting="idle_gpus", required=count,
+                              free=len(candidates), stable=len(stable))),flush=True)
+        previous = candidates
+        time.sleep(min(5.,max(0.,deadline-time.monotonic())))
+    raise TimeoutError("等待稳定空闲显卡超时")
+
+
+def supervise(api, bridge, plan, stage, deadline, policy, storage):
+    session = bridge.session
+    channel = Path(plan["root"])/"ipc"/stage
+    if Path(bridge.socket_dir) != channel or channel.resolve(strict=True) != channel:
+        raise ValueError("宿主通道目录不符")
+    if (Path(session.request.registry_root) != policy.registry_root
+            or session.request.resources["memory_policy"] != "shared_host_95"
+            or session.request.resources["share"]
+            or session.request.resources["memory_burst"]
+            or session.request.resources["memory_limit_bytes"] > lease_bytes(plan)
+            or (stage in GPU_STAGES and session.shares != policy.demand.local_batches)):
+        raise RuntimeError("实际登记目录、策略或份额与批准条件不同")
+    import psutil
+    from chd_segmentation.acceleration.registry import inventory
+    cards = session.allocation.gpus
+    if len(cards) != device_count(stage):
+        raise RuntimeError("资源分配未返回请求的完整设备")
+    if len({c["uuid"] for c in cards}) != len(cards) or session.world != max(1,device_count(stage)):
+        raise RuntimeError("设备重复或进程数不符合计划")
+    if not 0 < session.capacity <= lease_bytes(plan) or not 0 < session.cpu_slots <= plan["cpus"]:
+        raise MemoryError("本阶段资源超出批准范围")
+    client = api.ResourceClient(session.handle)
+    while True:
+        state = client.snapshot()
+        if state.cancelled or state.sample_age_seconds > 15 or time.monotonic() >= deadline:
+            raise RuntimeError("开始阶段前资源会话已取消、过期或到达时限")
+        if not state.paused:
+            break
+        bridge.check()
+        time.sleep(.5)
+    command = child_command(plan, stage, cards, sorted(os.sched_getaffinity(0))[:session.cpu_slots],
+                            device_files(cards) if cards else [], storage)
+    if cards:
+        observed = {row["uuid"]:row for row in inventory(resources=session.request.resources)}
+        if any(not idle(observed[card["uuid"]], plan) for card in cards):
+            raise RuntimeError("已登记显卡不再空闲或超出授权范围，停止启动")
+    bridge.check()
+    if time.monotonic() >= deadline:
+        raise TimeoutError("启动前达到本次实验总时限")
+    print(json.dumps(dict(stage=stage, owner=session.owner, capacity=session.capacity,
+                          uuids=[g["uuid"] for g in cards], started=time.time())), flush=True)
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL) as child:
+        try:
+            worker = psutil.Process(child.pid)
+            bridge.bind_launcher(worker.pid, worker.create_time())
+            while child.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("本次实验总时限已到")
+                sample = client.snapshot()
+                if sample.cancelled or sample.sample_age_seconds > 15:
+                    raise MemoryError("资源会话已取消或监控过期")
+                if session.capacity > lease_bytes(plan) or session.cpu_slots > plan["cpus"]:
+                    raise MemoryError("本次重规划超出批准资源")
+                # 运行期压力由共用同一会话的 AGuard 在安全边界暂停。
+                bridge.check()
+                time.sleep(.5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            code = child.wait()
+            print(json.dumps(dict(stage=stage, exit_code=code, ended=time.time())), flush=True)
+        if code:
+            raise subprocess.CalledProcessError(code, command)
+        bridge.check()
+
+
+def remaining(deadline):
+    left = deadline-time.monotonic()
+    if left <= 0:
+        raise TimeoutError("本次检查累计时限已到")
+    return left
+
+
+def inspect_budget(plan,root,storage,deadline):
+    cpus = sorted(os.sched_getaffinity(0))[:plan["cpus"]]
+    cmd = child_command(plan,"prepare",[],cpus,[],storage,inspect_only=True)
+    raw = subprocess.check_output(cmd,stdin=subprocess.DEVNULL,timeout=remaining(deadline))
+    data = json.loads(raw)
+    budget = data["budget"]
+    estimate = budget["work_disk_estimate_bytes"]
+    disk = os.statvfs(root)
+    if (data["job"]!=plan["job"] or data["protocol"]!=PROTOCOL or data["independent_effect"] is not False
+            or data["storage"]["root"]!=str(storage) or budget["global_updates"]!=3
+            or budget["training_shares"]!=[2,2] or not 0<budget["work_files_estimate_max"]<=2048
+            or not 0<estimate<=32*2**30 or disk.f_bavail*disk.f_frsize<estimate+2**30):
+        raise RuntimeError("两例预检身份、训练计划或可用磁盘预算不符合要求")
+    print(json.dumps(dict(event="q3_inspected",budget=budget,source=data["source"])),flush=True)
+
+
+def validate_receipt(root,plan,stage):
+    if stage in STAGES:
+        receipt = root/"work"/"receipts"/(stage+".json")
+        if receipt.resolve(strict=True)!=receipt:
+            raise PermissionError("阶段凭据路径无效")
+        row = json.loads(receipt.read_bytes())
+        if (row["protocol"]!=PROTOCOL or row["job"]!=plan["job"] or row["stage"]!=stage
+                or row["complete"] is not True or row["independent_effect"] is not False):
+            raise RuntimeError("实际阶段凭据不符")
+
+
+def main():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("plan", type=Path)
+    parser.add_argument("digest")
+    args = parser.parse_args()
+    path = args.plan
+    plan = json.loads(path.read_bytes())
+    root = COURSE / plan["job"]
+    original = (root/"authorization.json").read_bytes()
+    authorization = json.loads(original)
+    lock = Path(authorization.pop("volume_lock"))
+    if (hashlib.sha256(original).hexdigest() != args.digest or
+            authorization != {k:v for k,v in plan.items() if k not in ("root","allowed")}):
+        raise PermissionError("计划内容与本机授权不一致")
+    if (not re.fullmatch(r"q3-[a-f0-9]{32}", plan["job"]) or path != root/"plan.json"
+            or str(root) != plan["root"] or path.resolve(strict=True) != path
+            or plan["protocol"] != PROTOCOL):
+        raise ValueError("实验标识与目录不一致")
+    signal.signal(signal.SIGTERM, terminate)
+    deadline = time.monotonic() + plan["seconds"]
+    code = Path(plan["code"])
+    if (code.parent.parent not in (COURSE/"code-snapshots",COURSE/("q3-pin-"+code.parent.name[:40])/"code-snapshots")
+            or code.resolve(strict=True)!=code or code.name!="code" or not (code/".snapshot.json").is_file()):
+        raise ValueError("必须使用已核验的独立代码快照")
+    completed = []
+    try:
+        expected = Path(os.environ["CHD_Q3_VOLUME_LOCK_ROOT"])/f"q3-evaluation-{root.stat().st_dev}.lock"
+        if lock != expected or not lock.is_relative_to(BASE) or lock.resolve(strict=True) != lock:
+            raise PermissionError("卷锁身份与本批工作卷不符")
+        info = lock.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size
+                or info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise PermissionError("原卷锁文件的类型、权限或内容不符")
+        run_stages(plan,root,deadline,completed)
+    finally:
+        failure = sys.exception()
+        status = failure.code if isinstance(failure,SystemExit) else int(failure is not None)
+        record = dict(job=plan["job"], digest=args.digest, stages=completed,
+                      controller_exit_code=status,
+                      complete=completed == list(STAGES) and failure is None,
+                      error=type(failure).__name__ if failure else None, ended=time.time())
+        with (root/"exit.json").open("x", encoding="utf-8") as stream:
+            json.dump(record,stream)
+        print(json.dumps(record), flush=True)
+
+
+def verify_storage_mounts():
+    storage = Path(os.environ["SANDBOX_STORAGE_ROOT"])
+    prepared = json.loads((COURSE/"configs/ImageCHD-Q-R2_fold0/prepared.json").read_bytes())
+    if (storage != Path(prepared["storage"]["root"]) or storage.resolve(strict=True) != storage
+            or BASE/"data/chd-segmentation/preprocessed" not in storage.parents):
+        raise PermissionError("预处理登记目录与原准备清单不符")
+    permitted = {".run.lock", "references.json"}
+    for name in permitted:
+        info = (storage/name).lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or info.st_mode & 0o022 or (name == ".run.lock" and info.st_size)):
+            raise PermissionError("引用登记或锁的身份不符")
+    entries = []
+    for child in sorted(storage.iterdir()):
+        if child.name in permitted:
+            continue
+        info = child.lstat()
+        kind = "d" if stat.S_ISDIR(info.st_mode) else "f" if stat.S_ISREG(info.st_mode) else None
+        if (not kind or child.name == "references.json.pending"
+                or not os.statvfs(child).f_flag & os.ST_RDONLY):
+            raise PermissionError("原预处理条目未受只读保护或存在未完成登记")
+        entries.append(f"{kind}:{info.st_dev}:{info.st_ino}:{info.st_nlink}:{child.name}")
+    if hashlib.sha256("\0".join(entries).encode()).hexdigest()!=os.environ["SANDBOX_STORAGE_SEAL"]:
+        raise PermissionError("预处理目录的已保护文件清单或身份改变")
+    return storage
+
+
+def run_stages(plan, root, deadline, completed):
+    storage = verify_storage_mounts()
+    for name in ("work","ipc","admission"):
+        (root/name).mkdir(mode=0o700)
+    inspect_budget(plan,root,storage,deadline)
+    code = Path(plan["code"])
+    os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(plan["allowed"])
+    sys.path.insert(0, str(code/"src"))
+    from chd_segmentation import acceleration as api
+    from chd_segmentation.config import DEFAULTS
+    from chd_segmentation.models.q3.check import host_lease
+    from chd_segmentation.acceleration.host import host_capacity
+    limits = [row["limit_bytes"] for row in host_capacity()["cgroups"] if row["limit_bytes"] is not None]
+    if not limits or min(limits) > plan["memory_bytes"]:
+        raise RuntimeError("操作系统未执行本批主存硬限制")
+    if len(os.fsencode(root/"ipc"/"localizer"/"lease.sock")) > 107:
+        raise ValueError("实验目录过长，无法建立独立进程通道")
+    for stage in STAGES:
+        wait_visible(plan,stage,deadline,DEFAULTS["resources"])
+        remaining = deadline-time.monotonic()
+        policy = request_for(api, DEFAULTS["resources"], plan, stage, remaining)
+        if verify_storage_mounts() != storage:
+            raise PermissionError("预处理登记根在运行中改变")
+        with host_lease(plan, stage, remaining) as bridge:
+            supervise(api, bridge, plan, stage, deadline, policy, storage)
+        validate_receipt(root,plan,stage)
+        completed.append(stage)
+
+
+if __name__ == "__main__":
+    main()
