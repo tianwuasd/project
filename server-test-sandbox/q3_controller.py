@@ -1,5 +1,6 @@
 # 2026-12-13｜先心代码助手1-2｜两例检查专用宿主调度入口，仅随审核过的 Git 代码使用
 import argparse
+from concurrent.futures import ThreadPoolExecutor, wait
 import hashlib
 from xml.etree import ElementTree
 import json
@@ -7,10 +8,15 @@ import os
 from pathlib import Path
 import re
 import signal
+import select
+import socket
 import stat
+import struct
 import subprocess
 import sys
+import threading
 import time
+import traceback
 
 BASE = Path(__file__).resolve().parents[3]
 COURSE = BASE / "course/chd-segmentation"
@@ -18,6 +24,117 @@ ENV = BASE / "env/chd-segmentation/bin"
 STAGES = ("prepare", "localizer", "local", "resume", "predict", "evaluate")
 GPU_STAGES = frozenset(("localizer", "local", "resume", "predict"))
 PROTOCOL = "q3-ab-smoke-v1"
+LOG_LIMIT = 32 * 1024**2
+FRAME = 256 * 1024
+
+
+def pull_log(channel, digest, offset, checksum):
+    """只读挂载内的单次接收端。上一块落盘后才会带回新游标。"""
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
+        client.connect(str(channel))
+        client.sendall(struct.pack("!32sQ32s", bytes.fromhex(digest), offset, bytes.fromhex(checksum)))
+        with client.makefile("rb") as stream:
+            record = stream.read(FRAME+2)
+        if not record or len(record)>FRAME+1 or record[:1] not in (b"D",b"F"):
+            raise ValueError("日志帧无效")
+        sys.stdout.buffer.write(record)
+
+
+class LogStream:
+    def __init__(self, root, digest):
+        self.directory = root/"stream"
+        self.directory.mkdir(mode=0o700)
+        self.digest = bytes.fromhex(digest)
+        self.received = self.acked = 0
+        self.checksum = hashlib.sha256()
+        self.failure = None
+        self.finishing = threading.Event()
+        self.abort = threading.Event()
+
+    def relay(self, listener, reader):
+        pending = bytearray()
+        sent = 0
+        eof = False
+        last = time.monotonic()
+        try:
+            while not self.abort.is_set():
+                if time.monotonic()-last > 60:
+                    raise TimeoutError("本机日志接收端超时")
+                ready = select.select([listener] if eof else [listener, reader], [], [], .25)[0]
+                if reader in ready:
+                    block = os.read(reader,65536)
+                    eof = not block
+                    self.received += len(block)
+                    if self.received > LOG_LIMIT or len(pending)+len(block)>4*1024**2:
+                        raise BufferError("日志总量或待确认缓冲超限")
+                    pending.extend(block)
+                if listener not in ready:
+                    continue
+                with listener.accept()[0] as peer:
+                    peer.settimeout(3)
+                    _,uid,_ = struct.unpack("3i",peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+                    if uid != os.getuid():
+                        raise PermissionError("日志接收身份不符")
+                    with peer.makefile("rb") as stream:
+                        key,offset,sha = struct.unpack("!32sQ32s",stream.read(72))
+                    if key != self.digest or offset != self.acked+sent:
+                        raise PermissionError("日志任务或游标不符")
+                    self.checksum.update(pending[:sent])
+                    if sha != self.checksum.digest():
+                        raise ValueError("本机日志摘要不符")
+                    self.acked = offset
+                    del pending[:sent]
+                    last = time.monotonic()
+                    if eof and not pending:
+                        peer.sendall(b"F")
+                        return
+                    sent = min(FRAME,len(pending))
+                    peer.sendall(b"D"+pending[:sent])
+        finally:
+            fault = sys.exception()
+            if fault:
+                self.failure = type(fault).__name__
+                if not self.finishing.is_set():
+                    os.kill(os.getpid(), signal.SIGTERM)
+                # 失败后的清退同样不能让写端堵在已停止读取的管道上。
+                while not self.abort.is_set():
+                    if select.select([reader],[],[],.25)[0] and not os.read(reader,65536):
+                        break
+
+    def capture(self, plan, root, deadline, completed):
+        with socket.socket(socket.AF_UNIX) as server, ThreadPoolExecutor(1) as executor:
+            server.bind(str(self.directory/"pull.sock"))
+            server.listen(1)
+            reader, writer = os.pipe()
+            with os.fdopen(reader,"rb",buffering=0) as source, open(os.devnull,"wb") as sink:
+                os.dup2(writer,1)
+                os.dup2(writer,2)
+                os.close(writer)
+                relay = executor.submit(self.relay,server,source.fileno())
+                try:
+                    os.environ["CHD_Q3_LOCAL_LOG"] = "1"
+                    run_stages(plan,root,deadline,completed)
+                finally:
+                    self.finishing.set()
+                    fault = sys.exception()
+                    try:
+                        if fault and not relay.done():
+                            traceback.print_exception(fault)
+                        sys.stdout.flush()
+                        sys.stderr.flush()
+                    finally:
+                        os.dup2(sink.fileno(),1)
+                        os.dup2(sink.fileno(),2)
+                        wait([relay],timeout=max(0,min(15,deadline+15-time.monotonic())))
+                        if not relay.done():
+                            self.failure = self.failure or "DrainTimeout"
+                            self.abort.set()
+                            wait([relay])
+                            if not fault:
+                                raise TimeoutError("本机日志未在时限内确认")
+                        elif relay.exception() is not None and not fault:
+                            relay.result()
 
 
 def device_count(stage):
@@ -95,7 +212,8 @@ def child_command(plan, stage, cards, cpus, devices, storage, *, inspect_only=Fa
         cmd.extend(["--ro-bind-try", path, path])
     cmd.extend(["--ro-bind", str(BASE), str(BASE), "--ro-bind", str(root), str(root),
                 "--ro-bind", str(storage), str(storage),
-                "--ro-bind", plan["registry"], plan["registry"], "--chdir", str(work)])
+                "--ro-bind", plan["registry"], plan["registry"], "--tmpfs",str(root/"stream"),
+                "--chdir", str(work)])
     if inspect_only:
         if stage!="prepare" or cards:
             raise ValueError("检查只能在CPU准备之前执行")
@@ -108,7 +226,7 @@ def child_command(plan, stage, cards, cpus, devices, storage, *, inspect_only=Fa
         operation = ["q3-check","--stage",stage]
     for path in devices:
         cmd.extend(["--dev-bind", path, path])
-    env = dict(HOME=str(work), TMPDIR="/run", CHD_RUNTIME_DIR=str(work),
+    env = dict(HOME=str(work), TMPDIR="/run", CHD_RUNTIME_DIR=str(work), CHD_Q3_LOCAL_LOG="1",
                PATH=f"{ENV}:/usr/bin:/bin", LANG="C.UTF-8", OMP_NUM_THREADS="1",
                OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1", NCCL_SOCKET_IFNAME="=lo",
                GLOO_SOCKET_IFNAME="lo", NCCL_IB_DISABLE="1", NCCL_DEBUG="WARN",
@@ -278,6 +396,7 @@ def main():
             or code.resolve(strict=True)!=code or code.name!="code" or not (code/".snapshot.json").is_file()):
         raise ValueError("必须使用已核验的独立代码快照")
     completed = []
+    logs = LogStream(root,args.digest)
     try:
         expected = Path(os.environ["CHD_Q3_VOLUME_LOCK_ROOT"])/f"q3-evaluation-{root.stat().st_dev}.lock"
         home_lock = Path("/home") / BASE.name / ".local/state/chd-segmentation/locks/q3-evaluation-2128.lock"
@@ -291,13 +410,15 @@ def main():
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size
                 or info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise PermissionError("原卷锁文件的类型、权限或内容不符")
-        run_stages(plan,root,deadline,completed)
+        logs.capture(plan,root,deadline-18,completed)
     finally:
         failure = sys.exception()
         status = failure.code if isinstance(failure,SystemExit) else int(failure is not None)
         record = dict(job=plan["job"], digest=args.digest, stages=completed,
                       controller_exit_code=status,
-                      complete=completed == list(STAGES) and failure is None,
+                      log_bytes=logs.received, log_acked=logs.acked, log_error=logs.failure,
+                      log_sha256=logs.checksum.hexdigest(),
+                      complete=completed == list(STAGES) and failure is None and not logs.failure,
                       error=type(failure).__name__ if failure else None, ended=time.time())
         with (root/"exit.json").open("x", encoding="utf-8") as stream:
             json.dump(record,stream)
@@ -375,4 +496,7 @@ def run_stages(plan, root, deadline, completed):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["--pull"]:
+        pull_log("/stream/pull.sock",sys.argv[2],int(sys.argv[3]),sys.argv[4])
+    else:
+        main()

@@ -1,6 +1,7 @@
 # 2026-12-04，模型未提供，代码助手3：冻结test的独立二值目标评价，预测过程不读取GT。
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
+from math import prod
 from pathlib import Path
 from time import monotonic
 
@@ -30,7 +31,7 @@ def case_counts(case, receipt, directory, *, max_bytes, boundary, verified_files
     boundary()
     reader = SourceReader(dict(technical=dict(roi_xyz=None)), 0)
     image, reference, _, _ = reader.read_metadata(case)
-    if int(np.prod(image.shape))*40 > max_bytes:
+    if prod(int(length) for length in image.shape)*40 > max_bytes:
         raise MemoryError('完整体积二值评价工作集超过明确容量，不截取评价区域')
     verified = {} if verified_files is None else verified_files
     verify_file(case['label'],case['sha256']['label'],verified,boundary)
@@ -141,7 +142,33 @@ def verify_predictions(config_path, prediction_dir, *, role='test', names=None, 
                 model_loaded=False,image_voxels_read=False,reused_prediction=True)
 
 
-def evaluate(config_path, prediction_dir, output, *, role='test', names=None):
+# 2026-12-13，N1：评价资源只作用于执行副本，原训练与预测合同保持。
+def evaluation_plan(config, max_voxels, case_count, *, cpu_threads=None, ram_bytes=None):
+    resources = deepcopy(config['resources'])
+    for name, value in (('cpu_threads', cpu_threads), ('ram_bytes', ram_bytes)):
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ValueError(name+'必须为正整数')
+    threads = resources['cpu_threads'] if cpu_threads is None else min(resources['cpu_threads'], cpu_threads)
+    limit = resources['memory_limit_bytes']
+    if ram_bytes is not None:
+        limit = ram_bytes if limit is None else min(limit, ram_bytes)
+    if type(max_voxels) is not int or max_voxels <= 0 or type(case_count) is not int or case_count <= 0:
+        raise ValueError('评价需要非空病例队列及正整数体素数')
+    fixed_bytes, case_bytes = 256*2**20, max_voxels*40
+    workspace = config['workspace_bytes']
+    if limit is not None:
+        workspace = min(workspace, limit-fixed_bytes)
+    if workspace < case_bytes:
+        raise MemoryError('完整病例评价需要至少'+str(fixed_bytes+case_bytes)+'字节；不截取评价区域')
+    workers = min(case_count, threads, workspace//case_bytes)
+    resources.update(device='cpu', gpu_count=0, min_gpus=0, gpu_ids=None, batch_layout=[1],
+        workers=0, cpu_processes=1, cpu_threads=threads, memory_limit_bytes=limit)
+    return resources, dict(fixed_bytes=fixed_bytes, case_bytes=case_bytes,
+        workspace_bytes=case_bytes*workers, planned_workers=workers)
+
+
+def evaluate(config_path, prediction_dir, output, *, role='test', names=None,
+             cpu_threads=None, ram_bytes=None):
     from ...acceleration import ResourceDemand, ResourceSession, RuntimeRequest
     from ...acceleration.legacy import SessionGuard
 
@@ -162,18 +189,25 @@ def evaluate(config_path, prediction_dir, output, *, role='test', names=None):
         image, label, _, _ = reader.read_metadata(case)
         if list(image.shape) != receipt['input_shape'] or not np.allclose(image.affine, receipt['input_affine'], atol=1e-6, rtol=0):
             raise ValueError('预测与评价原CT网格不同')
-        voxels = max(voxels, int(np.prod(image.shape)))
+        voxels = max(voxels, prod(int(length) for length in image.shape))
     identity = digest(dict(contract=checked['contract'],
         receipts=[item['identity'] for _,item in records], metric='independent-binary-known-dice-v1'))
-    resources = deepcopy(config['resources'])
-    resources.update(device='cpu', gpu_count=0, min_gpus=0, batch_layout=[1], workers=0, cpu_processes=1)
-    workers = min(len(records),resources['cpu_threads'],max(1,config['workspace_bytes']//(voxels*40)))
-    demand = ResourceDemand(fixed_bytes=256*2**20, workspace_bytes=voxels*40*workers,
-        cpu_slots=resources['cpu_threads'], gpu_count=0, local_batches=[1])
+    resources, plan = evaluation_plan(config, voxels, len(records),
+        cpu_threads=cpu_threads, ram_bytes=ram_bytes)
+    demand = ResourceDemand(fixed_bytes=plan['fixed_bytes'], workspace_bytes=plan['workspace_bytes'],
+        cpu_slots=resources['cpu_threads'], allow_partial_cpu=True, gpu_count=0, local_batches=[1])
     request = RuntimeRequest(str(target), 'voxtell_evaluate', Path(config['work_root'])/'resources',
                              target.parent, resources, demand)
     with operation_lock(target.parent), ResourceSession(request) as session:
         with SessionGuard(session.handle) as guard:
+            workers = min(plan['planned_workers'], session.cpu_slots,
+                (session.capacity-plan['fixed_bytes'])//plan['case_bytes'])
+            if workers < 1:
+                raise MemoryError('实际获准额度不足以评价一个完整病例')
+            execution = dict(device='cpu', gpu_count=0, model_loaded=False,
+                native_environment=checked['native_environment'], requested_cpu_threads=resources['cpu_threads'],
+                applied_cpu_slots=session.cpu_slots, workers=workers, planned_ram_limit_bytes=resources['memory_limit_bytes'],
+                admitted_bytes=session.capacity, case_workspace_bytes=plan['case_bytes'])
             verified = {}
             for case, receipt in records:
                 verify_file(case['image'],case['sha256']['image'],verified,guard.checkpoint)
@@ -187,16 +221,16 @@ def evaluate(config_path, prediction_dir, output, *, role='test', names=None):
                 previous = read_json(target)
                 if previous['identity'] != identity:
                     raise FileExistsError('已有评价对应不同输入，保留原文件')
-                return dict(previous, reused=True)
+                return dict(previous, reused=True, evaluation_execution=dict(execution, metric_computation_executed=False))
             def evaluate_case(record):
                 case,receipt = record
                 mark = monotonic()
                 image, reference, _, _ = reader.read_metadata(case)
-                with guard.admit(int(np.prod(image.shape))*40, label='voxtell_independent_binary_dice') as ticket:
+                with guard.admit(prod(int(length) for length in image.shape)*40, label='voxtell_independent_binary_dice') as ticket:
                     if ticket is None:
                         raise InterruptedError('评价资源已取消')
                     counts = case_counts(case, receipt, directory/case['case_id'],
-                                        max_bytes=session.capacity, boundary=guard.checkpoint,verified_files=verified)
+                                        max_bytes=plan['case_bytes'], boundary=guard.checkpoint,verified_files=verified)
                 return dict(case_id=case['case_id'], classes=counts,
                     skipped_unknown_classes=case['unknown_classes'], seconds=monotonic()-mark)
             with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -213,5 +247,6 @@ def evaluate(config_path, prediction_dir, output, *, role='test', names=None):
                 input_extent='source_array_roi' if technical and 'roi' in config['experiment']['technical'] else 'source_full_volume',
                 technical=technical, cohort_scope='selected_technical_cases' if technical else 'formal_frozen_cohort',
                 role_selection='full' if names is None else 'subset', source_role=role, macro_mean_dice=macro)
+            result['evaluation_execution'] = dict(execution, metric_computation_executed=True)
             write_json(target, result)
             return result

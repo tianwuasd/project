@@ -16,7 +16,7 @@ import yaml
 
 from ..artifacts.store import digest,file_digest,read_json,write_json
 from ..config import DEFAULTS,_merge,validate_resources
-from ..observability.events import Stage,event
+from ..observability.events import Stage,event,local_log_enabled
 from ..observability.progress import console_progress
 from ..training.memory_guard import MemoryGuard
 from ..training.resources import resource_lease,layout,register_member,close_members,host_capacity,process_vram,record_peaks
@@ -306,13 +306,23 @@ def numa_affinity(gpu,common):
     return dict(applied=bool(applied),node=node,pci_bus_id=bus,before=sorted(before),after=sorted(os.sched_getaffinity(0)))
 
 
+# 2026-12-13，N1：控制端捕获模式保留继承的标准输出和标准错误。
+@contextmanager
+def rank_output(root, rank):
+    if local_log_enabled():
+        yield
+    else:
+        with (root/f'rank{rank}.log').open('a',encoding='utf-8') as log,redirect_stdout(log),redirect_stderr(log):
+            yield
+
+
 def rank_entry(rank,payload,common,allocation,gate,port):
     payload = deepcopy(payload)
     execution = {key:value for key,value in common['resources'].items() if key != 'technical_cpu'}
     payload['config']['execution'] = dict(execution,workers=sum(allocation['supply']['workers']))
     payload['config']['execution']['cache_bytes'] = allocation['supply']['cache_bytes'][rank]
     root = Path(payload['config']['run_dir'])/payload['stage']
-    with (root/f'rank{rank}.log').open('a',encoding='utf-8') as log,redirect_stdout(log),redirect_stderr(log), \
+    with rank_output(root,rank), \
             Stage(root,'model_worker',heartbeat_seconds=common['logging']['heartbeat_seconds'],
                   model=payload['config']['model'],rank=rank,operation=payload.get('operation','train')), \
             model_memory(common) as memory:
@@ -450,7 +460,7 @@ def _run_workers(payload,common,allocation):
     project = Path(__file__).resolve().parents[3]
     keep = {'PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','USERPROFILE','APPDATA','LOCALAPPDATA',
         'PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','SYSTEMDRIVE','NUMBER_OF_PROCESSORS','USERNAME','USER','LOGNAME',
-        'GLOO_SOCKET_IFNAME','XDG_STATE_HOME','CHD_Q3_VOLUME_LOCK_ROOT'}
+        'GLOO_SOCKET_IFNAME','XDG_STATE_HOME','CHD_Q3_VOLUME_LOCK_ROOT','CHD_Q3_LOCAL_LOG'}
     if payload['config'].get('q3_check') is not None:
         keep.update(('NCCL_SOCKET_IFNAME','NCCL_IB_DISABLE','NCCL_SHM_DISABLE',
                      'CHD_Q3_CHECK_SOCKET','CHD_Q3_CHECK_STAGE'))

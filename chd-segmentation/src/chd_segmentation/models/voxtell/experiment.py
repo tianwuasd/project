@@ -309,8 +309,13 @@ def check(config, *, action='inspect', names=None, role=None):
         raise ValueError('实验设备与公共准入不同')
     backend = inspect_backend(config['backend_root'], native['model_dir'], native['assets']['bank']['path'],
                               checkpoint_path=native['assets']['checkpoint']['path'])
-    from .backend import check_native_environment
-    native_environment = check_native_environment(config, native['training'])
+    if action == 'evaluate':
+        native_environment = dict(checked=False, cuda_runtime_precheck_executed=False,
+            reason='cpu_metric_evaluation_without_model_execution', evaluation_device='cpu',
+            model_loaded=False)
+    else:
+        from .backend import check_native_environment
+        native_environment = check_native_environment(config, native['training'])
     if Path(native['assets']['plans']['path']).resolve() != (Path(native['model_dir'])/'plans.json').resolve():
         raise ValueError('实际模型目录的plans与合同不同')
     targets = target_spec('imagechd', [dict(class_id=item['class_id'],prompt=item['prompt']) for item in config['targets']])

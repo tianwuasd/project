@@ -48,6 +48,8 @@ def main(argv=None):
         evaluation.add_argument('--'+name, required=True)
     evaluation.add_argument('--role', choices=('validation', 'test'), default='test')
     evaluation.add_argument('--case', action='append', help='技术子集评价；省略时要求当前角色的完整冻结队列')
+    evaluation.add_argument('--cpu-threads', type=int, help='CPU评价线程上限，实际并发服从资源准入')
+    evaluation.add_argument('--ram-bytes', type=int, help='CPU评价规划内存上限，单位字节；整组硬限额由宿主启动器执行')
     verification = commands.add_parser('verify-predictions',help='只读核对完整预测合同及所有病例，成功后可直接评价')
     for name in ('config','prediction-dir'):
         verification.add_argument('--'+name,required=True)
@@ -80,7 +82,8 @@ def main(argv=None):
         result = verify_predictions(args.config,args.prediction_dir,role=args.role,names=args.case,checkpoint=args.checkpoint)
     elif args.command == 'evaluate':
         from .experiment_evaluation import evaluate
-        result = evaluate(args.config, args.prediction_dir, args.output, role=args.role, names=args.case)
+        result = evaluate(args.config, args.prediction_dir, args.output, role=args.role, names=args.case,
+                          cpu_threads=args.cpu_threads, ram_bytes=args.ram_bytes)
     elif args.command == 'inspect-backend':
         result = inspect_backend(args.backend_root, args.model_dir, args.embedding_bank, checkpoint_path=args.checkpoint)
     elif args.command == 'inspect-patients':

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from functools import wraps
 import json
 import os
+import sys
 from pathlib import Path
 import threading
 from time import perf_counter
@@ -44,10 +45,21 @@ def _event_lock(path):
         guard.release()
 
 
+# 2026-12-13，N1：显式诊断运行由控制端接管应用日志，默认文件行为保持。
+def local_log_enabled():
+    value = os.environ.get('CHD_Q3_LOCAL_LOG')
+    if value not in (None, '1'):
+        raise ValueError('CHD_Q3_LOCAL_LOG仅允许显式值1或不设置')
+    return value == '1'
+
+
 def event(directory, kind, console=True, **fields):
     record = {"time_utc": datetime.now(timezone.utc).isoformat(), "pid": os.getpid(), "event": kind, **fields}
     line = json_dumps(record,
                       ensure_ascii=False, allow_nan=False) + "\n"
+    if local_log_enabled():
+        print(line, end="", file=sys.stderr, flush=True)
+        return
     if directory is not None:
         path = Path(directory) / "events.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
