@@ -310,11 +310,19 @@ def verify_storage_mounts():
     if (storage != Path(prepared["storage"]["root"]) or storage.resolve(strict=True) != storage
             or BASE/"data/chd-segmentation/preprocessed" not in storage.parents):
         raise PermissionError("预处理登记目录与原准备清单不符")
+    parent = storage.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+            or parent.st_gid != os.getgid() or stat.S_IMODE(parent.st_mode) != 0o775
+            or f"{parent.st_dev}:{parent.st_ino}" != os.environ["SANDBOX_STORAGE_ID"]):
+        raise PermissionError("原登记父目录身份或权限变化")
     permitted = {".run.lock", "references.json"}
     for name in permitted:
         info = (storage/name).lstat()
+        # 引用表由正式写入器原子替换，锁文件则必须始终为同一对象。
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
-                or info.st_mode & 0o022 or (name == ".run.lock" and info.st_size)):
+                or info.st_gid != os.getgid() or stat.S_IMODE(info.st_mode) not in (0o600,0o640,0o644,0o664)
+                or (name == ".run.lock" and (info.st_size or
+                    f"{info.st_dev}:{info.st_ino}" != os.environ["SANDBOX_RUN_LOCK_ID"]))):
             raise PermissionError("引用登记或锁的身份不符")
     entries = []
     for child in sorted(storage.iterdir()):
@@ -332,6 +340,12 @@ def verify_storage_mounts():
 
 
 def run_stages(plan, root, deadline, completed):
+    for directory, key in ((root, "SANDBOX_JOB_ID"), (Path(__file__).resolve().parents[1], "SANDBOX_RUNNER_ID")):
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o700
+                or f"{info.st_dev}:{info.st_ino}" != os.environ[key]):
+            raise PermissionError("独立任务或控制器目录身份变化")
     storage = verify_storage_mounts()
     for name in ("work","ipc","admission"):
         (root/name).mkdir(mode=0o700)
