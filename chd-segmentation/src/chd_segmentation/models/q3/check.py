@@ -14,41 +14,58 @@ from ...acceleration import ResourceSession,ResourceDemand,RuntimeRequest
 from ...acceleration.remote import RemoteHandle,RemoteSession
 from ...artifacts.store import digest,file_digest,read_json,write_json
 from ...preprocessing.prepare import load_prepared
-from .check_protocol import PROTOCOL,SCOPE,STAGES,WORLD,identity,stage_receipt,AttemptLedger
+from .check_protocol import PROTOCOL,SCOPE,PREPARE_SCOPE,STAGES,WORLD,identity,stage_receipt,AttemptLedger,permitted_stages
 
 
 COURSE = Path('/data4/zhangruichen/course/chd-segmentation')
 PREPARED = COURSE/'configs/ImageCHD-Q-R2_fold0/prepared.json'
 
 
-def validate_plan(plan,prepared_path):
+# 2026-12-13，N1：显式CPU准备与原完整诊断分别验证，资源候选不使用虚构设备。
+def validate_plan_schema(plan, *, stage=None):
     fields = {'protocol','job','root','code','registry','allowed','memory_bytes','cpus',
         'min_free_mib','seconds','case_a','case_b','runner_sha'}
-    if set(plan)!=fields or plan['protocol']!=PROTOCOL or not re.fullmatch(r'q3-[a-f0-9]{32}',plan['job']):
+    if (not isinstance(plan,dict) or set(plan) not in (fields,fields|{'operation'}) or
+            plan['protocol']!=PROTOCOL or not re.fullmatch(r'q3-[a-f0-9]{32}',plan['job'])):
         raise ValueError('两例诊断计划字段、协议或job无效')
-    if Path(plan['root'])!=COURSE/plan['job'] or Path(prepared_path).resolve()!=PREPARED:
-        raise ValueError('诊断必须使用独立job根与原r2完整prepared')
+    prepare_only = 'operation' in plan
+    if prepare_only and plan['operation']!='prepare':
+        raise ValueError('显式operation仅支持prepare')
+    if stage is not None and (stage not in STAGES or prepare_only and stage!='prepare'):
+        raise ValueError('实际阶段不属于计划批准的操作')
     for key,minimum,maximum in (('cpus',2,16),('memory_bytes',2**30,96636764160),
-                                ('min_free_mib',1,262144),('seconds',1,7200)):
+                                ('min_free_mib',0 if prepare_only else 1,262144),('seconds',1,7200)):
         if type(plan[key]) is not int or not minimum<=plan[key]<=maximum:
             raise ValueError('诊断资源或时间范围无效：'+key)
-    if (not isinstance(plan['allowed'],list) or len(set(plan['allowed']))!=len(plan['allowed']) or
-            len(plan['allowed'])<2 or any(not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',v) for v in plan['allowed'])):
+    if prepare_only:
+        if plan['allowed']!=[] or plan['min_free_mib']!=0:
+            raise ValueError('CPU准备计划必须明确allowed为空且min_free_mib为0')
+    elif (not isinstance(plan['allowed'],list) or len(plan['allowed'])<2 or
+            any(not isinstance(value,str) or not re.fullmatch(r'GPU-[0-9a-fA-F-]{36}',value) for value in plan['allowed']) or
+            len(set(plan['allowed']))!=len(plan['allowed'])):
         raise ValueError('诊断需要至少两张不同的获准物理GPU UUID候选')
     if plan['case_a']==plan['case_b'] or any(not re.fullmatch(r'ct_[0-9]+',plan[k]) for k in ('case_a','case_b')):
         raise ValueError('诊断需要原A/B两例不同的受控病例')
+    if not re.fullmatch(r'[a-f0-9]{40}',plan['runner_sha']):
+        raise ValueError('沙盒控制器必须固定Git提交')
+    return prepare_only
+
+
+def validate_plan(plan,prepared_path,*,stage=None):
+    validate_plan_schema(plan,stage=stage)
+    if Path(plan['root'])!=COURSE/plan['job'] or Path(prepared_path).resolve()!=PREPARED:
+        raise ValueError('诊断必须使用独立job根与原r2完整prepared')
     for key in ('registry','code'):
         path = Path(plan[key])
         if not path.is_absolute() or path.resolve()!=path:
             raise ValueError('诊断路径须为规范绝对路径：'+key)
-    if not re.fullmatch(r'[a-f0-9]{40}',plan['runner_sha']):
-        raise ValueError('沙盒控制器必须固定Git提交')
 
 
 def configuration(plan,prepared_path,stage):
     if stage not in STAGES:
         raise ValueError('两例诊断阶段无效')
-    validate_plan(plan,prepared_path)
+    validate_plan(plan,prepared_path,stage=stage)
+    prepare_only = plan.get('operation')=='prepare'
     code = Path(__file__).resolve().parents[4]
     if code!=Path(plan['code']) or read_json(code/'.snapshot.json').get('modified') is not False:
         raise ValueError('诊断入口须来自计划固定的已审定且无修改源码快照')
@@ -65,13 +82,16 @@ def configuration(plan,prepared_path,stage):
         raise ValueError('受控选例不属于原冻结A/B组')
     check = dict(protocol=PROTOCOL,job=plan['job'],root=plan['root'],case_a=plan['case_a'],
         case_b=plan['case_b'],prepared_identity=prepared['identity'],groups_sha256=file_digest(saved['groups']))
+    if prepare_only:
+        check['operation'] = 'prepare'
     root = Path(plan['root'])/'work'
     run = root/'run'
     template = Path(__file__).resolve().parents[4]/'configs/models/q3_a_l1.yaml'
     values = {key:deepcopy(saved[key]) for key in ('seed','groups','accumulation','input_source',
         'dependency_root','training_cache','cpu_preparation','logging')}
     # 使用已发布ImageCHD L1接入配方中的可用监督通道，保留六地标输出及原候选定义。
-    values.update(q3_check=check,technical=False,precision='fp32',tf32=False,cudnn_benchmark=False,
+    values.update(q3_check=check,technical=False,precision='fp32',
+        tf32=None if prepare_only else False,cudnn_benchmark=None if prepare_only else False,
         run_dir=str(run),work_root=str(root),pretrained=None,threads=plan['cpus'],
         parents=dict(base=str(COURSE/'runs/ImageCHD-Q-R2_fold0/base/best.pt'),
                      localizer=str(run/'localizer/latest.pt')),
@@ -81,10 +101,10 @@ def configuration(plan,prepared_path,stage):
         prepared_cache=dict(enabled=True,root=str(root/'cache'),cleanup_after_training=False),
         execution={**saved['execution'], 'memory_policy':'shared_host_95','memory_burst':False,
             'memory_limit_bytes':plan['memory_bytes']*9//10,'memory_margin_fraction':0.,
-            'share':False,'gpu_ids':None,'gpu_count':1 if stage=='predict' else 2,
-            'min_gpus':1 if stage=='predict' else 2,'cpu_threads':plan['cpus'],'cpu_processes':1,
+            'share':False,'gpu_ids':None,'gpu_count':1 if prepare_only or stage=='predict' else 2,
+            'min_gpus':None if prepare_only else 1 if stage=='predict' else 2,'cpu_threads':plan['cpus'],'cpu_processes':1,
             'batch_layout':None,'workers':0,'wait_seconds':plan['seconds']},
-        device='cuda',distributed_backend='nccl')
+        device='cpu' if prepare_only else 'cuda',distributed_backend=None if prepare_only else 'nccl')
     # 由模板保持全部Q3科学字段，仅明确本批外部父来源。
     import yaml
     settings = yaml.safe_load(template.read_text(encoding='utf-8'))['q3']
@@ -101,7 +121,7 @@ def _remote(config,stage=None):
     check = identity(config)
     current = os.environ.get('CHD_Q3_CHECK_STAGE')
     socket = os.environ.get('CHD_Q3_CHECK_SOCKET')
-    if check is None or current not in STAGES or stage is not None and current!=stage:
+    if check is None or current not in permitted_stages(check) or stage is not None and current!=stage:
         raise PermissionError('诊断入口缺少受控阶段及job身份')
     expected = str(Path(check['root'])/'ipc'/current/'rpc.sock')
     if socket!=expected:
@@ -219,6 +239,8 @@ def _receipt_path(config,stage):
 def inspect(plan,prepared_path):
     config,prepared = configuration(plan,prepared_path,'prepare')
     check = identity(config)
+    if check.get('operation')=='prepare':
+        return inspect_preparation(plan,config,prepared)
     names = (check['case_a'],check['case_b'])
     entries = prepared['storage']['cases']
     shapes = {name:list(entries[name]['shape_czyx'][1:]) for name in names}
@@ -273,6 +295,45 @@ def inspect(plan,prepared_path):
     return result
 
 
+def inspect_preparation(plan,config,prepared):
+    from .prepare import preparation_plan
+    stages = preparation_plan(config,prepared)
+    rows = [row for current in stages for row in current['cases']]
+    pooled_payload = sum(row['image_payload_bytes']+row['target_payload_bytes'] for row in rows)
+    # 两个阶段各写图像缓存，定位器阶段另写监督缓存；组件映射仅需同时容纳一个A病例。
+    payloads = len(rows)+sum(row['stage']=='localizer' for row in rows)
+    cache = 2*pooled_payload+payloads*8*2**20
+    components = max((row['source_voxels']*8+64*2**20 for row in rows if row['stage']=='localizer'),default=0)
+    metadata = 16*2**20
+    code = Path(plan['code'])
+    record = read_json(code/'.snapshot.json')
+    if record.get('modified') is not False:
+        raise ValueError('CPU准备执行需要已审定且无修改的真实源码快照')
+    files = [code/name for name in record['files']]
+    check = identity(config)
+    return dict(protocol=PROTOCOL,job=check['job'],operation='prepare',scope=PREPARE_SCOPE,
+        q3_check=check,model_initializations=0,voxel_reads=0,gpus_requested=0,files_written=0,
+        preparation_stages=stages,
+        budget=dict(memory_group_bytes=plan['memory_bytes'],grant_limit_bytes=plan['memory_bytes']*9//10,
+            cpus=plan['cpus'],training_gpu_count=0,prediction_gpu_count=0,training_shares=[],
+            preprocessed_image_cases=len(rows),preprocessed_label_cases=sum(row['stage']=='localizer' for row in rows),
+            preprocessed_image_voxels=sum(row['source_voxels'] for row in rows),
+            preprocessed_label_voxels=sum(row['source_voxels'] for row in rows if row['stage']=='localizer'),
+            attempts_total=0,attempt_limits={},global_updates=0,accumulated_case_fields=0,
+            checkpoint_commits=0,checkpoint_names=0,l1_training_forwards=0,l1_training_backwards=0,
+            frozen_locator_forwards_max=0,local_training_forwards=0,local_training_backwards=0,
+            prediction_local_forwards_max=0,coarse_window_batch=0,coarse_volume_passes_max=0,
+            coarse_window_forwards_max=0,model_initializations=0,model_forwards=0,oom_retries=0,
+            pending_checkpoints_max=0,work_files_estimate_max=256,
+            work_disk_estimate_bytes=cache+components+metadata,checkpoint_file_bound_bytes=0,
+            checkpoint_peak_bytes=0,cache_bound_bytes=cache,component_bound_bytes=components,
+            prediction_bound_bytes=0,metadata_and_receipt_allowance_bytes=metadata,application_text_log_bytes=0),
+        source=dict(sha=record['sha'],digest=record['digest'],files=len(files),bytes=sum(path.stat().st_size for path in files)),
+        storage=dict(root=prepared['storage']['root'],operational_files=['.run.lock','references.json','references.json.pending']),
+        weights_loaded=0,independent_effect=False,training_complete=False,
+        uncertainty='估计只包括两例CPU图像池化、监督缓存及临时组件映射；不包括源码或Git峰值，实际压缩与文件数量仍需本批记录')
+
+
 def require_previous(config,stage):
     previous = dict(localizer='prepare',local='localizer',resume='local',predict='resume',evaluate='predict').get(stage)
     if previous is None:
@@ -317,7 +378,6 @@ def run(plan_path,prepared_path,stage):
     if destination.exists():
         raise FileExistsError('诊断阶段已登记，禁止重设尝试或重复计算')
     root = Path(check['root'])/'work'
-    from ..workflow import train
     if stage=='prepare':
         ledger = AttemptLedger(config)
         if ledger.path.exists():
@@ -332,7 +392,11 @@ def run(plan_path,prepared_path,stage):
             if current['selected_case_ids']!=[expected] or len(current['cases'])!=1:
                 raise ValueError('CPU准备未按原A/B单例完成')
         facts = dict(models_loaded=0,gpus_requested=0,prepared_stages=result['stages'])
+        if check.get('operation')=='prepare':
+            facts.update(operation='prepare',device='cpu',model_forwards=0,optimizer_updates=0,
+                checkpoint_commits=0,training_complete=False)
     elif stage in ('localizer','local','resume'):
+        from ..workflow import train
         current = 'local' if stage=='resume' else stage
         if stage in ('local','resume'):
             locator = read_json(_receipt_path(config,'localizer'))

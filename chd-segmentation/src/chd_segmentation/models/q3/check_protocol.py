@@ -9,6 +9,7 @@ from ...artifacts.store import digest,file_digest,read_json,write_json
 
 PROTOCOL = 'q3-ab-smoke-v1'
 SCOPE = 'q3_diagnostic'
+PREPARE_SCOPE = 'q3_cpu_preparation'
 STAGES = ('prepare','localizer','local','resume','predict','evaluate')
 UPDATES = {'localizer':1,'local':2}
 WORLD = {'prepare':1,'localizer':2,'local':2,'resume':2,'predict':1,'evaluate':1}
@@ -17,7 +18,8 @@ MODEL_BYTES = 2**30
 
 def capsule(value):
     fields = {'protocol','job','root','case_a','case_b','prepared_identity','groups_sha256'}
-    if not isinstance(value,dict) or set(value)!=fields or value['protocol']!=PROTOCOL:
+    if (not isinstance(value,dict) or set(value) not in (fields,fields|{'operation'}) or
+            'operation' in value and value['operation']!='prepare' or value['protocol']!=PROTOCOL):
         raise ValueError('Q3两例诊断身份字段或协议无效')
     if not isinstance(value['job'],str) or not re.fullmatch(r'q3-[a-f0-9]{32}',value['job']):
         raise ValueError('Q3诊断job需要独立的32位随机标识')
@@ -29,6 +31,10 @@ def capsule(value):
     if not root.is_absolute() or root.name!=value['job'] or root.resolve()!=root:
         raise ValueError('Q3诊断根必须为与job对应的规范绝对路径')
     return dict(value)
+
+
+def permitted_stages(check):
+    return ('prepare',) if capsule(check).get('operation')=='prepare' else STAGES
 
 
 def identity(config):
@@ -48,6 +54,11 @@ def configure(config):
             config.get('accumulation')!=4 or config.get('patch')!=128 or config.get('local_size')!=128 or
             config.get('precision')!='fp32' or config.get('resume_budget')):
         raise ValueError('两例诊断需要原正式输入、Q3-A/L1有界128、FP32及原全局累积4')
+    if check.get('operation')=='prepare' and (
+            config.get('device')!='cpu' or config.get('distributed_backend') is not None or
+            config.get('execution',{}).get('cpu_processes')!=1 or config['execution'].get('gpu_ids') is not None or
+            config['execution'].get('gpu_count')!=1 or config['execution'].get('min_gpus') is not None):
+        raise ValueError('独立CPU准备需要单CPU进程、空GPU候选及无分布式后端')
     root = Path(check['root'])/'work'
     for key in ('run_dir','work_root','attempt_ledger'):
         path = Path(config[key]) if config.get(key) else None
@@ -77,6 +88,10 @@ def selected(config,prepared,groups,stage):
 
 
 def require_checkpoint(state,expected=None,*,stage=None):
+    if (expected is not None and capsule(expected).get('operation')=='prepare' or
+            any(isinstance(check,dict) and check.get('operation')=='prepare'
+                for check in (state.get('q3_check'),state.get('config',{}).get('q3_check')))):
+        raise ValueError('独立CPU准备身份不能创建、恢复或消费训练检查点')
     actual = state.get('q3_check')
     nested = state.get('config',{}).get('q3_check')
     if actual is None and nested is None and state.get('scope')!=SCOPE:
@@ -124,7 +139,8 @@ def mark_checkpoint(state,config):
 
 
 def scope(config,prepared):
-    return SCOPE if identity(config) is not None else prepared['scope']
+    check = identity(config)
+    return (PREPARE_SCOPE if check.get('operation')=='prepare' else SCOPE) if check is not None else prepared['scope']
 
 
 class AttemptLedger:
@@ -135,6 +151,8 @@ class AttemptLedger:
         self.path = Path(config['attempt_ledger'])
 
     def limits(self):
+        if self.check.get('operation')=='prepare':
+            return dict(total_limit=0,stage_limits={})
         return dict(total_limit=3,stage_limits=dict(q_localizer=1,q_local=2))
 
     def read(self):
@@ -142,7 +160,7 @@ class AttemptLedger:
         if state.get('q3_check')!=self.check or state.get('limits')!=self.limits():
             raise ValueError('诊断尝试台账来源或批准上限不同')
         rows = state['attempts']
-        if len(rows)>3 or any(row['stage'] not in self.limits()['stage_limits'] for row in rows):
+        if len(rows)>self.limits()['total_limit'] or any(row['stage'] not in self.limits()['stage_limits'] for row in rows):
             raise ValueError('诊断尝试记录超出阶段范围')
         for stage,limit in self.limits()['stage_limits'].items():
             if sum(row['stage']==stage for row in rows)>limit:
@@ -153,7 +171,7 @@ class AttemptLedger:
         with FileLock(str(self.path)+'.lock',timeout=0):
             state = self.read()
             limits = self.limits()
-            if stage not in limits['stage_limits'] or len(state['attempts'])>=3 or sum(
+            if stage not in limits['stage_limits'] or len(state['attempts'])>=limits['total_limit'] or sum(
                     row['stage']==stage for row in state['attempts'])>=limits['stage_limits'][stage]:
                 raise RuntimeError('诊断尝试额度已耗尽，失败与空监督尝试均不重试')
             number = len(state['attempts'])+1
@@ -175,10 +193,13 @@ class AttemptLedger:
 
 def stage_receipt(check,stage,**facts):
     check = capsule(check)
-    if stage not in STAGES:
-        raise ValueError('Q3诊断阶段无效')
-    result = dict(protocol=PROTOCOL,scope=SCOPE,job=check['job'],stage=stage,
+    if stage not in permitted_stages(check):
+        raise ValueError('Q3阶段不属于本次明确批准的操作')
+    current_scope = PREPARE_SCOPE if check.get('operation')=='prepare' else SCOPE
+    result = dict(protocol=PROTOCOL,scope=current_scope,job=check['job'],stage=stage,
                   diagnostic_identity=digest(check),independent_effect=False)
+    if check.get('operation')=='prepare':
+        result['operation'] = 'prepare'
     if any(result[key]!=facts[key] for key in result.keys() & facts.keys()):
         raise ValueError('阶段凭据不能覆盖固定诊断身份')
     result.update(facts)

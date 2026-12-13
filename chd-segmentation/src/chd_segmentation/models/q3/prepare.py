@@ -42,6 +42,40 @@ def selected_cases(config,prepared,stage,case_ids):
     return [name for name in permitted if name in case_ids]
 
 
+# 2026-12-13，N1：准备预算与实际准备共用同一网格和工作集尺寸。
+def preparation_case_plan(shape,settings,stage):
+    if stage not in ('localizer','local'):
+        raise ValueError('CPU准备只支持定位器及局部输入准备')
+    pooled_shape = tuple(grid(shape,settings))
+    voxels, cells = math.prod(int(n) for n in shape),math.prod(int(n) for n in pooled_shape)
+    image_bytes = cells*8
+    target_bytes = cells*108 if stage=='localizer' else 0
+    return dict(stage=stage,shape_zyx=[int(n) for n in shape],pooled_shape_zyx=list(pooled_shape),
+        source_voxels=voxels,pooled_voxels=cells,image_payload_bytes=image_bytes,
+        target_payload_bytes=target_bytes,image_admission_bytes=image_bytes+16*2**20,
+        target_admission_bytes=target_bytes+16*2**20 if target_bytes else 0,
+        image_cache_reserve_bytes=image_bytes+2**20,
+        target_cache_reserve_bytes=target_bytes+2**20 if target_bytes else 0)
+
+
+def preparation_plan(config,prepared):
+    config = preparation_config(config)
+    stages = []
+    for current in ('localizer','local'):
+        if not enabled(config,current):
+            raise ValueError('CPU准备计划需要启用实际压缩准备流程')
+        rows = []
+        for name in selected_cases(config,prepared,current,None):
+            shape = prepared['storage']['cases'][name]['shape_czyx']
+            if len(shape)!=4 or any(type(n) is not int or n<1 for n in shape):
+                raise ValueError('CPU准备元数据必须包含四维正整数shape_czyx')
+            rows.append(dict(case_id=name,**preparation_case_plan(shape[1:],config['localizer'],current)))
+        if not rows:
+            raise ValueError('CPU准备阶段不能没有原分组病例')
+        stages.append(dict(stage=current,cases=rows,models_loaded=0,gpus_requested=0))
+    return stages
+
+
 def prepare(config,prepared_path,stage,*,case_ids=None,diagnostic_path=None):
     from ..workflow import load_prepared,selected_prepared
     from ..offline import model_storage_lease
@@ -140,13 +174,13 @@ def run(config,prepared,stage,*,case_ids=None):
                 entry = source.open(name,with_label=stage=='localizer',with_locations=False)
                 open_seconds = perf_counter()-start
                 shape = tuple(entry['image'].shape[1:])
-                voxels = math.prod(shape)
-                cells = math.prod(grid(entry['image'].shape[1:],config['localizer']))
+                planned = preparation_case_plan(shape,config['localizer'],stage)
+                voxels,cells = planned['source_voxels'],planned['pooled_voxels']
                 began_pool = perf_counter()
-                with guard.admit(cells*8+16*2**20,label='q3_cpu_prepared_image') as ready:
+                with guard.admit(planned['image_admission_bytes'],label='q3_cpu_prepared_image') as ready:
                     if ready is None:
                         raise InterruptedError('Q3 CPU准备已取消')
-                    value = cache.pool_cache.get(entry,lambda:pooled(entry,config,guard,stage),cells*8+2**20)
+                    value = cache.pool_cache.get(entry,lambda:pooled(entry,config,guard,stage),planned['image_cache_reserve_bytes'])
                     del value
                 pool_seconds = perf_counter()-began_pool
                 payloads = dict(image=cache.pool_cache.last_observation)
@@ -155,8 +189,8 @@ def run(config,prepared,stage,*,case_ids=None):
                     began_target = perf_counter()
                     labels = CanonicalLabelArray(entry['label'],entry['unknown_classes'],native)
                     entry = dict(entry,label=labels,unknown_classes=labels.unknown_classes)
-                    with guard.admit(cells*108+16*2**20,label='q3_cpu_prepared_target'):
-                        value = cache.cache.get(entry,lambda:targets(entry,rows[name],config,guard,stage,references),cells*108+2**20)
+                    with guard.admit(planned['target_admission_bytes'],label='q3_cpu_prepared_target'):
+                        value = cache.cache.get(entry,lambda:targets(entry,rows[name],config,guard,stage,references),planned['target_cache_reserve_bytes'])
                         del value
                     target_seconds = perf_counter()-began_target
                     payloads['targets'] = cache.cache.last_observation
