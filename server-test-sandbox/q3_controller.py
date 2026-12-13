@@ -280,9 +280,14 @@ def main():
     completed = []
     try:
         expected = Path(os.environ["CHD_Q3_VOLUME_LOCK_ROOT"])/f"q3-evaluation-{root.stat().st_dev}.lock"
-        if lock != expected or not lock.is_relative_to(BASE) or lock.resolve(strict=True) != lock:
+        home_lock = Path("/home") / BASE.name / ".local/state/chd-segmentation/locks/q3-evaluation-2128.lock"
+        if (lock != expected or ".." in lock.parts or not (lock.is_relative_to(BASE) or lock == home_lock)
+                or lock.resolve(strict=True) != lock):
             raise PermissionError("卷锁身份与本批工作卷不符")
         info = lock.lstat()
+        if lock == home_lock and (os.environ.get("SANDBOX_LOCK_ID") != f"{info.st_dev}:{info.st_ino}"
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise PermissionError("挂载的卷锁与预检对象不一致")
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size
                 or info.st_uid != os.getuid() or info.st_mode & 0o077):
             raise PermissionError("原卷锁文件的类型、权限或内容不符")
