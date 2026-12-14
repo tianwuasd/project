@@ -26,6 +26,8 @@ Quick guide:
 | Elsevier / Scopus / ScienceDirect | pybliometrics config | [dev.elsevier.com](https://dev.elsevier.com/) | Depends on API entitlement |
 | Firecrawl (publisher pages, PDF text) | `FIRECRAWL_API_KEY` | [firecrawl.dev](https://www.firecrawl.dev/?utm_source=nature-skills&utm_medium=integration) | 1,000 credits/month on the free plan |
 | SpecStream Extract (publisher pages, PDF, Word and Excel text) | `SPECSTREAM_API_KEY` | [specstream.ai](https://specstream.ai/extract-api?utm_source=nature-skills&utm_medium=integration) | $10 of credit at sign-up, no card |
+| WebRouter (publisher pages, PDF text, web search) | none | [github.com/Nimbleway/webrouter](https://github.com/Nimbleway/webrouter) | No key or account; uses free keyless readers and search |
+| SearchApi (Google Scholar results as JSON) | `SEARCHAPI_API_KEY` | [searchapi.io](https://www.searchapi.io/docs/google-scholar) | 100 free requests at sign-up, no card |
 
 Set Semantic Scholar / NCBI keys via `export` or `.env` file. Elsevier keys are read from the local pybliometrics config, normally `~/.config/pybliometrics.cfg`; do not copy API keys into this plugin.
 
@@ -94,6 +96,57 @@ curl -s https://api.specstream.ai/v1/extract \
 ```
 
 The URLs are sent to the SpecStream API. A page read costs $0.0008 ($0.80 per 1,000), a PDF counts as one page whatever its length, and a page that gives no text is not charged. Each item of `data.results` has a `status`; use the text only when it is `ok`. `read_from` is `live` for the page as it is now, or `archive` when the text comes from SpecStream's stored copy, dated by `captured_at`; report that date with anything taken from it. Run the same check on the output: it must hold the abstract or article body, otherwise continue with the other tools and report the gap.
+
+With no API key at all, WebRouter can read the same pages. `uvx webrouter extract` (needs [uv](https://docs.astral.sh/uv/); `pip install webrouter` also works) sends the URL to a free keyless reader and prints JSON with the page as Markdown:
+
+```bash
+uvx webrouter extract https://www.science.org/doi/10.1126/science.abj8754 \
+  | jq -r '.documents[0].content' > page.md
+```
+
+For an open-access PDF, or when the output lacks the abstract, choose the Jina reader:
+
+```bash
+uvx webrouter extract -p jina https://www.nature.com/articles/s41586-021-03819-2.pdf \
+  | jq -r '.documents[0].content' > page.md
+```
+
+The URL is sent to the reader named by `provider` in the JSON output. A provider key already in the environment, such as `FIRECRAWL_API_KEY`, lets WebRouter use that service too, and a read it serves is billed by that provider. Run the same check on the output: it must hold the abstract or article body, otherwise continue with the other tools and report the gap.
+
+### Web search for works the indexes miss (optional, T3)
+
+When PubMed, CrossRef, arXiv and Semantic Scholar return nothing for an exact title, or the work is a thesis, report or Chinese-language paper they do not index, WebRouter can stand in for the Google Scholar step without a key, an account or HTML scraping. `uvx webrouter search` sends the query to a free keyless search backend and prints JSON with ranked results (`title`, `url`, `content`):
+
+```bash
+uvx webrouter search -n 5 --no-data-apis '"Highly accurate protein structure prediction with AlphaFold"' \
+  | jq -r '.results[] | "\(.title)\t\(.url)"'
+```
+
+`--include-domain` keeps the results on one site, for example CNKI thesis and journal pages, arXiv, or a WHO report:
+
+```bash
+uvx webrouter search -n 5 --no-data-apis --include-domain cnki.net '深度学习 蛋白质结构预测' \
+  | jq -r '.results[] | "\(.title)\t\(.url)"'
+```
+
+The query is sent to the backend named by `provider` in the JSON output. A provider key already in the environment, such as `TAVILY_API_KEY`, lets WebRouter use that service too, and a search it serves is billed by that provider. These are T3 results: a search hit is a lead, not a record. Warn the user, take the DOI, PMID or arXiv ID from the page and verify it with `scripts/format-converter.py` or CrossRef before citing; read the page itself with `uvx webrouter extract` above. Report CNKI / 万方 hits as found but not verified when no DOI is given.
+
+### Google Scholar as JSON (optional)
+
+Google Scholar has no public API, and scraping it runs into CAPTCHAs (see [Source Tiers](../../references/source-tiers.md)). With `SEARCHAPI_API_KEY` set, [SearchApi](https://www.searchapi.io/docs/google-scholar) returns the same result page as JSON:
+
+```bash
+curl -s -G https://www.searchapi.io/api/v1/search \
+  -H "Authorization: Bearer $SEARCHAPI_API_KEY" \
+  --data-urlencode "engine=google_scholar" \
+  --data-urlencode "q=graph neural network potentials" \
+  --data-urlencode "as_ylo=2024" \
+  | jq '.organic_results[] | {title, link, publication, cited_by: .inline_links.cited_by.total, cites_id: .inline_links.cited_by.cites_id, pdf: .resource.link}'
+```
+
+`as_ylo` / `as_yhi` limit the publication years, `num` takes up to 20 results per call and `page` starts at 1. To list the papers that cite a result, send its `cites_id` as `cites=<id>` in place of `q` (adding `q` searches within those citing papers). Each item has `title`, `link`, `publication` (authors, venue, year and host as Scholar prints them), `snippet`, `inline_links.cited_by.total`, and `resource.link` when Scholar shows a PDF or HTML copy. A query with no hits answers HTTP 200 with an `error` field and no `organic_results`; an invalid key answers HTTP 401.
+
+The query is sent to the SearchApi API, and each call is one request on the SearchApi plan. The tier does not change: Google Scholar stays T3, a discovery aid. The `publication` line is often cut short with `…` and carries no DOI, so resolve each pick through CrossRef or PubMed before citing it, and label cited-by counts as Google Scholar's, since they differ from CrossRef and Semantic Scholar counts.
 
 ## Error handling
 
