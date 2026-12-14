@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜A/B诊断单独结算原全局累积量的三次尝试。
 from contextvars import ContextVar
 from functools import wraps
 import os
@@ -10,7 +9,7 @@ _pending = ContextVar('training_attempts', default=None)
 
 
 def is_technical(config):
-    return config.get('technical') is True or config.get('scope') == 'technical' or config.get('q3_check') is not None
+    return config.get('technical') is True or config.get('scope') == 'technical'
 
 
 def diagnostic_limit(config):
@@ -48,9 +47,6 @@ def diagnostic_budget(config, stage):
 
 
 def tool_ledger(config):
-    if config.get('q3_check') is not None:
-        from ..models.q3.check_protocol import AttemptLedger
-        return AttemptLedger(config)
     root = os.environ.get('CHD_MINI_TOOL_ROOT')
     path = os.environ.get('CHD_MINI_ATTEMPT_LEDGER', config.get('attempt_ledger'))
     if not root or not path:

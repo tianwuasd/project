@@ -45,19 +45,12 @@ def register_process(handle, process):
 
 
 def attach(handle):
-    if getattr(handle,'remote_resource',False):
-        from .remote import RemoteClient
-        return RemoteClient(handle)
     register_process(handle,psutil.Process())
     return ResourceClient(handle)
 
 
 class ResourceSession:
-    def __init__(self, request, *, context=None, cancel=None, layout=None, planner=None,grant_limit_bytes=None):
-        # 2026-12-13｜先心代码助手2-2｜诊断外层OS限制内的单会话额度上限。
-        if grant_limit_bytes is not None and (type(grant_limit_bytes) is not int or grant_limit_bytes<1):
-            raise ValueError('会话额度上限须为正整数字节')
-        self.grant_limit_bytes = grant_limit_bytes
+    def __init__(self, request, *, context=None, cancel=None, layout=None, planner=None):
         self.request = request
         self.context = context or mp.get_context('spawn')
         self.cancel = cancel or self.context.Event()
@@ -102,8 +95,6 @@ class ResourceSession:
             r = self.request.resources
             host_wait = r.get('host_max_wait')
             hard_limit = raw_capacity(r,facts)
-            if self.grant_limit_bytes is not None:
-                hard_limit = min(hard_limit,self.grant_limit_bytes)
             minimum_demand = (replace(demand,fixed_bytes=demand.fixed_bytes+minimum_memory_bytes-demand.memory_bytes)
                               if minimum_memory_bytes is not None else demand)
             raw_minimum, hard_plans = minimum_host_bytes(self.request,minimum_demand,
@@ -162,8 +153,6 @@ class ResourceSession:
                 elif r.get('memory_burst',False):
                     budget = min(budget,max(r.get('memory_limit_bytes',100_000_000_000)-project,
                                            current+headroom-pending-burst_safety(r,facts)))
-                if self.grant_limit_bytes is not None:
-                    budget = min(budget,self.grant_limit_bytes)
                 selected_demand = demand
                 if minimum_memory_bytes is not None:
                     target = min(demand.memory_bytes,max(0,int(budget)))
@@ -417,8 +406,6 @@ class ResourceSession:
                               memory_reclaim_requested=0,memory_reclaim_completed=0,
                               minimum_memory_commitment=self.minimum_memory_commitment)
             self.state['diagnostics_dir'] = str(self.request.run_dir)
-            if self.grant_limit_bytes is not None:
-                self.state['grant_limit_bytes'] = self.grant_limit_bytes
             manager_member = identity(psutil.Process(self.manager._process.pid))
             manager_member['baseline_rss'] = psutil.Process(manager_member['pid']).memory_info().rss
             if self.request.resources.get('memory_policy') == 'shared_host_95':

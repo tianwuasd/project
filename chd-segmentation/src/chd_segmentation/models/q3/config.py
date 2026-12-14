@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜诊断检查点及推理合同保留同job来源。
 from pathlib import Path
 import math
 import yaml
@@ -104,8 +103,6 @@ def checkpoint_contract(config,prepared,stage):
     # 2026-11-29｜GPT-6｜代码助手2｜新定位配方独立检查点身份。
     if 'localizer' in config:
         contract['localizer'] = config['localizer']
-    if config.get('q3_check') is not None:
-        contract['q3_check'] = config['q3_check']
     if stage=='local':
         if config['precision']=='bf16':
             contract['local_precision_protocol'] = 'backbone-bf16-heads-fp32-v1'
@@ -136,8 +133,6 @@ def check_parent_source(parent,local):
 
 def require_prediction_contract(state,config,prepared):
     contract = state['q3_contract']
-    if contract.get('q3_check')!=config.get('q3_check'):
-        raise ValueError('预测合同的诊断身份不同')
     precision = 'backbone-bf16-heads-fp32-v1' if config['precision']=='bf16' else None
     if contract.get('local_precision_protocol')!=precision:
         raise ValueError('局部检查点的骨干与输出头精度合同不同')

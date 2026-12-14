@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜诊断复用真实准入规划及宿主资源桥。
 from contextlib import ExitStack,contextmanager,redirect_stdout,redirect_stderr
 from dataclasses import asdict
 from copy import deepcopy
@@ -65,9 +64,6 @@ def execution_config(config):
             common['q3_localizer_mode'] = config.get('localizer',{}).get('mode')
             if common['q3_localizer_mode']=='landmark_l1':
                 common['localizer'] = deepcopy(config['localizer'])
-    if config.get('q3_check') is not None:
-        from .q3.check_protocol import SCOPE
-        common.update(q3_check=config['q3_check'],scope=SCOPE)
     return common
 
 
@@ -78,8 +74,6 @@ def resource_spec(config,prepared,stage):
     if 'q3' in config:
         from .contracts import numerical_settings
         value['numerical_policy'] = numerical_settings(config)
-    if config.get('q3_check') is not None:
-        value['q3_check'] = config['q3_check']
     return value
 
 
@@ -88,9 +82,7 @@ def training_budget(config,prepared,stage):
     names = set(stage_case_names(config,prepared,stage))
     budget = deepcopy(prepared)
     train = set(training_names(config,prepared,stage))
-    if config.get('q3_check') is not None:
-        validation = set()
-    elif config['technical']:
+    if config['technical']:
         from .roles import technical_names
         validation = set(technical_names(config['technical_roles'],stage,'validation',list(names)))
     elif config['model']=='q_route1':
@@ -164,11 +156,6 @@ def admission_request(config,prepared,stage,topology=None):
 
 @contextmanager
 def admitted(config,prepared,stage,topology=None):
-    if config.get('q3_check') is not None:
-        from .q3.check import inner_admitted
-        with inner_admitted(config,prepared,stage,topology) as value:
-            yield value
-        return
     from ..acceleration import ResourceSession
     common,request,requested_layout,planner,spec = admission_request(config,prepared,stage,topology)
     with ResourceSession(request,layout=requested_layout,planner=planner) as session:
@@ -238,12 +225,8 @@ def rank_measurement(device,allocation,rank,common=None):
         from ..acceleration.measurements import process_vram_observation
         allocated,reserved = torch.cuda.max_memory_allocated(device),torch.cuda.max_memory_reserved(device)
         common = common or {}
-        handle = common.get('resource_handle')
-        if getattr(handle,'remote_resource',False):
-            external = handle.call('vram',uuid=allocation['gpus'][rank]['uuid'])
-        else:
-            external = process_vram_observation(allocation['gpus'][rank]['uuid'],os.getpid(),
-                resources=common.get('resources'),cancel=common.get('memory_cancel'),log_dir=common.get('run_dir'))
+        external = process_vram_observation(allocation['gpus'][rank]['uuid'],os.getpid(),
+            resources=common.get('resources'),cancel=common.get('memory_cancel'),log_dir=common.get('run_dir'))
         if external['bytes'] is not None:
             peak = reserved+max(0,external['bytes']-torch.cuda.memory_reserved(device))
     return dict(rank=rank,rss_bytes=memory.rss,peak_rss_bytes=memory.peak_wset if sys.platform=='win32' else None,
@@ -253,11 +236,6 @@ def rank_measurement(device,allocation,rank,common=None):
 
 def record_model_peaks(common,spec,gpus,shares,measurements):
     if not gpus:
-        return
-    if common.get('q3_check') is not None:
-        event(common['run_dir'],'q3_diagnostic_gpu_peaks',q3_check=common['q3_check'],
-            uuids=[gpu['uuid'] for gpu in gpus],shares=shares,ranks=measurements,
-            formal_capacity_evidence=False)
         return
     if not all(row['vram_complete'] and row['peak_vram_bytes'] is not None for row in measurements):
         event(common['run_dir'],'gpu_peak_record_skipped',reason='external_process_memory_unobservable',
@@ -326,8 +304,7 @@ def rank_entry(rank,payload,common,allocation,gate,port):
             Stage(root,'model_worker',heartbeat_seconds=common['logging']['heartbeat_seconds'],
                   model=payload['config']['model'],rank=rank,operation=payload.get('operation','train')), \
             model_memory(common) as memory:
-        if not getattr(common['resource_handle'],'remote_resource',False):
-            register_member(common,allocation['owner'])
+        register_member(common,allocation['owner'])
         os.environ.update(MASTER_ADDR='127.0.0.1',MASTER_PORT=str(port),RANK=str(rank),LOCAL_RANK=str(rank),
                           WORLD_SIZE=str(allocation['world']))
         threads = rank_threads(payload,common,allocation,rank)
@@ -461,9 +438,6 @@ def _run_workers(payload,common,allocation):
     keep = {'PATH','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','USERPROFILE','APPDATA','LOCALAPPDATA',
         'PROGRAMDATA','PROGRAMFILES','PROGRAMFILES(X86)','SYSTEMDRIVE','NUMBER_OF_PROCESSORS','USERNAME','USER','LOGNAME',
         'GLOO_SOCKET_IFNAME','XDG_STATE_HOME','CHD_Q3_VOLUME_LOCK_ROOT','CHD_Q3_LOCAL_LOG'}
-    if payload['config'].get('q3_check') is not None:
-        keep.update(('NCCL_SOCKET_IFNAME','NCCL_IB_DISABLE','NCCL_SHM_DISABLE',
-                     'CHD_Q3_CHECK_SOCKET','CHD_Q3_CHECK_STAGE'))
     environment = {key:value for key,value in os.environ.items() if key.upper() in keep}
     if payload['config'].get('technical') is True:
         for key in ('CHD_MINI_TOOL_ROOT','CHD_MINI_ATTEMPT_LEDGER','CHD_MINI_STAGE','CHD_MINI_ROLES'):
@@ -481,9 +455,7 @@ def _run_workers(payload,common,allocation):
     from .supply import CpuReady,OrderedSupply
     cancel = common['resource_handle'].cancel
     common = dict(common, run_dir=str(root), memory_owner=allocation['owner'], memory_cancel=cancel)
-    namespace_owner = (dict(pid=os.getpid(),birth=psutil.Process().create_time())
-        if getattr(common['resource_handle'],'remote_resource',False) else allocation['owner'])
-    ready = CpuReady(context,allocation['world'],root,owner=namespace_owner,handle=common['resource_handle'])
+    ready = CpuReady(context,allocation['world'],root,owner=allocation['owner'],handle=common['resource_handle'])
     gate = OrderedSupply(context,allocation['shares'],allocation['supply']['reader_slots'],ready,root,
         capacity_bytes=allocation['supply']['breakdown']['case_workspaces_bytes'],
         estimates=allocation['supply']['case_estimates'],
@@ -502,10 +474,7 @@ def _run_workers(payload,common,allocation):
         if ticket is None:
             raise RuntimeError('模型准备已取消，完整检查点保持原位置')
         from .worker_lifecycle import worker_lifecycle
-        owner = (dict(pid=os.getpid(),birth=psutil.Process().create_time())
-                 if getattr(common['resource_handle'],'remote_resource',False) else allocation['owner'])
-        cleanup.enter_context(worker_lifecycle(common,owner,cancel,root,
-            cancel_on_success=not getattr(common['resource_handle'],'remote_resource',False)))
+        cleanup.enter_context(worker_lifecycle(common,allocation['owner'],cancel,root))
         succeeded, last_console, last_done, last_validation = False, 0., None, 0.
         path = root/('progress-predict.json' if payload.get('operation') == 'predict' else 'progress-train.json')
         try:

@@ -1,5 +1,4 @@
 # 2026-11-30｜GPT-6｜代码助手2｜任务归属的B2ND缓存、区域读取和成功清理。
-# 2026-12-13｜先心代码助手2-2｜诊断缓存登记独立job身份。
 from contextlib import contextmanager
 from collections import OrderedDict
 import math
@@ -45,8 +44,6 @@ def location(config,prepared):
         if root==protected or root.is_relative_to(protected) or protected.is_relative_to(root):
             raise ValueError('Q3派生缓存目录不能与原始数据、公共输入或代码重叠')
     owner = dict(protocol='q3-prepared-b2nd-v1',run_dir=str(Path(config['run_dir']).resolve()))
-    if config.get('q3_check') is not None:
-        owner['q3_check'] = config['q3_check']
     return settings,root,root/digest(owner)[:24],owner
 
 

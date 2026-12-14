@@ -1,5 +1,4 @@
 # 2026-11-29｜GPT-6｜代码助手2｜可选L1身份进入恢复及预测合同。
-# 2026-12-13｜先心代码助手2-2｜诊断身份进入预测及恢复合同。
 from copy import deepcopy
 
 
@@ -49,8 +48,6 @@ def inference_settings(config):
     keys = (*INFERENCE_FIELDS,'input_source') + (('q3',) if 'q3' in config else ())
     if 'localizer' in config:
         keys += ('localizer',)
-    if config.get('q3_check') is not None:
-        keys += ('q3_check',)
     value = {key:deepcopy(config[key]) for key in keys}
     if 'q3' in config:
         value['numerical_policy'] = numerical_settings(config)
@@ -58,8 +55,6 @@ def inference_settings(config):
 
 
 def frozen_inference_config(config,saved):
-    if config.get('q3_check')!=saved.get('q3_check'):
-        raise ValueError('预测与检查点的诊断身份不同')
     if 'q3' in config and numerical_settings(config) != numerical_settings(saved):
         raise ValueError('预测数值策略与固定模型快照不同')
     if config.get('localizer')!=saved.get('localizer'):

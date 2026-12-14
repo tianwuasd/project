@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜诊断会话动态扩容遵守已批准最大额度。
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -137,8 +136,6 @@ def grow_memory(session, spare):
             if shared['overcommitted']:
                 budget = min(budget,session.capacity)
             spare = shared['new_commit_headroom_bytes']
-        if session.grant_limit_bytes is not None:
-            budget = min(budget,session.grant_limit_bytes)
         plan = reserve_margin(required,budget,r.get('memory_margin_fraction', .5))
         target = plan['memory_bytes']
         fields = dict(required_bytes=required, requested_bytes=plan['requested_memory_bytes'], available_budget_bytes=budget,

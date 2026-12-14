@@ -1,5 +1,4 @@
 from contextlib import contextmanager, nullcontext
-# 2026-12-13｜先心代码助手2-2｜诊断缓存载荷身份与正式缓存隔离。
 # 2026-12-12｜先心代码助手2-2｜有界池化缓存与旧配方分别登记。
 from dataclasses import asdict
 import math
@@ -17,8 +16,6 @@ class Q3TrainingCache:
             from .cache import PreparedCache
             cpu = dict(protocol='q3-l1-cpu-v1',labels=prepared['dataset_json'],plan=prepared['plan'],
                        input_source=config['input_source'])
-            if config.get('q3_check') is not None:
-                cpu['q3_check'] = config['q3_check']
             target = dict(cpu,localizer=config['localizer'],
                 geometry={r['case_id']:r.get('patient_geometry') for r in prepared['manifest']['cases']})
             self.cache = PreparedCache(config,prepared,'targets',target)

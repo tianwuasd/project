@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜候选准备份额通过真实会话更新。
 from contextlib import contextmanager
 import hashlib
 import os
@@ -9,22 +8,6 @@ import torch
 from ..observability.events import event
 from .memory import alive
 from .runtime import attach
-
-
-def preparation_ranks(handle,operation,rank=None):
-    if getattr(handle,'remote_resource',False):
-        handle.call('preparation_ranks',action=operation,rank=rank)
-        return
-    with handle.condition:
-        if operation=='start':
-            handle.state['q_preparation_ranks'] = list(range(handle.state['world']))
-        elif operation=='remove':
-            active = handle.state.get('q_preparation_ranks',[])
-            handle.state['q_preparation_ranks'] = [r for r in active if r!=rank]
-        elif operation=='finish':
-            handle.state.pop('q_preparation_ranks',None)
-        else:
-            raise ValueError('候选准备阶段操作无效')
 
 
 class CpuReady:
@@ -182,7 +165,8 @@ class OrderedSupply:
                 self.quotas[:] = quotas
                 self.built[:] = [0]*self.world
                 if phase=='q-candidates' and self.handle is not None:
-                    preparation_ranks(self.handle,'start')
+                    with self.handle.condition:
+                        self.handle.state['q_preparation_ranks'] = list(range(self.world))
                 self.condition.notify_all()
         self.ready.wait(rank,f'supply-started:{phase}')
 
@@ -192,7 +176,9 @@ class OrderedSupply:
             index = self.next_case.value
             if index >= total:
                 if self.handle is not None:
-                    preparation_ranks(self.handle,'remove',rank)
+                    with self.handle.condition:
+                        active = self.handle.state.get('q_preparation_ranks',[])
+                        self.handle.state['q_preparation_ranks'] = [r for r in active if r!=rank]
                 return None
             self.next_case.value += 1
             self.quotas[rank] += 1
@@ -292,7 +278,8 @@ class OrderedSupply:
                 self.built[:] = [0]*self.world
                 self.consumer_active[:] = [0]*self.world
                 if phase=='q-candidates' and self.handle is not None:
-                    preparation_ranks(self.handle,'finish')
+                    with self.handle.condition:
+                        self.handle.state.pop('q_preparation_ranks',None)
                 self.condition.notify_all()
         self.ready.wait(rank,f'supply-released:{phase}:{batch}')
         event(self.root,'model_batch_released',rank=rank,consumed_batch=batch,**self.snapshot())

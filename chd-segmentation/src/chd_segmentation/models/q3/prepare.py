@@ -1,6 +1,5 @@
 # 2026-11-30｜GPT-6｜代码助手2｜GPU准入前的纯CPU准备与压缩缓存复用。
 # 2026-12-12｜先心代码助手2-2｜CPU准备使用定位器的有界网格。
-# 2026-12-13｜先心代码助手2-2｜诊断CPU准备仅消费外层已批准的会话。
 from pathlib import Path
 from dataclasses import replace
 import gc
@@ -56,24 +55,6 @@ def preparation_case_plan(shape,settings,stage):
         target_admission_bytes=target_bytes+16*2**20 if target_bytes else 0,
         image_cache_reserve_bytes=image_bytes+2**20,
         target_cache_reserve_bytes=target_bytes+2**20 if target_bytes else 0)
-
-
-def preparation_plan(config,prepared):
-    config = preparation_config(config)
-    stages = []
-    for current in ('localizer','local'):
-        if not enabled(config,current):
-            raise ValueError('CPU准备计划需要启用实际压缩准备流程')
-        rows = []
-        for name in selected_cases(config,prepared,current,None):
-            shape = prepared['storage']['cases'][name]['shape_czyx']
-            if len(shape)!=4 or any(type(n) is not int or n<1 for n in shape):
-                raise ValueError('CPU准备元数据必须包含四维正整数shape_czyx')
-            rows.append(dict(case_id=name,**preparation_case_plan(shape[1:],config['localizer'],current)))
-        if not rows:
-            raise ValueError('CPU准备阶段不能没有原分组病例')
-        stages.append(dict(stage=current,cases=rows,models_loaded=0,gpus_requested=0))
-    return stages
 
 
 def prepare(config,prepared_path,stage,*,case_ids=None,diagnostic_path=None):
@@ -162,9 +143,7 @@ def run(config,prepared,stage,*,case_ids=None):
     cache = Q3TrainingCache(config,prepared,stage)
     try:
         from contextlib import ExitStack
-        from .check import cpu_session
-        session_context = cpu_session(config,request) if config.get('q3_check') is not None else ResourceSession(request)
-        with session_context as session,AGuard(session.handle) as guard,ExitStack() as retained:
+        with ResourceSession(request) as session,AGuard(session.handle) as guard,ExitStack() as retained:
             retained.callback(cache.clear)
             guard.config = dict(common,run_dir=str(log))
             cache.pool_cache.guard = cache.cache.guard = guard

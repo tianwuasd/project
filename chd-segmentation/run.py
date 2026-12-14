@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜只读诊断预算入口要求已有源码快照。
 from pathlib import Path
 from datetime import datetime, timezone
 import json
@@ -12,8 +11,6 @@ from code_runtime import pin, info
 
 if __name__ == "__main__":
     code = Path(__file__).resolve().parent
-    if sys.argv[1:3]==['models','q3-inspect'] and not (code/'.snapshot.json').is_file():
-        raise RuntimeError('q3-inspect只允许从已有审定源码快照执行，不自动生成快照')
     selected = pin(code)
     if selected != code:
         sys.argv[0] = str(selected / 'run.py')

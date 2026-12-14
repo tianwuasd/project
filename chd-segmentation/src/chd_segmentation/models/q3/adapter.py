@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜诊断定位器latest与原正式r2父来源分别校验。
 from pathlib import Path
 import numpy as np
 import torch
@@ -43,7 +42,7 @@ class DenseAdapter(QAdapter):
                 for key,path in config['parents'].items():
                     if not Path(path).is_file():
                         raise FileNotFoundError(f'方案A缺少{key}权重。可训练该阶段或显式提供相容的外部最佳检查点：{path}')
-                parent_states = {key:dict(load_state(path,config.get('q3_check') if key=='localizer' else None),q3_parent_sha256=file_digest(Path(path)))
+                parent_states = {key:dict(load_state(path),q3_parent_sha256=file_digest(Path(path)))
                                  for key,path in config['parents'].items()}
             for key,state in parent_states.items():
                 parent = state['config']
@@ -51,10 +50,8 @@ class DenseAdapter(QAdapter):
                     raise ValueError('内部上游必须来自本方案')
                 if state['prepared']['dataset_json']!=prepared['dataset_json'] or parent['technical']!=config['technical']:
                     raise ValueError('上游类别合同或运行范围不同')
-                expected_cases = ([config['q3_check']['case_a']] if config.get('q3_check') is not None and key=='localizer'
-                                  else validated_q_groups(config,prepared)['A']) if not config['technical'] else None
                 if not config['technical'] and (validated_q_groups(parent,state['prepared'])!=validated_q_groups(config,prepared)
-                        or state['training_cases']!=expected_cases):
+                        or state['training_cases']!=validated_q_groups(config,prepared)['A']):
                     raise ValueError('上游患者划分或实际训练名单不同')
                 check_parent_source(state['prepared'],prepared)
                 if not state.get('q3_parent_sha256'):
@@ -227,11 +224,7 @@ class DenseAdapter(QAdapter):
         amount = getattr(workspace,'q3_window_buffer_bytes',0)
         if not workspace.held_cases or amount<=0:
             raise ValueError('Q3冻结滑窗需要活动病例中已申请的CPU窗口缓冲')
-        options = window_options(self.device,self.spec['patch'],11,workspace.config['resources'],amount)
-        if self.config.get('q3_check') is not None:
-            # 两例诊断固定逐窗口消费；任一OOM直接终止本批，不追加冻结模型前向重试。
-            options.update(window_batch=1,adaptive=False)
-        return options
+        return window_options(self.device,self.spec['patch'],11,workspace.config['resources'],amount)
 
     def candidates(self,entry,workspace):
         from ...prediction.blocks import window_probabilities

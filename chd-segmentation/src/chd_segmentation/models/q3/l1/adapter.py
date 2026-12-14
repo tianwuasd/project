@@ -1,6 +1,5 @@
 # 2026-11-29｜GPT-6｜代码助手2｜Q-3-A L1训练、冻结候选与物理坐标融合。
 # 2026-12-12｜先心代码助手2-2｜有界输入贯通训练、缓存消费与预测证据。
-# 2026-12-13｜先心代码助手2-2｜同job诊断定位器latest的显式消费。
 import math
 import numpy as np
 import torch
@@ -29,7 +28,7 @@ class LandmarkAdapter(DenseAdapter):
                 from ...workflow import load_state
                 from ....artifacts.store import file_digest
                 from pathlib import Path
-                parent_states = {key:dict(load_state(path,config.get('q3_check') if key=='localizer' else None),q3_parent_sha256=file_digest(Path(path)))
+                parent_states = {key:dict(load_state(path),q3_parent_sha256=file_digest(Path(path)))
                                  for key,path in config['parents'].items()}
             if parent_states['localizer']['config'].get('localizer')!=config['localizer']:
                 raise ValueError('L1冻结定位器配方与当前配置不同')

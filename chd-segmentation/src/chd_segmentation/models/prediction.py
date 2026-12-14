@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜诊断仅消费同job原B单例并标记预测来源。
 from copy import deepcopy
 from contextlib import nullcontext,ExitStack
 from pathlib import Path
@@ -44,13 +43,6 @@ def recover_prediction_shards(root,task,completed):
 
 
 def prediction_rows(config, prepared, case_ids, test_set, test_group):
-    if config.get('q3_check') is not None:
-        from .workflow import validated_q_groups
-        from .q3.check_protocol import selected
-        names = selected(config,prepared,validated_q_groups(config,prepared),'prediction')
-        if case_ids!=names or test_set is not None or test_group is not None:
-            raise ValueError('诊断预测只允许同job原B单例，不进入正式测试集')
-        return [row for row in prepared['manifest']['cases'] if row['case_id'] in names]
     if test_group is not None and test_set is None:
         raise ValueError('测试子组需要同时指定内部或外部测试入口')
     if test_set is not None:
@@ -75,15 +67,12 @@ def prediction_rows(config, prepared, case_ids, test_set, test_group):
     return rows
 
 
-def evaluation_records(completed,prepared,checkpoint,check=None):
+def evaluation_records(completed,prepared,checkpoint):
     by_id = {row['case_id']:row for row in prepared['manifest']['cases']}
     records = {name:dict(file=Path(result['file']).name,checkpoint=checkpoint,scope=prepared['scope'],
         roi_xyz=result['roi_xyz'],data_identity=case_data_identity(prepared,by_id[name]),
         reference_sha256=by_id[name].get('sha256',{}).get('label')) for name,result in completed.items()}
     for name,result in completed.items():
-        if check is not None:
-            from .q3.check_protocol import SCOPE
-            records[name].update(scope=SCOPE,q3_check=check,independent_effect=False)
         if result['diagnostics'].get('route')=='Q3-A':
             sidecar = result['diagnostics']['evidence_file']
             records[name]['q3_evidence_file'] = sidecar
@@ -252,7 +241,7 @@ def _predict_body(config, prepared_path, checkpoint, output, case_ids=None, prom
             raise FileNotFoundError('预测固定模型文件不存在')
         initialization = read_json(root/'summary.json')['initialization']
     else:
-        state = load_state(checkpoint,config.get('q3_check'))
+        state = load_state(checkpoint)
         if official_weights:
             if run_path.exists():
                 initialization = run['initialization']
@@ -262,8 +251,7 @@ def _predict_body(config, prepared_path, checkpoint, output, case_ids=None, prom
                     training_updates='unverified',requested_official_weights=True)
             bundle = adapter(config,prepared,'sequence',initialize=False)
         else:
-            from .q3.check_protocol import scope as checkpoint_scope
-            if state['config']['model']!=config['model'] or state['scope']!=checkpoint_scope(config,prepared):
+            if state['config']['model']!=config['model'] or state['scope']!=prepared['scope']:
                 raise ValueError('预测模型或范围与检查点不同')
             trained = state['prepared']
             if prepared['dataset']!=trained['dataset'] or prepared['dataset_json']!=trained['dataset_json']:
@@ -283,24 +271,18 @@ def _predict_body(config, prepared_path, checkpoint, output, case_ids=None, prom
                 initialization['training_updates'] = state['update']
         bundle.model.load_state_dict(state['model'],strict=True)
         if not run_path.exists():
-            if config.get('q3_check') is not None:
-                from ..artifacts.store import file_digest
-                write_json(run_path,dict(model=config['model'],dataset=prepared['dataset'],checkpoint=str(checkpoint),
-                    source_checkpoint=str(checkpoint),source_sha256=file_digest(checkpoint),q3_check=config['q3_check'],
-                    official_weights=False,task=task,initialization=initialization))
-            else:
-                snapshot = root/'selected-model.pt'
-                snapshot_state = {key:state[key] for key in (
-                    'model','config','prepared','stage','scope','identity','initialization_sha256','spec',
-                    'update','initialization') if key in state}
-                if config['model']=='q_route1':
-                    snapshot_state['parent_models'] = bundle.parent_models
-                if 'q3' in config:
-                    snapshot_state['q3_contract'] = state['q3_contract']
-                save_state(snapshot,snapshot_state)
-                write_json(run_path,dict(model=config['model'],dataset=prepared['dataset'],checkpoint=str(snapshot),
-                    source_checkpoint=str(checkpoint),official_weights=official_weights,task=task,initialization=initialization))
-                checkpoint = str(snapshot)
+            snapshot = root/'selected-model.pt'
+            snapshot_state = {key:state[key] for key in (
+                'model','config','prepared','stage','scope','identity','initialization_sha256','spec',
+                'update','initialization') if key in state}
+            if config['model']=='q_route1':
+                snapshot_state['parent_models'] = bundle.parent_models
+            if 'q3' in config:
+                snapshot_state['q3_contract'] = state['q3_contract']
+            save_state(snapshot,snapshot_state)
+            write_json(run_path,dict(model=config['model'],dataset=prepared['dataset'],checkpoint=str(snapshot),
+                source_checkpoint=str(checkpoint),official_weights=official_weights,task=task,initialization=initialization))
+            checkpoint = str(snapshot)
         del state
         bundle.model.to(config['device']).eval()
         if config['model']=='q_route1':
@@ -501,9 +483,6 @@ def _predict_body(config, prepared_path, checkpoint, output, case_ids=None, prom
         initialization=initialization, prompt_mode=prompt_mode, test_set=test_set, test_group=test_group,
         cases=results,new=len(results)-reused,reused=reused,model_compute_cases=len(results)-reused,
         seconds=perf_counter()-started)
-    if config.get('q3_check') is not None:
-        from .q3.check_protocol import SCOPE
-        summary.update(scope=SCOPE,q3_check=config['q3_check'],independent_effect=False)
     if label_mode:
         aggregates = {}
         for class_id in range(1, classes):
@@ -516,7 +495,7 @@ def _predict_body(config, prepared_path, checkpoint, output, case_ids=None, prom
         write_json(root/'evaluation.json', evaluation)
         summary['evaluation'] = evaluation
     else:
-        records = evaluation_records(completed,prepared,summary['checkpoint'],config.get('q3_check'))
+        records = evaluation_records(completed,prepared,summary['checkpoint'])
         write_json(root/'predictions.json',dict(model=config['model'],prompt_mode='external',cases=records))
     event(log_dir,'model_prediction_completed',model=config['model'],cases=len(results),new=len(results)-reused,reused=reused)
     summary.update(finish_event_range(event_cursor))

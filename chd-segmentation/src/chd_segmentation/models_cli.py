@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜隔离两例诊断与只读预算入口。
 import argparse
 import json
 from pathlib import Path
@@ -25,13 +24,6 @@ def main(argv=None):
         return medsam3_main(actual[1:])
     parser = argparse.ArgumentParser(description='MedSAM2与Q路线一r2模型入口',allow_abbrev=False)
     commands = parser.add_subparsers(dest='command',required=True)
-    check_q3 = commands.add_parser('q3-check',help='独立job内原A/B各一例的隔离诊断流程')
-    check_q3.add_argument('--stage',choices=('prepare','localizer','local','resume','predict','evaluate'),required=True)
-    for name in ('config','prepared'):
-        check_q3.add_argument('--'+name,required=True)
-    inspect_q3 = commands.add_parser('q3-inspect',help='只输出两例诊断的原位元数据与产物预算，不生成文件')
-    for name in ('config','prepared'):
-        inspect_q3.add_argument('--'+name,required=True)
     prepare_q3 = commands.add_parser('prepare-q3',help='不申请GPU，生成可复用的Q3压缩CPU准备数据')
     for name in ('config','prepared'):
         prepare_q3.add_argument('--'+name,required=True)
@@ -96,15 +88,6 @@ def main(argv=None):
     train.add_argument('--patience',type=int)
     train.add_argument('--min-delta',type=float)
     args = parser.parse_args(argv)
-    if args.command=='q3-check':
-        from .models.q3.check import run
-        print(json_dumps(run(args.config,args.prepared,args.stage),ensure_ascii=False,allow_nan=False))
-        return
-    if args.command=='q3-inspect':
-        from .models.q3.check import inspect
-        from .artifacts.store import read_json
-        print(json_dumps(inspect(read_json(args.config),args.prepared),ensure_ascii=False,allow_nan=False))
-        return
     if args.command=='prepare-q3':
         from .models.workflow import options
         from .models.q3.prepare import prepare

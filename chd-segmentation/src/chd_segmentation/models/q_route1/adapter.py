@@ -1,4 +1,3 @@
-# 2026-12-13｜先心代码助手2-2｜诊断locator保留原r2完整最佳父来源检查。
 from dataclasses import asdict
 from contextlib import nullcontext
 from pathlib import Path
@@ -83,26 +82,22 @@ class QAdapter:
             self.model = self.localizer_model()
         else:
             from ..workflow import load_state,checked_identity,training_names
-            from ..q3.check_protocol import require_checkpoint,SCOPE
-            check = config.get('q3_check')
             if set(config['parents'])!={'base','localizer'}:
                 raise ValueError('Q局部模型需要base与localizer检查点')
-            parents = ({key:load_state(value,check if key=='localizer' else None) for key,value in config['parents'].items()}
+            parents = ({key:load_state(value) for key,value in config['parents'].items()}
                 if parent_states is None else parent_states)
             if set(parents)!={'base','localizer'}:
                 raise ValueError('Q固定上游参数必须同时包含base和localizer')
             for key,state in parents.items():
-                diagnostic_parent = check is not None and key=='localizer'
-                require_checkpoint(state,check if diagnostic_parent else None,stage=key if diagnostic_parent else None)
                 if state['stage']!=key or state['prepared']['dataset']!=prepared['dataset']:
                     raise ValueError('Q上游阶段或数据集不匹配')
-                if state['scope']!=(SCOPE if diagnostic_parent else prepared['scope']):
+                if state['scope']!=prepared['scope']:
                     raise ValueError('Q上游范围不匹配')
                 parent_config = state['config']
                 if parent_config['model']!='q_route1' or state['training_cases']!=training_names(parent_config,prepared,key):
                     raise ValueError('Q上游实际训练名单与配置不同')
                 checked_identity(parent_config,prepared,key,state['initialization_sha256'],state['identity'])
-                if not config['technical'] and not diagnostic_parent:
+                if not config['technical']:
                     import yaml
                     groups = yaml.safe_load(Path(config['groups']).read_text(encoding='utf-8'))
                     if not set(state['training_cases'])<=set(groups['A']):
@@ -114,10 +109,6 @@ class QAdapter:
                 'initialization_sha256','identity','best')
             self.parent_models = {key:{**{name:state[name] for name in retained},
                 'history':state['history'][-1:]} for key,state in parents.items()}
-            if check is not None:
-                for name in ('q3_check','update','selection','pending_validation'):
-                    if name in parents['localizer']:
-                        self.parent_models['localizer'][name] = parents['localizer'][name]
             self.base = StunetAdapter.build(parents['base']['spec']).to(self.device).eval().requires_grad_(False)
             self.base.load_state_dict(parents['base']['model'],strict=True)
             self.locator = self.localizer_model().to(self.device).eval().requires_grad_(False)
