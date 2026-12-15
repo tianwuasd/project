@@ -19,6 +19,13 @@ from .space import local_affine,coordinate_contract
 from .grid import layout
 
 
+def _workspace_rank(world):
+    # 2026-12-15｜先心代码助手1-2｜单进程预测不创建分布式进程组。
+    if world == 1 and not torch.distributed.is_initialized():
+        return 0
+    return torch.distributed.get_rank()
+
+
 class LandmarkAdapter(DenseAdapter):
     def __init__(self,config,prepared,stage,initialize=True,parent_states=None):
         if stage=='local' and coordinate_contract(config,prepared) and config['q3']['reference_file']:
@@ -154,8 +161,9 @@ class LandmarkAdapter(DenseAdapter):
         handle = self.guard.client.handle
         with handle.condition:
             block = max(16*2**20,min(512*2**20,available(handle.state,protect_pool=True)//16))
+            world = handle.state['world']
         owner = dict(route='Q3-A',localizer=self.landmark_settings['version'],case_id=entry['case_id'],
-            phase=phase,rank_device=str(self.device),rank=torch.distributed.get_rank(),
+            phase=phase,rank_device=str(self.device),rank=_workspace_rank(world),
             run_dir=self.config['run_dir'],**(identity or {}))
         return LandmarkWorkspace(self.guard.config,owner,block,self.guard)
 
