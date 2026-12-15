@@ -19,8 +19,8 @@ from ..observability.events import event
 from .client import ResourceClient
 from .contracts import Allocation, ResourceHandle, ResourceDemand, SafeBoundary
 from .host import host_capacity
-from .memory import identity, alive, system_headroom, process_memory, fresh_snapshot
-from .shared_memory import shared_budget, scope_ids
+from .memory import identity, alive, system_headroom, process_memory
+from .shared_memory import shared_budget, scope_ids, own_sample
 from .timing import TimingBook
 from .accounting import reconcile
 from .admission import select_admission, minimum_host_bytes
@@ -201,6 +201,7 @@ class ResourceSession:
                     rows = peers + [{**self.owner, 'members': list(self.members.values()) if hasattr(self,'members') else [],
                         'task_id':self.request.task_id,'stage':self.request.stage,
                         **(dict(memory_scope_ids=scope_ids(facts),accounted_bytes=current,
+                                accounted_monotonic=shared['accounted_monotonic'],
                                 accounting_metric=shared['accounting_metric']) if shared is not None else {}),
                         'ram_bytes': amount, 'rss_bytes': shared['rss_sum_bytes'] if shared is not None else current,
                         'cpu_slots': cpu_slots+preparation_slots,
@@ -283,8 +284,8 @@ class ResourceSession:
             began, facts = monotonic(), host_capacity()
             members = list(self.members.values())
             r = self.request.resources
-            rss = (fresh_snapshot([dict(self.owner,members=members)],facts)['project']['rss_bytes']
-                   if r.get('memory_policy') == 'shared_host_95' else
+            sample = own_sample(facts,self.owner,members) if r.get('memory_policy') == 'shared_host_95' else None
+            rss = (sample[0]['rss_bytes'] if sample is not None else
                    sum(psutil.Process(m['pid']).memory_info().rss for m in members if alive(m)))
             if rss is None:
                 raise MemoryError('本任务缺少完整RSS观测，停止新增分配')
@@ -297,6 +298,8 @@ class ResourceSession:
                         self.rows = [row for row in read_json(root/'active.json') if alive(row)]
                         own = next(row for row in self.rows if row['pid']==self.owner['pid'] and row['birth']==self.owner['birth'])
                         own.update(rss_bytes=rss, members=[m for m in members if m != self.owner])
+                        if sample is not None:
+                            own.update(accounted_bytes=sample[0]['accounted_bytes'],accounted_monotonic=sample[1])
                         write_json(root/'active.json', self.rows, durable=False)
                     self.last_registry = monotonic()
                     self.registry_refresh_pending = False
@@ -316,7 +319,7 @@ class ResourceSession:
             own['rss_bytes'] = rss
             shared = None
             if r.get('memory_policy') == 'shared_host_95':
-                shared = shared_budget(facts,self.rows,self.owner,members=members,capacity=self.capacity)
+                shared = shared_budget(facts,self.rows,self.owner,members=members,capacity=self.capacity,sample=sample)
                 actual_rss = shared['rss_sum_bytes']
                 rss = shared['resident_bytes']
                 own.update(accounted_bytes=rss,memory_scope_ids=scope_ids(facts),

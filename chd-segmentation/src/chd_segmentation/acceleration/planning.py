@@ -100,7 +100,13 @@ def cpu_plan(config, prepared, world, peers=(), stage="train", own=(), estimates
         cores = allocation.cpu_threads
     else:
         credit = private_bytes(own) if own else 0
-        pending = sum(max(0,p['ram_bytes']-private_bytes([p])) for p in peers)
+        if r.get('memory_policy') == 'shared_host_95':
+            from time import monotonic
+            from .shared_memory import peer_pending
+            now = monotonic()
+            pending = sum(peer_pending(p,now) for p in peers)
+        else:
+            pending = sum(max(0,p['ram_bytes']-private_bytes([p])) for p in peers)
         budget = max(0,min(int(facts['total_bytes']*r['ram_fraction']),
             facts['available_bytes']+credit-r['reserve_ram_bytes'])-pending)
         cores = max(0,max(1,math.floor(facts['cores']*r['cpu_fraction']))-sum(p['cpu_slots'] for p in peers))
