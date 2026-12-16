@@ -51,6 +51,10 @@ def options(path,overrides=None):
                     save_every_seconds=300.,distributed_backend=None,training_cache={},resume_budget=False,cpu_preparation={},
                     technical_update_limit=2)
     if isinstance(raw,dict) and 'q3' in raw:
+        if 'resume_local_1to4' in raw:
+            if raw['resume_local_1to4'] is not True:
+                raise ValueError('四卡续训只接受显式 true')
+            defaults['resume_local_1to4'] = True
         defaults['q3'] = None
         defaults['prepared_cache'] = {}
     if isinstance(raw,dict) and 'localizer' in raw:
@@ -312,6 +316,20 @@ def save_state(path, state):
     os.replace(pending,path)
 
 
+def save_training_latest(root, state, previous, payload):
+    # 2026-12-16｜先心代码助手1-2｜先原子提交完整状态，再更新可从状态恢复的进程布局。
+    migrate = state['config'].get('resume_local_1to4',False)
+    if migrate:
+        state['local_migration'] = previous.get('local_migration',dict(
+            update=previous['update'],from_layout=[4],to_layout=[1]*4,validation=[1000,250],
+            sampling='global-ordered-four-v1',frozen_source='cuda:0'))
+    save_state(root/'latest.pt',state)
+    if migrate and payload['saved_topology']['world']==1:
+        from .q3.continuation import FOUR
+        write_json(root/'execution-topology.json',FOUR)
+        payload['saved_topology'] = FOUR
+
+
 def model_identity(config,prepared,stage,initialization_sha256=None,code=None):
     scientific = {key:value for key,value in config.items() if key not in
                   ('run_dir','threads','dependency_root','official_root','execution','work_root','device','logging','distributed_backend','prepared_cache')}
@@ -336,6 +354,9 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
     from ..training.stopping import resolve_budget
     config = dict(config, **resolve_budget(config, config['model'], stage))
     config.pop('unit', None)
+    migrate = config.get('resume_local_1to4',False)
+    if migrate and (not resume or stage!='local'):
+        raise ValueError('四卡迁移仅允许 local --resume')
     from ..training.attempts import diagnostic_budget
     diagnostic = diagnostic_budget(config, stage)
     if config['model']=='medsam2':
@@ -364,6 +385,11 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
         from .q3.cache import cache_lease
         cache_context = cache_lease(config,prepared)
     with FileLock(root.parent/(stage+'.lock'),timeout=0), model_storage_lease(config,selected_prepared(prepared,consumed),stage),cache_context:
+        saved_topology = read_json(root/'execution-topology.json') if resume else None
+        topology = saved_topology
+        if migrate:
+            from .q3.continuation import target_topology
+            topology = target_topology(config,stage,saved_topology)
         if not resume:
             from .startup import check_start
             check_start(root,config['model'],prepared['identity'],stage)
@@ -373,10 +399,9 @@ def train(config, prepared_path, stage, resume=False, stop_after=None):
             from .q3.prepare import run as prepare_cpu
             for current in (('localizer','local') if stage=='localizer' else (stage,)):
                 prepare_cpu(config,prepared,current)
-        topology = read_json(root/'execution-topology.json') if resume else None
         with admitted(config,prepared,stage,topology) as (common,allocation):
             result = run_workers(dict(config=config,prepared=prepared,stage=stage,
-                resume=resume,stop_after=stop_after,diagnostic_budget=diagnostic),common,allocation)
+                resume=resume,stop_after=stop_after,diagnostic_budget=diagnostic,saved_topology=saved_topology),common,allocation)
         if preparing:
             from .q3.prepare import complete
             result['prepared_cleanup'] = complete(config,prepared,stage,result)
@@ -412,6 +437,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
     if previous is not None and previous.get('diagnostic_budget') != diagnostic:
         raise ValueError('恢复的独立诊断台账或累计更新预算不同')
     q3_local = 'q3' in config and stage=='local'
+    migrate = config.get('resume_local_1to4',False)
     if 'q3' in config:
         from .q3.config import checkpoint_contract
         q3_contract = checkpoint_contract(config,prepared,stage)
@@ -431,10 +457,17 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
         source_changed = require_resume_contract(previous['config'],previous['prepared'],config,prepared,stage)
         if 'q3' in config and source_changed:
             raise ValueError('方案A续跑需要相同的离线数据版本、采样几何和输入配方')
+        if migrate:
+            from .q3.continuation import resume_rank
+            local_state = resume_rank(previous,rank,device,payload['saved_topology'],config)
     bundle = adapter(dict(config,device=str(device),seed=seed+rank),prepared,stage,initialize=not resume,
         parent_states=previous.get('parent_models') if previous else None)
     if 'q3' in config:
         cleanup.callback(bundle.clear_frozen)
+    if migrate:
+        frozen = bundle.q3_cache.frozen_cache
+        frozen.identity = dict(frozen.identity,device='cuda:0')
+        frozen.reuse_only = True
     bundle.training_guard = memory
     model = bundle.model.to(device)
     if diagnostic is not None and any(parameter.dtype != torch.float32 for parameter in model.parameters()):
@@ -481,9 +514,10 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
         optimizer.load_state_dict(state['optimizer'])
         from ..training.checkpoint import verify_optimizer_device
         verify_optimizer_device(optimizer)
-        if len(state['rank_states'])!=allocation['world'] or state['batch_layout']!=allocation['shares']:
-            raise ValueError('Q恢复需要相同进程数量与批量份额')
-        local_state = state['rank_states'][rank]
+        if not migrate:
+            if len(state['rank_states'])!=allocation['world'] or state['batch_layout']!=allocation['shares']:
+                raise ValueError('Q恢复需要相同进程数量与批量份额')
+            local_state = state['rank_states'][rank]
         bundle.restore_resource(local_state.get('resource_mode'))
         torch.set_rng_state(local_state['torch_rng'])
         random.setstate(local_state['python_rng'])
@@ -558,6 +592,9 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
             captured['diagnostic_budget'] = diagnostic
         return captured
 
+    def save_latest(state):
+        save_training_latest(root,state,previous,payload)
+
     def validate_update(validation):
         nonlocal selection,best
         model.eval()
@@ -602,9 +639,16 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
             dataset.mode,dataset.position = 'training',0
             for micro in range(allocation['shares'][rank]):
                 sample_started = perf_counter()
-                entry = bundle.sample(dataset,names,rng)
+                stream = rng
+                if migrate:
+                    from .q3.continuation import sample_slot
+                    stream, expected = sample_slot(rng,names,bundle.candidate_counts,rank)
+                    bundle.sample_cursor += 3
+                entry = bundle.sample(dataset,names,stream)
                 with torch.autocast(device.type,dtype=torch.bfloat16,enabled=config['precision']=='bf16'):
-                    field_batch.append(sample_counts(bundle,entry,rng))
+                    field_batch.append(sample_counts(bundle,entry,stream))
+                if migrate and stream.bit_generator.state!=expected:
+                    raise ValueError('四卡病例或候选抽样游标发生偏移')
                 del entry
                 event(root,'model_sample_consumed',rank=rank,batch=update,position=micro,
                     seconds=perf_counter()-sample_started,cuda_completion_checked_at='batch_boundary')
@@ -622,7 +666,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
         improved = validate_update(validation)
         state = capture_checkpoint()
         if rank==0:
-            save_state(root/'latest.pt',state)
+            save_latest(state)
             if improved:
                 save_state(root/'best.pt',state)
             event(root,'model_pending_validation_completed',stage=stage,update=update,new_updates=0)
@@ -674,7 +718,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                         numpy_rng=np.random.get_state(),data_rng=rng.bit_generator.state,
                         cuda_rng=torch.cuda.get_rng_state(device) if device.type=='cuda' else None,extra=bundle.extra_state()))
                     if rank==0:
-                        save_state(root/'latest.pt',dict(identity=identity,model=model.state_dict(),
+                        save_latest(dict(identity=identity,model=model.state_dict(),
                             optimizer=optimizer.state_dict(),rank_states=rank_states,batch_layout=allocation['shares'],
                             update=update,history=history,config=config,prepared_identity=prepared['identity'],stage=stage,
                             spec=bundle.spec,training_cases=names,scope=prepared['scope'],best=best,selection=selection,
@@ -744,7 +788,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                     # 耗时验证前保存完整更新；验证失败后续跑先补验证，不重复优化器更新。
                     state = capture_checkpoint(dict(update=update,cases=validation_names))
                     if rank==0:
-                        save_state(root/'latest.pt',state)
+                        save_latest(state)
                         event(root,'model_pending_validation_saved',stage=stage,update=update)
                     gate.ready.wait(rank,f'q-pending-validation-saved:{update}',device)
                 improved = validate_update(validation_names)
@@ -760,7 +804,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                     feedback.snapshot(force=True)
                     checkpoint_started = perf_counter()
                     event(root,'model_checkpoint_started',stage=stage,update=update,best_improved=improved)
-                    save_state(root/'latest.pt',state)
+                    save_latest(state)
                     if improved:
                         save_state(root/'best.pt',state)
                     from ..observability.events import event

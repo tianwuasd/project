@@ -33,6 +33,11 @@ def require_resume_contract(saved_config,saved_prepared,config,prepared,stage):
         for value in (previous,current):
             if value['settings'].get('updates_per_epoch') is None:
                 value['settings']['updates_per_epoch'] = 250
+    if config.get('resume_local_1to4') and not saved_config.get('resume_local_1to4'):
+        if (stage!='local' or saved_config['validate_every']!=1000 or config['validate_every']!=250
+                or config.get('resume_budget')):
+            raise ValueError('局部续训仅允许验证间隔从1000改为250')
+        previous['settings'].update(resume_local_1to4=True,validate_every=250)
     if config['model']=='q_route1' and config.get('resume_budget',False):
         for value in (previous,current):
             for key in ('updates','epochs','updates_per_epoch','validate_every'):

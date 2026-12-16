@@ -59,8 +59,9 @@ def execution_config(config):
         common['local_size'] = config['local_size']
         if config['q3'].get('route')=='Q3-A':
             # 2026-12-02｜GPT-6｜代码助手2｜主存等待独立于显卡队列，保留旧模型身份。
-            wait = resources['wait_seconds']
-            resources['host_max_wait'] = 30. if wait is None else min(30.,float(wait))
+            if not config.get('resume_local_1to4'):
+                wait = resources['wait_seconds']
+                resources['host_max_wait'] = 30. if wait is None else min(30.,float(wait))
             common['q3_localizer_mode'] = config.get('localizer',{}).get('mode')
             if common['q3_localizer_mode']=='landmark_l1':
                 common['localizer'] = deepcopy(config['localizer'])
@@ -420,7 +421,12 @@ def _run_workers(payload,common,allocation):
     topology = dict(world=allocation['world'],shares=allocation['shares'],
         workers=allocation['supply']['workers'] if payload['config']['model']=='medsam2' else [])
     if payload.get('resume'):
-        if read_json(root/'execution-topology.json')!=topology:
+        saved = read_json(root/'execution-topology.json')
+        if payload['config'].get('resume_local_1to4'):
+            from .q3.continuation import target_topology
+            if saved != payload['saved_topology'] or target_topology(payload['config'],payload['stage'],saved)!=topology:
+                raise ValueError('四卡续训实际分配与审批配置不符')
+        elif saved!=topology:
             raise ValueError('恢复需要相同的进程、批量份额及数据worker数量')
     else:
         write_json(root/'execution-topology.json',topology)

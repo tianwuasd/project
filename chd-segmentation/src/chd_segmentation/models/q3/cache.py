@@ -128,6 +128,7 @@ class PreparedCache:
         self.limit = 2**63-1
         self.prepared,self.payload = prepared,payload
         self.identity = identity
+        self.reuse_only = False
         self.resident_source = digest(dict(prepared_identity=prepared['identity'],storage=prepared['storage'],
                                            manifest=prepared['manifest']))
         self.log_dir = Path(config['run_dir'])/'cpu-prepare'
@@ -213,6 +214,8 @@ class PreparedCache:
             target,pending = self.path/key,self.path/(key+'.pending')
             hit = target.exists()
             if not hit:
+                if self.reuse_only:
+                    raise FileNotFoundError(f'原单卡冻结缓存缺失，拒绝重新计算：{key}')
                 if pending.exists():
                     remove_payload(pending,key)
                 if shutil.disk_usage(self.path).free<int(estimated_bytes)+2**30:

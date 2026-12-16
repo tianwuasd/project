@@ -178,6 +178,7 @@ class DenseAdapter(QAdapter):
                 ordered = stage_case_names(self.config,self.prepared,'local')
                 rank,world = torch.distributed.get_rank(),torch.distributed.get_world_size()
                 selected = ordered[rank::world]
+                counts = {}
                 # 公共供数计划先登记各rank的真实份额，分片之间不逐例互等。
                 with dataset.gate.condition:
                     dataset.gate.quotas[rank] = len(selected)
@@ -190,12 +191,18 @@ class DenseAdapter(QAdapter):
                         entry = dataset.get(name)
                         with torch.no_grad(),torch.autocast(self.device.type,dtype=torch.bfloat16,
                                 enabled=self.config['precision']=='bf16'),self.workspace(entry,'warmup') as workspace,self.case_scope(entry,workspace,'local'):
-                            with self.q3_cache.candidates(entry,workspace,lambda:self.candidates(entry,workspace)):
-                                pass
+                            with self.q3_cache.candidates(entry,workspace,lambda:self.candidates(entry,workspace)) as values:
+                                counts[name] = len(values[3])
+                            del values
                         del entry
                 finally:
                     dataset.mode,dataset.position = previous
                 torch.distributed.barrier()
+                if self.config.get('resume_local_1to4'):
+                    from ...acceleration.distributed import all_states
+                    self.candidate_counts = {k:v for part in all_states(counts) for k,v in part.items()}
+                    if set(self.candidate_counts)!=set(ordered):
+                        raise ValueError('冻结候选分片不完整')
 
     def clear_frozen(self):
         super().clear_frozen()
