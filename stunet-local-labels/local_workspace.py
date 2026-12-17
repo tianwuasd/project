@@ -1,4 +1,6 @@
 import os
+import math
+from contextlib import contextmanager
 from time import perf_counter
 
 import numpy as np
@@ -11,8 +13,53 @@ from chd_segmentation.prediction.workspace import PredictionWorkspace
 
 # 2026-12-17｜STUNet本机工程代码助手：真实Windows工作集回收，不修改概率或路由。
 class LocalPredictionWorkspace(PredictionWorkspace):
+    # 2026-12-17 先心代码助手1-2：临时累加数组只存活到本例输出校验结束。
+    @contextmanager
+    def buffers(self, shape, spec, native):
+        self.in_memory = False
+        if self.guard is None:
+            yield
+            return
+        padded = tuple(max(a, b) for a, b in zip(shape, spec['patch'], strict=True))
+        self.layouts = {'logits': ((spec['num_classes'], *padded), np.float32),
+                        'counts': (padded, np.float32), 'native': (tuple(native), np.uint8)}
+        size = int(sum(math.prod(dims)*np.dtype(dtype).itemsize for dims, dtype in self.layouts.values()))
+        budget = self.guard.snapshot()['budget']
+        # 留出网络、插值和输出回读空间。大图仍使用原有磁盘分块。
+        spare = 4*math.prod(shape) + max(2**30, 4*self.block_bytes, 3*math.prod(native))
+        if size + spare <= budget['headroom_bytes']:
+            with self.guard.admit(size, label='prediction_arrays', wait=False) as ready:
+                if ready is not None:
+                    self.in_memory = True
+                    self.trim_statistics.update(storage='ram', array_bytes=size)
+                    with self.reserved_case():
+                        yield
+                    return
+        self.trim_statistics.update(storage='memmap', array_bytes=size)
+        yield
+
+    def check_disk(self, amount):
+        if not self.in_memory:
+            super().check_disk(amount)
+
+    def progress(self, phase, completed, total, **fields):
+        if completed == total:
+            self.trim_statistics[phase + '_completed'] = completed
+            self.trim_statistics[phase + '_elapsed_seconds'] = perf_counter() - self.phase_start
+            self.phase_start = perf_counter()
+        super().progress(phase, completed, total, **fields)
+
+    def create(self, name, shape, dtype, fortran=False):
+        if not self.in_memory:
+            return super().create(name, shape, dtype, fortran)
+        if self.layouts.pop(name) != (tuple(shape), dtype):
+            raise ValueError('预测数组与已预留布局不符')
+        return np.zeros(shape, dtype=dtype, order='F' if fortran else 'C')
+
     def __init__(self, *args, memory_budget_bytes=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.in_memory = False
+        self.phase_start = perf_counter()
         self.process = psutil.Process()
         facts = psutil.virtual_memory()
         self.host_reserve = max(1024 ** 3, int(facts.total * .05))
@@ -31,6 +78,8 @@ class LocalPredictionWorkspace(PredictionWorkspace):
                                     host_reserve_bytes=self.host_reserve, interval_seconds=5.)
 
     def release(self, *extra):
+        if self.in_memory and not self.guard.client.snapshot().paused:
+            return
         super().release(*extra)
         if os.name != 'nt':
             return

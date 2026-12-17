@@ -26,6 +26,8 @@ class ResourceStats:
     def __init__(self, psutil):
         self.psutil = psutil
         self.process = psutil.Process()
+        self.started = perf_counter()
+        self.initial_cpu = self.process.cpu_times()
         self.peak_rss = self.process.memory_info().rss
         self.low_available = psutil.virtual_memory().available
         self.stop = threading.Event()
@@ -39,8 +41,13 @@ class ResourceStats:
 
     def snapshot(self, torch, device):
         memory = self.process.memory_info()
+        cpu = self.process.cpu_times()
+        elapsed = perf_counter() - self.started
+        seconds = (cpu.user - self.initial_cpu.user) + (cpu.system - self.initial_cpu.system)
         self.peak_rss = max(self.peak_rss, memory.rss)
         return dict(sample_interval_seconds=.5, sampled_peak_rss_bytes=self.peak_rss,
+                    torch_threads=torch.get_num_threads(), process_cpu_seconds=seconds,
+                    monitored_seconds=elapsed, mean_cpu_cores=seconds / elapsed,
                     os_peak_working_set_bytes=getattr(memory, 'peak_wset', None),
                     minimum_host_available_bytes=self.low_available,
                     gpu_peak_allocated_bytes=torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
@@ -80,6 +87,7 @@ def main():
     parser.add_argument('--image-root', type=Path, help='按已核清单的原文件名定位服务器影像')
     parser.add_argument('--inputs-sha256', help='已在本机核定来源和作者间距的完整输入清单摘要')
     parser.add_argument('--compare-image', action='store_true', help='单例对照原整图变换')
+    parser.add_argument('--reference-label', type=Path, help='单例验收时逐体素核对已有CPU标签')
     parser.add_argument('--preprocessed', type=Path, help='原CPU分块准备生成的离线描述；仅复用已核同计划缓存')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
@@ -91,6 +99,10 @@ def main():
     parser.add_argument('--trusted-server-checkpoint', action='store_true', required=True,
                         help='明确允许加载固定SHA256的本服务器完整检查点及其NumPy训练状态')
     args = parser.parse_args()
+    if args.reference_label and (not args.registry or len(args.case) != 1 or
+                                 args.reference_label.name != args.case[0]+'.nii.gz' or
+                                 not args.reference_label.is_file()):
+        raise ValueError('对照需提供同一例已有的服务器CPU标签')
     if args.registry is not None:
         os.environ['CUDA_VISIBLE_DEVICES'] = ''
         if (args.device != 'cpu' or args.preprocessed or not args.image_root or not args.registry.is_dir()
@@ -226,6 +238,8 @@ def main():
                 raise ValueError('CT内容与输入合同不同：' + name)
             path = args.output / (name + '.nii.gz')
             if name in completed['cases']:
+                if args.reference_label:
+                    raise ValueError('逐体素对照须使用新的输出目录')
                 if (completed['cases'][name]['input_row_identity'] != digest(row) or
                         sha256(path) != completed['cases'][name]['sha256']):
                     raise ValueError('已有标签的本病例输入身份或文件内容不同')
@@ -263,13 +277,25 @@ def main():
                          processed_spacing=plan['configurations']['3d_fullres']['spacing'])
             preprocess_seconds = perf_counter() - began
             with LocalPredictionWorkspace(configuration, dict(route='STUNet-local', case_id=name, **identity),
-                                          args.block_bytes, guard=guard, memory_budget_bytes=args.ram_bytes) as workspace:
+                                          args.block_bytes, guard=guard, memory_budget_bytes=args.ram_bytes) as workspace, \
+                    workspace.buffers(entry['image'].shape[1:], spec, image.shape):
                 prediction_started = perf_counter()
                 with torch.inference_mode():
                     probabilities = window_probabilities(entry['image'], model, tuple(spec['patch']),
                                                          spec['num_classes'], options, device, workspace)
                     prediction_seconds = perf_counter() - prediction_started
+                    restore_started = perf_counter()
                     restored = restore_blocks(probabilities, entry, workspace)
+                    restore_seconds = perf_counter() - restore_started
+                    del probabilities
+                reference_sha = None
+                if args.reference_label:
+                    reference = nib.load(args.reference_label)
+                    if (reference.shape != image.shape or not np.array_equal(reference.affine, image.affine)
+                            or not np.array_equal(np.asanyarray(reference.dataobj), restored)):
+                        raise ValueError('原CPU标签与本次还原结果几何或体素不同')
+                    reference_sha = sha256(args.reference_label)
+                    del reference
                 header = image.header.copy()
                 header.set_data_dtype(np.uint8)
                 output_image = nib.Nifti1Image(restored, image.affine, header)
@@ -280,7 +306,7 @@ def main():
                         not np.array_equal(np.asanyarray(verified.dataobj), restored) or
                         not set(np.unique(restored)) <= set(range(11))):
                     raise ValueError('原图标签独立读回不一致')
-                del verified, output_image, probabilities, restored
+                del verified, output_image, restored
                 working_set = dict(workspace.trim_statistics)
             os.replace(pending, path)
             completed['cases'][name] = dict(case_id=name, file=path.name, sha256=sha256(path),
@@ -288,9 +314,11 @@ def main():
                 input_dataset='ImageCHD', model_dataset='CHD1282',
                 preprocessed_cache_reused=dataset is not None,
                 windows_working_set=working_set,
+                reference_label_equal_sha256=reference_sha,
                 reader_domain=DOMAIN, applied_intensity_offset=0, shape_xyz=row['shape_xyz'],
                 affine=row['affine'], spacing_xyz=row['spacing_xyz'],
                 timing=dict(preprocessing_seconds=preprocess_seconds, prediction_seconds=prediction_seconds,
+                            restore_seconds=restore_seconds,
                             total_seconds=perf_counter() - began), bytes=path.stat().st_size)
             completed.update(date=datetime.now().astimezone().isoformat(), operator='先心实验记录与审核助手E1',
                              source_zip_sha256=source['sha256'], total_seconds=perf_counter() - started,
