@@ -1,0 +1,11 @@
+# 2026-12-17｜先心实验记录与审核助手E1｜模型、医学影像和临时运行产物不纳入源码。
+__pycache__/
+*.pyc
+.venv/
+weights/
+cache/
+work/
+*.pt
+*.pth
+*.nii
+*.nii.gz

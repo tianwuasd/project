@@ -1,0 +1,368 @@
+import argparse
+from contextlib import ExitStack
+from copy import deepcopy
+from datetime import datetime
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import sys
+import threading
+from time import perf_counter
+from zipfile import ZipFile
+
+from build_vendor import REVISION, TREE
+from prepare_inputs import DOMAIN, sha256
+
+
+# 2026-12-17｜STUNet本机工程代码助手：调用固定公开模型、预处理、分块滑窗和原图恢复。
+CHECKPOINT_SHA256 = 'e0d15e8a6b71da370c11292840131d10b7b9132eb367efc193b16b795c38cb82'
+RUN_SHA256 = 'f9459a74020d49d7f449ef23458d77f3cde1778399f3e0390e8e8e5de7716312'
+LABELS = ['background', 'LV', 'RV', 'LA', 'RA', 'AO', 'PA', 'Myo', 'SVC', 'IVC', 'PV']
+
+
+class ResourceStats:
+    def __init__(self, psutil):
+        self.psutil = psutil
+        self.process = psutil.Process()
+        self.peak_rss = self.process.memory_info().rss
+        self.low_available = psutil.virtual_memory().available
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.sample, daemon=True)
+        self.thread.start()
+
+    def sample(self):
+        while not self.stop.wait(.5):
+            self.peak_rss = max(self.peak_rss, self.process.memory_info().rss)
+            self.low_available = min(self.low_available, self.psutil.virtual_memory().available)
+
+    def snapshot(self, torch, device):
+        memory = self.process.memory_info()
+        self.peak_rss = max(self.peak_rss, memory.rss)
+        return dict(sample_interval_seconds=.5, sampled_peak_rss_bytes=self.peak_rss,
+                    os_peak_working_set_bytes=getattr(memory, 'peak_wset', None),
+                    minimum_host_available_bytes=self.low_available,
+                    gpu_peak_allocated_bytes=torch.cuda.max_memory_allocated(device) if device.type == 'cuda' else None,
+                    gpu_peak_reserved_bytes=torch.cuda.max_memory_reserved(device) if device.type == 'cuda' else None)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+
+
+def install_source(directory):
+    record = read_json(directory / 'source.json')
+    if record['file'] != 'cht-src.zip' or record['sha256'] != '6d6edce17776d2685ec46022b88526ddc8f0dc90c99784cd251a47de5669d509':
+        raise ValueError('需要经过核验的固定 3272 源码归档')
+    archive_path = directory / record['file']
+    if record['revision'] != REVISION or record['source_tree'] != TREE or sha256(archive_path) != record['sha256']:
+        raise ValueError('固定公开源码来源校验失败')
+    with ZipFile(archive_path) as archive:
+        members = {name: hashlib.sha256(archive.read(name)).hexdigest()
+                   for name in archive.namelist() if not name.endswith('/')}
+    if members != record['members'] or (directory / 'code_runtime.py').exists():
+        raise ValueError('源码成员或启动目录不符合独立工程合同')
+    sys.path.insert(0, str(archive_path.resolve()))
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--vendor', type=Path, required=True)
+    parser.add_argument('--assets', type=Path, required=True)
+    parser.add_argument('--inputs', type=Path, required=True)
+    parser.add_argument('--registry', type=Path, help='服务器原项目 resources 目录')
+    parser.add_argument('--image-root', type=Path, help='按已核清单的原文件名定位服务器影像')
+    parser.add_argument('--inputs-sha256', help='已在本机核定来源和作者间距的完整输入清单摘要')
+    parser.add_argument('--compare-image', action='store_true', help='单例对照原整图变换')
+    parser.add_argument('--preprocessed', type=Path, help='原CPU分块准备生成的离线描述；仅复用已核同计划缓存')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--work', type=Path, required=True)
+    parser.add_argument('--device', choices=['cpu', 'cuda'], required=True)
+    parser.add_argument('--threads', type=int, default=2)
+    parser.add_argument('--block-bytes', type=int, default=64 * 1024 ** 2)
+    parser.add_argument('--ram-bytes', type=int, help='已批准的本进程主存预算，用于Windows工作集回收触发')
+    parser.add_argument('--case', action='append', required=True)
+    parser.add_argument('--trusted-server-checkpoint', action='store_true', required=True,
+                        help='明确允许加载固定SHA256的本服务器完整检查点及其NumPy训练状态')
+    args = parser.parse_args()
+    if args.registry is not None:
+        os.environ['CUDA_VISIBLE_DEVICES'] = ''
+        if (args.device != 'cpu' or args.preprocessed or not args.image_root or not args.registry.is_dir()
+                or args.registry.name != 'resources' or not args.ram_bytes or args.ram_bytes < 2**31
+                or sha256(args.inputs) != args.inputs_sha256 or (args.compare_image and len(args.case) != 1)):
+            raise ValueError('服务器需要原资源目录、CPU、主存额度、原图根目录及已核定清单摘要')
+        for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):
+            os.environ[key] = '1'
+    elif args.image_root or args.inputs_sha256 or args.compare_image:
+        raise ValueError('服务器路径和校验参数需要 --registry')
+    started = perf_counter()
+    if args.threads < 1 or args.block_bytes < 1024 ** 2 or len(set(args.case)) != len(args.case):
+        raise ValueError('线程、块容量或病例名单无效')
+    source = install_source(args.vendor)
+    if sha256(args.assets / 'run.json') != RUN_SHA256:
+        raise ValueError('下载的完整训练记录摘要不一致')
+    run = read_json(args.assets / 'run.json')
+    pointer = read_json(args.assets / 'latest.json')
+    checkpoint = args.assets / pointer['file']
+    if pointer['file'] != 'state-000050000-e1a9163f.pt' or sha256(checkpoint) != CHECKPOINT_SHA256:
+        raise ValueError('下载的50000步模型摘要不一致')
+    labels = run['prepared']['dataset_json']['labels']
+    if labels != {name: index for index, name in enumerate(LABELS)} or pointer['updates'] != 50000:
+        raise ValueError('模型标签或训练进度不符')
+    inputs = read_json(args.inputs)
+    if (inputs['protocol'] != 'stunet-imagechd-local-input-v1' or inputs['reader_domain'] != DOMAIN or
+            inputs['applied_intensity_offset'] != 0 or inputs['previous_hu_correction'] is not False):
+        raise ValueError('本机输入强度合同不符；拒绝自动偏移')
+    if args.registry is None:
+        for field in ('intensity_evidence', 'spacing_evidence'):
+            if sha256(Path(inputs[field]['path'])) != inputs[field]['sha256']:
+                raise ValueError('输入来源记录发生变化')
+    else:
+        from pathlib import PureWindowsPath
+        root = args.image_root.resolve(strict=True)
+        for row in inputs['cases']:
+            name = row['case_id']
+            if not name.replace('_','').isalnum() or not row['archival_evidence']:
+                raise ValueError('非法病例名称')
+            path = root / PureWindowsPath(row['image']).name
+            if path.resolve() != path or path.parent != root:
+                raise ValueError('原图路径越界')
+            row['image'] = str(path)
+    by_id = {row['case_id']: row for row in inputs['cases']}
+    if len(by_id) != len(inputs['cases']) or not set(args.case) <= by_id.keys():
+        raise ValueError('病例未包含在真实输入合同中')
+    protected = [args.vendor.resolve(), args.assets.resolve(), args.inputs.resolve(),
+                 *[Path(by_id[name]['image']).resolve() for name in args.case]]
+    for target in (args.output.resolve(), args.work.resolve()):
+        if any(target == path or target.is_relative_to(path) or path.is_relative_to(target) for path in protected):
+            raise ValueError('输出与原始来源位置重叠')
+    if args.work.resolve() == args.output.resolve() or args.work.resolve().is_relative_to(args.output.resolve()) or args.output.resolve().is_relative_to(args.work.resolve()):
+        raise ValueError('工作目录与正式标签目录必须独立')
+    import nibabel as nib
+    import numpy as np
+    import psutil
+    import torch
+    from chd_segmentation.artifacts.store import operation_lock, write_json
+    from chd_segmentation.models.stunet.adapter import StunetAdapter
+    from chd_segmentation.models.stunet.preprocess import StunetTransform
+    from chd_segmentation.prediction.blocks import window_probabilities, restore_blocks
+    from local_workspace import LocalPredictionWorkspace
+    from chd_segmentation.data.dataset import CaseDataset
+    from chd_segmentation.preprocessing.offline_store import storage_lease
+
+    torch.set_num_threads(1 if args.registry else args.threads)
+    if args.registry:
+        torch.set_num_interop_threads(1)
+    device = torch.device(args.device)
+    if device.type == 'cuda' and (not torch.cuda.is_available() or torch.cuda.device_count() != 1):
+        raise ValueError('本机预测需要恰好一张可见CUDA设备')
+    statistics = ResourceStats(psutil)
+    if device.type == 'cuda':
+        torch.cuda.reset_peak_memory_stats(device)
+    args.work.mkdir(parents=True, exist_ok=True)
+    args.output.mkdir(parents=True, exist_ok=True)
+    plan = deepcopy(run['prepared']['plan'])
+    prepared = dict(plan=plan, dataset_json=deepcopy(run['prepared']['dataset_json']), technical=dict(roi_xyz=None))
+    options = deepcopy(run['config']['prediction'])
+    if (options['overlap'], options['window_batch'], options['blend'], options['export_space']) != (.5, 1, 'gaussian', 'source'):
+        raise ValueError('原始滑窗参数不符合本次冻结来源')
+    options.update(adaptive=False)
+    configuration = dict(model='stunet', work_root=str(args.work.resolve()), run_dir=str((args.work / 'run').resolve()),
+                         logging=dict(heartbeat_seconds=15))
+    identity = dict(checkpoint_sha256=CHECKPOINT_SHA256, source_revision=REVISION,
+                    source_tree=TREE, plan_sha256=digest(plan),
+                    inference_precision='fp32', labels=labels, reader_domain=DOMAIN,
+                    applied_intensity_offset=0, spacing_evidence=inputs['spacing_evidence'])
+    receipt_path = args.output / 'predictions.json'
+    with operation_lock(args.work), operation_lock(args.output), ExitStack() as cleanup:
+        guard = None
+        if args.registry:
+            from server_cpu import admitted, prepare
+            guard = cleanup.enter_context(admitted(args, run, configuration))
+            identity.update(input_manifest_sha256=args.inputs_sha256, transform='image-only-v1')
+        dataset = None
+        if args.preprocessed is not None:
+            cached = read_json(args.preprocessed)
+            if (cached['dataset_json']['labels'] != labels or digest(cached['plan']) != digest(plan) or
+                    cached['technical']['roi_xyz'] is not None or cached['model_source']['identity'] != run['identity']):
+                raise ValueError('离线缓存的模型、类别、计划或原图范围不同')
+            cache_rows = {row['case_id']: row for row in cached['manifest']['cases']}
+            for name in args.case:
+                expected, observed = by_id[name], cache_rows[name]
+                if (observed['sha256']['image'] != expected['image_sha256'] or
+                        observed['spacing_xyz'] != expected['spacing_xyz'] or
+                        observed['geometry_policy'] != expected['geometry_policy']):
+                    raise ValueError('离线缓存病例与本机输入合同不同')
+            cleanup.enter_context(storage_lease(cached, configuration))
+            dataset = CaseDataset(cached, dict(cache_bytes=0, cache_entries=1), with_label=False)
+        completed = read_json(receipt_path) if receipt_path.exists() else dict(identity=identity, cases={})
+        if completed['identity'] != identity:
+            raise ValueError('已有结果的来源或输入合同不同')
+        input_hash = sha256(args.inputs)
+        completed.setdefault('input_manifest_history', [])
+        if input_hash not in completed['input_manifest_history']:
+            completed['input_manifest_history'].append(input_hash)
+        # 此文件已核固定SHA256，完整训练状态含NumPy对象；显式采用可信原检查点加载。
+        state = torch.load(checkpoint, map_location='cpu', weights_only=False, mmap=True)
+        if (state['identity'] != run['identity'] or pointer['writer_identity'] != run['identity'] or
+                digest(state['spec']) != digest(run['scientific']['spec']) or state['updates'] != 50000):
+            raise ValueError('完整权重与训练模型合同不同')
+        model = StunetAdapter.build(state['spec'])
+        model.load_state_dict(state['model'], strict=True)
+        spec = deepcopy(state['spec'])
+        model.to(device=device, dtype=torch.float32).eval()
+        del state
+        for name in args.case:
+            began = perf_counter()
+            row = by_id[name]
+            image_path = Path(row['image'])
+            if sha256(image_path) != row['image_sha256']:
+                raise ValueError('CT内容与输入合同不同：' + name)
+            path = args.output / (name + '.nii.gz')
+            if name in completed['cases']:
+                if (completed['cases'][name]['input_row_identity'] != digest(row) or
+                        sha256(path) != completed['cases'][name]['sha256']):
+                    raise ValueError('已有标签的本病例输入身份或文件内容不同')
+                print(json.dumps(dict(case_id=name, reused=True)), flush=True)
+                continue
+            pending = args.output / (name + '.pending.nii.gz')
+            if path.exists() or pending.exists():
+                raise FileExistsError('已有标签或未完成文件，拒绝覆盖')
+            image = nib.load(image_path)
+            if (list(image.shape) != row['shape_xyz'] or not np.array_equal(image.affine, row['affine']) or
+                    image.dataobj.slope != row['reader_slope'] or image.dataobj.inter != row['reader_inter']):
+                raise ValueError('CT几何或reader缩放发生变化')
+            reserve = max(1024 ** 3, int(psutil.virtual_memory().total * .05))
+            source_row = dict(case_id=name, image=str(image_path), label=None,
+                              spacing_xyz=row['spacing_xyz'], geometry_policy=row['geometry_policy'], unknown_classes=[])
+            if guard is not None:
+                guard.check_active()
+                temporary = cleanup.enter_context(ExitStack())
+                entry = prepare(prepared, source_row, configuration, guard, temporary)
+                if args.compare_image:
+                    original = StunetTransform(prepared, reserve, with_label=False, log_dir=None)(source_row)
+                    np.testing.assert_array_equal(entry['image'], original['image'])
+                    for key in ('source_shape_xyz','source_affine','working_affine','spacing_xyz','roi_xyz'):
+                        np.testing.assert_equal(entry[key], original[key])
+                    for key,value in entry['properties'].items():
+                        np.testing.assert_equal(value, original['properties'][key])
+                    del original
+                    print('image_and_geometry_equal=true', flush=True)
+            elif dataset is None:
+                transform = StunetTransform(prepared, reserve, with_label=False, log_dir=None)
+                entry = transform(source_row)
+            else:
+                entry = dataset.get(name)
+            entry.update(source_plan=deepcopy(plan),
+                         processed_spacing=plan['configurations']['3d_fullres']['spacing'])
+            preprocess_seconds = perf_counter() - began
+            with LocalPredictionWorkspace(configuration, dict(route='STUNet-local', case_id=name, **identity),
+                                          args.block_bytes, guard=guard, memory_budget_bytes=args.ram_bytes) as workspace:
+                prediction_started = perf_counter()
+                with torch.inference_mode():
+                    probabilities = window_probabilities(entry['image'], model, tuple(spec['patch']),
+                                                         spec['num_classes'], options, device, workspace)
+                    prediction_seconds = perf_counter() - prediction_started
+                    restored = restore_blocks(probabilities, entry, workspace)
+                header = image.header.copy()
+                header.set_data_dtype(np.uint8)
+                output_image = nib.Nifti1Image(restored, image.affine, header)
+                output_image.header.set_xyzt_units(*image.header.get_xyzt_units())
+                nib.save(output_image, pending)
+                verified = nib.load(pending)
+                if (verified.shape != image.shape or not np.allclose(verified.affine, image.affine, rtol=0, atol=1e-5) or
+                        not np.array_equal(np.asanyarray(verified.dataobj), restored) or
+                        not set(np.unique(restored)) <= set(range(11))):
+                    raise ValueError('原图标签独立读回不一致')
+                del verified, output_image, probabilities, restored
+                working_set = dict(workspace.trim_statistics)
+            os.replace(pending, path)
+            completed['cases'][name] = dict(case_id=name, file=path.name, sha256=sha256(path),
+                input_row_identity=digest(row), input_image_sha256=row['image_sha256'],
+                input_dataset='ImageCHD', model_dataset='CHD1282',
+                preprocessed_cache_reused=dataset is not None,
+                windows_working_set=working_set,
+                reader_domain=DOMAIN, applied_intensity_offset=0, shape_xyz=row['shape_xyz'],
+                affine=row['affine'], spacing_xyz=row['spacing_xyz'],
+                timing=dict(preprocessing_seconds=preprocess_seconds, prediction_seconds=prediction_seconds,
+                            total_seconds=perf_counter() - began), bytes=path.stat().st_size)
+            completed.update(date=datetime.now().astimezone().isoformat(), operator='先心实验记录与审核助手E1',
+                             source_zip_sha256=source['sha256'], total_seconds=perf_counter() - started,
+                             resources=statistics.snapshot(torch, device))
+            write_json(receipt_path, completed)
+            print(json.dumps(completed['cases'][name], ensure_ascii=False), flush=True)
+            del entry
+            if guard is not None:
+                temporary.close()
+            if dataset is not None:
+                dataset.clear()
+        statistics.stop.set()
+        statistics.thread.join()
+        print(json.dumps(dict(total_seconds=perf_counter() - started, resources=statistics.snapshot(torch, device)),
+                         ensure_ascii=False), flush=True)
+
+
+def inspect_inputs():
+    from pathlib import PureWindowsPath
+    import shutil
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('--inspect', action='store_true', required=True)
+    for key in ('vendor','assets','inputs'):
+        parser.add_argument('--'+key, type=Path, required=True)
+    location = parser.add_mutually_exclusive_group(required=True)
+    location.add_argument('--image-root', type=Path)
+    location.add_argument('--prepared', type=Path)
+    parser.add_argument('--inputs-sha256', required=True)
+    parser.add_argument('--case', required=True)
+    args = parser.parse_args()
+    if sha256(args.inputs) != args.inputs_sha256 or sha256(args.assets/'run.json') != RUN_SHA256:
+        raise ValueError('清单或模型来源变化')
+    install_source(args.vendor)
+    import nibabel as nib
+    import numpy as np
+    from chd_segmentation.acceleration.host import host_capacity
+    run = read_json(args.assets/'run.json')
+    pointer = read_json(args.assets/'latest.json')
+    if pointer['file'] != 'state-000050000-e1a9163f.pt' or pointer['updates'] != 50000:
+        raise ValueError('检查点指针不匹配')
+    row, = (r for r in read_json(args.inputs)['cases'] if r['case_id'] == args.case)
+    filename = PureWindowsPath(row['image']).name
+    if args.prepared:
+        manifest = read_json(args.prepared)['manifest']
+        source, = (item for item in manifest['cases'] if item['case_id'] == args.case)
+        image = Path(source['image'])
+        if not image.is_absolute():
+            image = Path(manifest['data_root'])/image
+        if image.name != filename or not image.is_absolute():
+            raise ValueError('原图路径与核定文件名不一致')
+    else:
+        image = args.image_root.resolve(strict=True)/filename
+    if image.resolve(strict=True) != image or not image.name.endswith('.nii.gz'):
+        raise ValueError('影像路径异常')
+    header = nib.load(image)
+    if list(header.shape) != row['shape_xyz'] or not np.array_equal(header.affine, row['affine']):
+        raise ValueError('原图头与输入记录不一致')
+    plan = run['prepared']['plan']
+    order = plan['transpose_forward']
+    target = plan['configurations']['3d_fullres']['spacing']
+    scale = np.asarray(row['spacing_xyz'],np.float32).astype(float)[::-1][order]/target
+    shape = np.ceil(np.array(header.shape[::-1])[order]*scale).astype(int).tolist()
+    padded = np.maximum(shape, run['scientific']['spec']['patch']).tolist()
+    print(json.dumps(dict(host=host_capacity(), image_root=str(image.parent),
+          source_shape_xyz=header.shape, spacing_xyz=row['spacing_xyz'],
+          uncropped_upper_shape=shape, padded_logits_counts_bytes=48*math.prod(padded),
+          checkpoint_bytes=(args.assets/pointer['file']).stat().st_size, image_bytes=image.stat().st_size,
+          image_volume_free_bytes=shutil.disk_usage(image.parent).free)), flush=True)
+
+
+if __name__ == '__main__':
+    if '--inspect' in sys.argv[1:]:
+        inspect_inputs()
+    else:
+        main()
