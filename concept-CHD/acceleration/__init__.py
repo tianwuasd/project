@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import ctypes
+import math
+import os
+import sys
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from uuid import UUID
+
+import psutil
+
+
+def _groups():
+    # 同时检查当前 cgroup v2 和可见上级的限制。
+    root = Path("/sys/fs/cgroup")
+    if sys.platform != "linux" or not (root / "cgroup.controllers").exists():
+        return
+    entry = next(line for line in Path("/proc/self/cgroup").read_text().splitlines()
+                 if line.startswith("0::"))
+    path = (root / entry[3:].lstrip("/")).resolve(strict=True)
+    if not path.is_relative_to(root):
+        raise ValueError("无法定位本进程 cgroup")
+    while True:
+        yield path
+        if path == root:
+            break
+        path = path.parent
+
+
+def cpu_threads(workers: int) -> int:
+    if workers < 1:
+        raise ValueError("进程数须为正")
+    slots = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else len(psutil.Process().cpu_affinity())
+    for group in _groups():
+        file = group / "cpu.max"
+        if file.exists():
+            quota, period = file.read_text().split()
+            if quota != "max":
+                slots = min(slots, int(quota) // int(period))
+    return max(1, slots // workers)
+
+
+def memory_ready() -> bool:
+    host = psutil.virtual_memory()
+    if host.available * 20 < host.total:
+        return False
+    for group in _groups():
+        for name in ("memory.max", "memory.high"):
+            path = group / name
+            if path.exists():
+                limit = path.read_text().strip()
+                if limit != "max" and int((group / "memory.current").read_text()) * 20 > int(limit) * 19:
+                    return False
+    return True
+
+
+def wait_memory(wait):
+    start = time.monotonic()
+    while not memory_ready():
+        elapsed = time.monotonic() - start
+        if wait is not None and elapsed >= wait:
+            raise TimeoutError("等待内存余量超时")
+        print("等待主机和 cgroup 的可用内存恢复", flush=True)
+        time.sleep(30 if wait is None else min(30, wait-elapsed))
+
+
+def _visible(nv):
+    # 用驱动实际可见的逻辑序号查询 UUID，避免把 NVML 物理索引当作 CUDA 索引。
+    driver = ctypes.CDLL("libcuda.so.1")
+    def call(fn, *args):
+        code = fn(*args)
+        if code:
+            raise RuntimeError(f"{fn.__name__} 失败，CUDA 错误码 {code}")
+
+    call(driver.cuInit, 0)
+    total = ctypes.c_int()
+    call(driver.cuDeviceGetCount, ctypes.byref(total))
+    result = []
+    for index in range(total.value):
+        device = ctypes.c_int()
+        call(driver.cuDeviceGet, ctypes.byref(device), index)
+        raw = ctypes.create_string_buffer(16)
+        call(driver.cuDeviceGetUuid_v2, raw, device)
+        uid = "GPU-" + str(UUID(bytes=raw.raw))
+        handle = nv.nvmlDeviceGetHandleByUUID(uid)
+        if nv.nvmlDeviceGetUUID(handle) != uid:
+            raise RuntimeError("无法确认完整 GPU 的 CUDA 与 NVML 映射")
+        result.append((uid, handle))
+    return result
+
+
+def _idle(nv, handle):
+    mem = nv.nvmlDeviceGetMemoryInfo(handle)
+    return (mem.free * 10 >= mem.total * 9
+            and nv.nvmlDeviceGetUtilizationRates(handle).gpu <= 5
+            and not nv.nvmlDeviceGetComputeRunningProcesses(handle)
+            and not nv.nvmlDeviceGetGraphicsRunningProcesses(handle))
+
+
+def _claim(stack, nv, devices, choices, count):
+    import fcntl
+
+    root = Path.home() / ".local" / "state" / "concept-CHD"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    selected = []
+    for i in choices:
+        uid, handle = devices[i]
+        lock = stack.enter_context((root / (uid + ".lock")).open("a"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            # 非阻塞锁竞争只表示该卡正在由同账号的另一任务使用。
+            continue
+        if _idle(nv, handle):
+            selected.append(i)
+        else:
+            lock.close()
+        if len(selected) == count:
+            if all(_idle(nv, devices[j][1]) for j in selected):
+                return [f"cuda:{j}" for j in selected]
+            break
+    return []
+
+
+@contextmanager
+def allocate(count: int, ids: list[int] | None = None, wait: float | None = None):
+    if count not in range(5) or (wait is not None and (wait < 0 or not math.isfinite(wait))):
+        raise ValueError("GPU 数量应为 0 至 4，等待秒数须为非负有限值或 None")
+    if ids is not None and (len(ids) != count or len(set(ids)) != count):
+        raise ValueError("指定的 CUDA 逻辑序号须唯一，数量与申请一致")
+    start = time.monotonic()
+    with ExitStack() as session:
+        if count:
+            if sys.platform != "linux":
+                raise RuntimeError("自动 GPU 调度需要 Linux")
+            import pynvml as nv
+
+            nv.nvmlInit()
+            session.callback(nv.nvmlShutdown)
+            devices = _visible(nv)
+            choices = list(range(len(devices))) if ids is None else ids
+            if count > len(devices) or any(i not in range(len(devices)) for i in choices):
+                raise ValueError("可见 GPU 数量不足或所选序号不可见，请核对 CUDA_VISIBLE_DEVICES")
+        while True:
+            with ExitStack() as claims:
+                ready = memory_ready()
+                if ready:
+                    chosen = _claim(claims, nv, devices, choices, count) if count else ["cpu"]
+                    if chosen:
+                        yield chosen
+                        return
+            # 本轮不足时先释放全部已选卡，再等待下一轮。
+            reason = f"等待 {count} 张空闲 GPU" if ready else "等待主机及 cgroup 内存余量"
+            elapsed = time.monotonic() - start
+            if wait is not None and elapsed >= wait:
+                raise TimeoutError(reason)
+            print(f"{reason}，已等待 {elapsed:.0f} 秒", file=sys.stderr, flush=True)
+            time.sleep(30 if wait is None else min(30, wait - elapsed))
