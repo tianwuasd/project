@@ -38,14 +38,21 @@ def admitted(args, run, config):
             os.environ['CUDA_VISIBLE_DEVICES'] = gpu['uuid']
             print(dict(gpu_uuid=gpu['uuid'], physical_index=gpu['index']), flush=True)
         actual = session.allocation.cpu_threads
-        torch.set_num_threads(actual)
-        session.handle.state.update(cpu_slots=actual, case_slots=1)
+        # 预取与推理共用一个资源会话。给主线程留出计算和还原空间。
+        limit = min(actual // 2, int(session.capacity) // (4 * args.block_bytes))
+        slots = min(args.prefetch, len(args.case), limit) if cuda else 0
+        per_case = max(1, limit // slots) if slots else actual
+        foreground = actual - slots * per_case
+        torch.set_num_threads(foreground)
+        session.handle.state.update(cpu_slots=actual, case_slots=max(1, slots))
         settings = dict(run['config']['preprocessing'])
         settings.update(auto_blocks=True, block_bytes=args.block_bytes, read_block_bytes=args.block_bytes,
-                        max_block_bytes=args.block_bytes, max_case_threads=actual)
+                        max_block_bytes=args.block_bytes, max_case_threads=per_case)
         config.update(resource_handle=session.handle, resources=resources, preprocessing=settings,
                       technical=dict(roi_xyz=None))
-        print(dict(cpu_threads=actual, ram_bytes=session.capacity, device=args.device), flush=True)
+        config['prefetch'] = slots
+        print(dict(cpu_threads=actual, ram_bytes=session.capacity, device=args.device,
+                   prefetch=slots, per_case=per_case, foreground=foreground), flush=True)
         yield guard
 
 

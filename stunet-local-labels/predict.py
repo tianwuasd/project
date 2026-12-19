@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime
@@ -78,6 +79,69 @@ def install_source(directory):
     return record
 
 
+def checked_image(name, row):
+    import nibabel as nib
+    import numpy as np
+    image_path = Path(row['image'])
+    if sha256(image_path) != row['image_sha256']:
+        raise ValueError('CT内容与输入合同不同：' + name)
+    image = nib.load(image_path)
+    if (list(image.shape) != row['shape_xyz'] or not np.array_equal(image.affine, row['affine']) or
+            image.dataobj.slope != row['reader_slope'] or image.dataobj.inter != row['reader_inter']):
+        raise ValueError('CT几何或reader缩放发生变化')
+    source = dict(case_id=name, image=str(image_path), label=None,
+                  spacing_xyz=row['spacing_xyz'], geometry_policy=row['geometry_policy'], unknown_classes=[])
+    return image, source
+
+
+def prefetch_cases(names, rows, prepared, config, guard):
+    from server_cpu import prepare
+    slots = config['prefetch']
+    pending = {}
+    remaining = iter(enumerate(names))
+
+    def load(index, name, temporary):
+        started = perf_counter()
+        guard.check_active()
+        image, source = checked_image(name, rows[name])
+        root = Path(config['work_root']) / f'prefetch-{index}'
+        root.mkdir()
+        temporary.callback(root.rmdir)
+        entry = prepare(prepared, source, dict(config, work_root=str(root)), guard, temporary)
+        seconds = perf_counter() - started
+        print(json.dumps(dict(prepared=name, seconds=seconds)), flush=True)
+        return image, source, entry, seconds
+
+    # 先等工作线程退出，再关闭其映射。已消费的病例在原图写出后立即释放。
+    with ExitStack() as cleanup, ThreadPoolExecutor(slots, thread_name_prefix='image') as pool:
+        def fill():
+            while len(pending) < slots:
+                item = next(remaining, None)
+                if item is None:
+                    break
+                index, name = item
+                temporary = cleanup.enter_context(ExitStack())
+                pending[name] = pool.submit(load, index, name, temporary), temporary
+
+        try:
+            fill()
+            for name in names:
+                future, temporary = pending.pop(name)
+                result = future.result()
+                for other, _ in pending.values():
+                    if other.done():
+                        other.result()
+                fill()
+                yield name, temporary, result
+                del result, future
+        finally:
+            if pending:
+                # 主循环异常退出时，唤醒本任务中等待资源的工作线程。
+                guard.client.handle.cancel.set()
+                for outstanding, _ in pending.values():
+                    outstanding.cancel()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--vendor', type=Path, required=True)
@@ -93,12 +157,16 @@ def main():
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--device', choices=['cpu', 'cuda'], required=True)
     parser.add_argument('--threads', type=int, default=2)
+    parser.add_argument('--prefetch', type=int, choices=(0, 1, 2), default=0,
+                        help='服务器单卡预测并行准备病例数，0 表示顺序处理')
     parser.add_argument('--block-bytes', type=int, default=64 * 1024 ** 2)
     parser.add_argument('--ram-bytes', type=int, help='已批准的本进程主存预算，用于Windows工作集回收触发')
     parser.add_argument('--case', action='append', required=True)
     parser.add_argument('--trusted-server-checkpoint', action='store_true', required=True,
                         help='明确允许加载固定SHA256的本服务器完整检查点及其NumPy训练状态')
     args = parser.parse_args()
+    if args.prefetch and (not args.registry or args.device != 'cuda'):
+        raise ValueError('预取需要服务器单卡和共享资源登记')
     if args.reference_label and (not args.registry or len(args.case) != 1 or
                                  args.reference_label.name != args.case[0]+'.nii.gz' or
                                  not args.reference_label.is_file()):
@@ -173,7 +241,6 @@ def main():
     if args.registry:
         torch.set_num_interop_threads(1)
     device = torch.device(args.device)
-    statistics = ResourceStats(psutil)
     args.work.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True, exist_ok=True)
     plan = deepcopy(run['prepared']['plan'])
@@ -190,6 +257,9 @@ def main():
                     applied_intensity_offset=0, spacing_evidence=inputs['spacing_evidence'])
     receipt_path = args.output / 'predictions.json'
     with operation_lock(args.work), operation_lock(args.output), ExitStack() as cleanup:
+        statistics = ResourceStats(psutil)
+        cleanup.callback(statistics.thread.join)
+        cleanup.callback(statistics.stop.set)
         guard = None
         if args.registry:
             from server_cpu import admitted, prepare
@@ -235,14 +305,19 @@ def main():
         spec = deepcopy(state['spec'])
         model.to(device=device, dtype=torch.float32).eval()
         del state
+        queue = None
+        if configuration.get('prefetch'):
+            names = [n for n in args.case if n not in completed['cases']]
+            queue = prefetch_cases(names, by_id, prepared, configuration, guard)
+            cleanup.callback(queue.close)
         for name in args.case:
             began = perf_counter()
             row = by_id[name]
             image_path = Path(row['image'])
-            if sha256(image_path) != row['image_sha256']:
-                raise ValueError('CT内容与输入合同不同：' + name)
             path = args.output / (name + '.nii.gz')
             if name in completed['cases']:
+                if sha256(image_path) != row['image_sha256']:
+                    raise ValueError('CT内容与输入合同不同：' + name)
                 if args.reference_label:
                     raise ValueError('逐体素对照须使用新的输出目录')
                 if (completed['cases'][name]['input_row_identity'] != digest(row) or
@@ -253,17 +328,19 @@ def main():
             pending = args.output / (name + '.pending.nii.gz')
             if path.exists() or pending.exists():
                 raise FileExistsError('已有标签或未完成文件，拒绝覆盖')
-            image = nib.load(image_path)
-            if (list(image.shape) != row['shape_xyz'] or not np.array_equal(image.affine, row['affine']) or
-                    image.dataobj.slope != row['reader_slope'] or image.dataobj.inter != row['reader_inter']):
-                raise ValueError('CT几何或reader缩放发生变化')
+            if queue is not None:
+                current, temporary, (image, source_row, entry, prepare_time) = next(queue)
+                if current != name or entry['case_id'] != name:
+                    raise RuntimeError('预取病例顺序不一致')
+            else:
+                image, source_row = checked_image(name, row)
+            wait_for_input = perf_counter() - began
             reserve = max(1024 ** 3, int(psutil.virtual_memory().total * .05))
-            source_row = dict(case_id=name, image=str(image_path), label=None,
-                              spacing_xyz=row['spacing_xyz'], geometry_policy=row['geometry_policy'], unknown_classes=[])
             if guard is not None:
                 guard.check_active()
-                temporary = cleanup.enter_context(ExitStack())
-                entry = prepare(prepared, source_row, configuration, guard, temporary)
+                if queue is None:
+                    temporary = cleanup.enter_context(ExitStack())
+                    entry = prepare(prepared, source_row, configuration, guard, temporary)
                 if args.compare_image:
                     original = StunetTransform(prepared, reserve, with_label=False, log_dir=None)(source_row)
                     np.testing.assert_array_equal(entry['image'], original['image'])
@@ -280,7 +357,7 @@ def main():
                 entry = dataset.get(name)
             entry.update(source_plan=deepcopy(plan),
                          processed_spacing=plan['configurations']['3d_fullres']['spacing'])
-            preprocess_seconds = perf_counter() - began
+            preprocess_seconds = prepare_time if queue is not None else perf_counter() - began
             with LocalPredictionWorkspace(configuration, dict(route='STUNet-local', case_id=name, **identity),
                                           args.block_bytes, guard=guard, memory_budget_bytes=args.ram_bytes) as workspace, \
                     workspace.buffers(entry['image'].shape[1:], spec, image.shape):
@@ -323,6 +400,7 @@ def main():
                 reader_domain=DOMAIN, applied_intensity_offset=0, shape_xyz=row['shape_xyz'],
                 affine=row['affine'], spacing_xyz=row['spacing_xyz'],
                 timing=dict(preprocessing_seconds=preprocess_seconds, prediction_seconds=prediction_seconds,
+                            prefetch_wait_seconds=wait_for_input if queue is not None else None,
                             restore_seconds=restore_seconds,
                             total_seconds=perf_counter() - began), bytes=path.stat().st_size)
             completed.update(date=datetime.now().astimezone().isoformat(), operator='先心实验记录与审核助手E1',
@@ -335,8 +413,6 @@ def main():
                 temporary.close()
             if dataset is not None:
                 dataset.clear()
-        statistics.stop.set()
-        statistics.thread.join()
         print(json.dumps(dict(total_seconds=perf_counter() - started, resources=statistics.snapshot(torch, device)),
                          ensure_ascii=False), flush=True)
 
