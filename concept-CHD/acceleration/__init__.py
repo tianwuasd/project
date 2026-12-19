@@ -29,17 +29,61 @@ def _groups():
         path = path.parent
 
 
-def cpu_threads(workers: int) -> int:
-    if workers < 1:
-        raise ValueError("进程数须为正")
-    slots = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else len(psutil.Process().cpu_affinity())
+def _allowed():
+    return sorted(os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity")
+                  else psutil.Process().cpu_affinity())
+
+
+def _quotas():
     for group in _groups():
         file = group / "cpu.max"
         if file.exists():
             quota, period = file.read_text().split()
             if quota != "max":
-                slots = min(slots, int(quota) // int(period))
+                yield group, int(quota) / int(period)
+
+
+def cpu_threads(workers: int) -> int:
+    if workers < 1:
+        raise ValueError("进程数须为正")
+    slots = min([len(_allowed()), *(int(limit) for _, limit in _quotas())])
     return max(1, slots // workers)
+
+
+def _usage(group):
+    return int(dict(line.split() for line in (group / 'cpu.stat').read_text().splitlines())['usage_usec'])
+
+
+def _available():
+    # 仅在当前进程可用的 CPU 中采样，同时扣除同一配额中已经消耗的算力。
+    allowed = _allowed()
+    quotas = [(g, limit, _usage(g)) for g, limit in _quotas()]
+    start = time.monotonic()
+    busy = psutil.cpu_percent(interval=0.5, percpu=True)
+    duration = (time.monotonic() - start) * 1e6
+    capacity = sum((100 - busy[i]) / 100 for i in allowed)
+    for group, limit, before in quotas:
+        capacity = min(capacity, limit - (_usage(group) - before) / duration)
+    return sorted(allowed, key=busy.__getitem__), max(0, int(capacity + 0.05))
+
+
+def _reserve_cpu(stack, choices, requested, root):
+    # 文件锁只协调共用同一目录的进程，进程退出即释放。
+    import fcntl
+
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    selected = []
+    for index in choices:
+        handle = stack.enter_context((root / f"cpu-{index}.lock").open("a"))
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.close()
+            continue
+        selected.append(index)
+        if len(selected) == requested:
+            break
+    return selected
 
 
 def memory_ready() -> bool:
@@ -99,10 +143,9 @@ def _idle(nv, handle):
             and not nv.nvmlDeviceGetGraphicsRunningProcesses(handle))
 
 
-def _claim(stack, nv, devices, choices, count):
+def _claim(stack, nv, devices, choices, count, root):
     import fcntl
 
-    root = Path.home() / ".local" / "state" / "concept-CHD"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     selected = []
     for i in choices:
@@ -125,11 +168,17 @@ def _claim(stack, nv, devices, choices, count):
 
 
 @contextmanager
-def allocate(count: int, ids: list[int] | None = None, wait: float | None = None):
+def allocate(count: int, ids: list[int] | None = None, wait: float | None = None,
+             *, threads=None, lock_dir=None, readonly=False):
     if count not in range(5) or (wait is not None and (wait < 0 or not math.isfinite(wait))):
         raise ValueError("GPU 数量应为 0 至 4，等待秒数须为非负有限值或 None")
     if ids is not None and (len(ids) != count or len(set(ids)) != count):
         raise ValueError("指定的 CUDA 逻辑序号须唯一，数量与申请一致")
+    if threads is not None and (type(threads) is not int or threads < 1):
+        raise ValueError("CPU 线程总数须为正整数")
+    if readonly and (count or lock_dir):
+        raise ValueError("只读审计不能申请 GPU 或创建锁")
+    root = None if readonly else (lock_dir or Path.home() / ".local" / "state" / "concept-CHD")
     start = time.monotonic()
     with ExitStack() as session:
         if count:
@@ -145,14 +194,28 @@ def allocate(count: int, ids: list[int] | None = None, wait: float | None = None
                 raise ValueError("可见 GPU 数量不足或所选序号不可见，请核对 CUDA_VISIBLE_DEVICES")
         while True:
             with ExitStack() as claims:
+                reason = "等待主机及 cgroup 内存余量"
                 ready = memory_ready()
+                assigned = []
+                if ready and threads is not None:
+                    cpus, available = _available()
+                    if available >= threads and len(cpus) >= threads:
+                        assigned = (_reserve_cpu(claims, cpus, threads, root)
+                                    if sys.platform == "linux" and not readonly else cpus[:threads])
+                        available = len(assigned)
+                    ready = len(assigned) == threads
+                    reason = f"等待 CPU 线程，申请 {threads}，当前可用 {available}"
                 if ready:
-                    chosen = _claim(claims, nv, devices, choices, count) if count else ["cpu"]
+                    reason = f"等待 {count} 张空闲 GPU"
+                    chosen = _claim(claims, nv, devices, choices, count, root) if count else ["cpu"]
                     if chosen:
+                        if assigned and sys.platform == "linux":
+                            original = os.sched_getaffinity(0)
+                            os.sched_setaffinity(0, assigned)
+                            claims.callback(os.sched_setaffinity, 0, original)
                         yield chosen
                         return
             # 本轮不足时先释放全部已选卡，再等待下一轮。
-            reason = f"等待 {count} 张空闲 GPU" if ready else "等待主机及 cgroup 内存余量"
             elapsed = time.monotonic() - start
             if wait is not None and elapsed >= wait:
                 raise TimeoutError(reason)

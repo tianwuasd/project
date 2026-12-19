@@ -1,10 +1,13 @@
 import argparse
 import json
 import math
+import os
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 import torch
+from threadpoolctl import threadpool_limits
 
 from cohort import cohort, image_rows, signature
 from encoding_ct import digest, encode_worker
@@ -21,13 +24,16 @@ def parser():
         c.add_argument('--experiment', choices=('E1','E3'), default='E1')
         c.add_argument('--features', type=Path)
         c.add_argument('--coverage', type=Path)
+        c.add_argument('--threads', type=int, help='申请整个任务的 CPU 计算线程总数，资源不足时等待')
+        c.add_argument('--wait', type=float, help='最长等待秒数，默认持续等待')
+        c.set_defaults(gpus=0, devices=None, auto=False, lock_dir=None)
         if mode == 'audit':
             continue
         c.add_argument('--cache', type=Path, required=True)
         c.add_argument('--gpus', type=int, choices=range(5), default=0)
         c.add_argument('--devices', type=int, nargs='+')
         c.add_argument('--auto', action='store_true', help='加载可移除的资源等待模块')
-        c.add_argument('--wait', type=float, help='最长等待秒数，默认持续等待')
+        c.add_argument('--lock-dir', type=Path, help='同机各任务共用的资源锁目录')
         if mode == 'encode':
             for name in ('images','weights','bert'):
                 c.add_argument('--'+name, type=Path, required=True)
@@ -50,20 +56,42 @@ def parser():
     return p
 
 
+def thread_plan(total, workers):
+    if total < workers:
+        raise ValueError('每个计算进程至少需要一个 CPU 线程')
+    base, extra = divmod(total, workers)
+    return [base + (i < extra) for i in range(workers)]
+
+
 @contextmanager
 def resources(a):
+    workers = max(1, a.gpus) if a.command == 'encode' else 1
+    if a.threads is not None:
+        plan = thread_plan(a.threads, workers)
+        a.auto = True
     if a.auto:
         from acceleration import allocate, cpu_threads
-        with allocate(a.gpus, a.devices, a.wait) as devices:
-            yield devices, cpu_threads(len(devices) if a.command == 'encode' else 1)
+        with allocate(a.gpus, a.devices, a.wait, threads=a.threads, lock_dir=a.lock_dir,
+                      readonly=a.command == 'audit') as devices:
+            yield devices, plan if a.threads is not None else [cpu_threads(workers)] * workers
         return
-    if a.wait is not None:
-        raise ValueError('--wait 需与 --auto 一起使用')
+    if a.wait is not None or a.lock_dir is not None:
+        raise ValueError('--wait 和 --lock-dir 需配合 --threads 或 --auto')
     indices = list(range(a.gpus)) if a.devices is None else a.devices
     if len(set(indices)) != len(indices) or len(indices) != a.gpus or any(
             i not in range(torch.cuda.device_count()) for i in indices):
         raise ValueError('请检查可见设备序号、重复项和数量')
-    yield [f'cuda:{i}' for i in indices] or ['cpu'], max(1, torch.get_num_threads() // max(a.gpus, 1))
+    n = 1 if a.command == 'audit' else max(1, torch.get_num_threads() // max(a.gpus, 1))
+    yield [f'cuda:{i}' for i in indices] or ['cpu'], [n] * workers
+
+
+def encode_rank(rank, devices, threads, rows, pairs, args, identity):
+    if args.threads and len(devices) > 1 and hasattr(os, 'sched_setaffinity'):
+        cores = sorted(os.sched_getaffinity(0))
+        start = sum(threads[:rank])
+        os.sched_setaffinity(0, cores[start:start+threads[rank]])
+    with threadpool_limits(threads[rank]):
+        encode_worker(rank, devices, threads[rank], rows, pairs, args, identity)
 
 
 def encode(a, d, devices, threads):
@@ -77,9 +105,9 @@ def encode(a, d, devices, threads):
     a.cache.mkdir(parents=True, exist_ok=False)
     params = devices, threads, rows, d['pairs'], a, identity
     if len(devices) == 1:
-        encode_worker(0, *params)
+        encode_rank(0, *params)
     else:
-        torch.multiprocessing.spawn(encode_worker, args=params, nprocs=len(devices), join=True)
+        torch.multiprocessing.spawn(encode_rank, args=params, nprocs=len(devices), join=True)
     files = {name:digest(a.cache / name) for name in ['text.pt']+[f'{i}.pt' for i in range(len(rows))]}
     with (a.cache / 'index.json').open('x', encoding='utf8') as stream:
         json.dump(dict(axis=axis, identity=identity, files=files), stream)
@@ -87,21 +115,19 @@ def encode(a, d, devices, threads):
 
 def main():
     a = parser().parse_args()
-    threads_before = torch.get_num_threads()
-    torch.set_num_threads(1)
-    d = cohort(a)
-    torch.set_num_threads(threads_before)
-    print(json.dumps(d['statistics']), flush=True)
-    if a.command == 'audit':
-        return
     if a.command in ('train','evaluate'):
         if min(a.epochs,a.patience,a.batch) <= 0 or not (0 < a.lr < math.inf and 0 <= a.keep < math.inf):
             raise ValueError('超参数不合法')
+    with resources(a) as (devices, threads), threadpool_limits(threads[0] if len(threads)==1 else 1):
+        torch.set_num_threads(threads[0] if len(threads)==1 else 1)
+        print(json.dumps(dict(devices=devices, threads=sum(threads), worker_threads=threads)),
+              file=sys.stderr, flush=True)
+        d = cohort(a)
+        print(json.dumps(d['statistics']), flush=True)
+        if a.command == 'audit':
+            return
         if a.command == 'train' and a.phase != 'concept' and not d['statistics']['eligible_diseases']:
             raise ValueError('请提供有效的疾病覆盖审核表')
-    with resources(a) as (devices, threads):
-        torch.set_num_threads(threads)
-        print(json.dumps(dict(devices=devices, threads=threads)), flush=True)
         if a.command == 'encode':
             encode(a, d, devices, threads)
         else:

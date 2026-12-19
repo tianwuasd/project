@@ -45,5 +45,8 @@ python -B run.py evaluate "${e3[@]}" --coverage "$COVERAGE" --automatic "$AUTOMA
 
 ## 运行边界与验收
 
-- 默认 CPU。--gpus 1 到 4 可选单卡或多卡。--devices 0 2 表示指定两张可见逻辑卡。编码按扫描分片，轻量头用 PyTorch DataParallel 在主设备合并损失。使用 --auto 启用可移除 acceleration 包，在 Linux 上通过驱动 UUID、NVML 及同账号文件锁选择空闲卡。锁位于 ~/.local/state/concept-CHD/，其他项目不会自动遵循这些锁。程序在准入、每例编码和每轮训练前检查主机与可见 cgroup 至少 5% 余量，每 30 秒复查，--wait 限制单次等待秒数。无固定任务内存上限；不能保证分配期间不会耗尽资源。移除该目录后省略 --auto，使用常规 PyTorch。运行时错误直接报告。
+- 默认 CPU。用 `--threads 16` 申请整项任务的 16 个 CPU 计算线程，四个入口均支持。该参数自动启用 acceleration。单进程训练与评价使用全部申请量。编码按扫描分片，每个进程至少一个线程，余数从首个进程开始分配，例如 `--threads 17 --gpus 2` 分配 9 和 8。线程数控制 PyTorch 和已加载的 BLAS 线程池，辅助线程另计。
+- 调度检查 CPU 亲和性、近期空闲量和可见 cgroup v2 配额。Linux 写入任务为手动申请的 CPU 和已选 GPU 持有文件锁。默认锁目录为 `~/.local/state/concept-CHD`。沙盒的各次运行请传相同的 `--lock-dir`，选用 course 下可写的共享路径。只读 audit 仅检查余量，不建锁。其他项目不受这些锁约束。
+- `--gpus 1` 至 `--gpus 4` 选择卡数，`--devices 0 2` 指定两张可见逻辑卡。Linux 调度通过驱动 UUID 和 NVML 检查空闲卡。不指定线程时可用 `--auto` 自动计算线程数。CPU、内存或空闲卡不足时释放本轮临时申请，每 30 秒重查，默认持续等待。`--wait 20` 限制单次等待，外层服务超时独立生效。准入、每例编码和每轮训练前要求主机及可见 cgroup 至少 5% 可用内存。
+- 移除 acceleration 后省略 `--auto`、`--threads`、`--wait` 和 `--lock-dir`，使用常规 PyTorch。轻量头采用 DataParallel 在主设备合并损失。
 - audit 仅核验元数据。check.py 用两条真实监督记录检查 BCE 解析零点梯度、未知位置、关系资格和 F 读取，不构造虚假图文向量。实际训练前还需在获准环境核对编码版本、两阶段保存恢复、自动分割来源、病例级预测及多卡吞吐。
