@@ -203,6 +203,16 @@ def _claim(stack, nv, devices, choices, count, root):
         else:
             lock.close()
         if len(selected) == count:
+            # 2026-12-20 先心代码助手1-2，等 CPU/内存期间共享登记可能变化，取得锁后再次核准。
+            registry = os.environ.get('CONCEPT_QUEUE_REGISTRY')
+            if registry:
+                from .queue_gpu import idle
+                expected = {devices[j][0] for j in selected}
+                if len(expected) != 2 or set(idle(expected, registry)) != expected:
+                    break
+                time.sleep(5)
+                if set(idle(expected, registry)) != expected:
+                    break
             if all(_idle(nv, devices[j][1]) for j in selected):
                 return [f"cuda:{j}" for j in selected]
             break
