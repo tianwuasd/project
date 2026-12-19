@@ -90,6 +90,25 @@ def resources(a):
 
 
 def encode_rank(rank, devices, threads, rows, pairs, args, identity):
+    if len(devices) > 1:
+        # 每个子进程仅暴露自己获准的设备，保留原分片步长。
+        if torch.cuda.is_initialized():
+            raise RuntimeError('必须在子进程初始化 CUDA 之前绑定编码设备')
+        indices = [torch.device(d).index for d in devices]
+        if None in indices or len(set(indices)) != len(indices):
+            raise ValueError('编码设备序号无效或重复')
+        visible = os.environ.get('CUDA_VISIBLE_DEVICES')
+        ids = [v.strip() for v in visible.split(',')] if visible is not None else None
+        assigned = [ids[i] if ids is not None else str(i) for i in indices]
+        if not all(assigned) or len(set(assigned)) != len(assigned):
+            raise ValueError('编码设备映射为空或重复')
+        os.environ['CUDA_VISIBLE_DEVICES'] = assigned[rank]
+        if torch.cuda.device_count() != 1:
+            raise RuntimeError('编码进程必须只看到获准的单张显卡')
+        torch.cuda.set_device(0)
+        devices = list(devices)
+        devices[rank] = 'cuda:0'
+        print(json.dumps(dict(rank=rank, assigned_gpu=assigned[rank], local_device=0)), flush=True)
     if args.threads and len(devices) > 1 and hasattr(os, 'sched_setaffinity'):
         cores = sorted(os.sched_getaffinity(0))
         start = sum(threads[:rank])
