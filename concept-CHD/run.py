@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from threadpoolctl import threadpool_limits
 
-from cohort import cohort, image_rows, signature
+from cohort import cohort, image_rows, signature, read_cache
 from encoding_ct import digest, encode_worker
 from engine import execute
 
@@ -35,6 +35,8 @@ def parser():
         c.add_argument('--auto', action='store_true', help='加载可移除的资源等待模块')
         c.add_argument('--lock-dir', type=Path, help='同机各任务共用的资源锁目录')
         if mode == 'encode':
+            c.add_argument('--prefetch', type=int, choices=range(5),
+                           help='每个编码进程最多提前准备的病例数，0 关闭，加速模式 GPU 默认 2')
             for name in ('images','weights','bert'):
                 c.add_argument('--'+name, type=Path, required=True)
             c.add_argument('--encoder-version', required=True, help='已核的 CT-CLIP 源码版本')
@@ -90,18 +92,37 @@ def encode_rank(rank, devices, threads, rows, pairs, args, identity):
         cores = sorted(os.sched_getaffinity(0))
         start = sum(threads[:rank])
         os.sched_setaffinity(0, cores[start:start+threads[rank]])
-    with threadpool_limits(threads[rank]):
-        encode_worker(rank, devices, threads[rank], rows, pairs, args, identity)
+    count = len(rows[rank::len(devices)])
+    workers = min(args.prefetch, threads[rank] - 1, count) if count > 1 else 0
+    intra = threads[rank] // (workers + 1)
+    print(json.dumps(dict(rank=rank, prefetch=workers, intra_threads=intra)), flush=True)
+    with threadpool_limits(intra):
+        encode_worker(rank, devices, intra, rows, pairs, args, identity, workers)
 
 
-def encode(a, d, devices, threads):
+def encoding_inputs(a, d):
     rows = image_rows(a.images, d['ids'])
     bert = [[str(i.relative_to(a.bert)), digest(i)] for i in sorted(a.bert.rglob('*')) if i.is_file()]
     if not bert or not a.encoder_version.strip():
         raise ValueError('需要本机文本编码器及版本')
-    identity = signature([a.encoder_version, digest(a.weights), bert, digest(a.images),
-                          digest(Path(__file__).with_name('encoding_ct.py'))])
+    sources = [a.encoder_version, digest(a.weights), bert, digest(a.images)]
+    identity = signature([*sources, digest(Path(__file__).with_name('encoding_ct.py'))])
     axis = signature([d['ids'], d['concepts'], d['pairs']])
+    if a.cache.exists():
+        if not (a.cache / 'index.json').is_file():
+            raise ValueError('缓存未完成，保留原目录，请指定新的 --cache')
+        text = read_cache(d, a.cache)
+        # 362a118d 使用相同的预处理、编码和向量格式。
+        previous = '62220439f76328dc7f7c8223fcc958b3df7af6983662d0ae95ef4b3102622179'
+        if text['identity'] not in (identity, signature([*sources, previous])):
+            raise ValueError('缓存与编码器版本、权重、BERT 或影像清单不匹配')
+        print(json.dumps(dict(cache_reused=True, scans=len(rows), cache_id=d['cache_id'])), flush=True)
+        return None
+    return rows, identity, axis
+
+
+def encode(a, d, devices, threads, inputs):
+    rows, identity, axis = inputs
     a.cache.mkdir(parents=True, exist_ok=False)
     params = devices, threads, rows, d['pairs'], a, identity
     if len(devices) == 1:
@@ -115,6 +136,17 @@ def encode(a, d, devices, threads):
 
 def main():
     a = parser().parse_args()
+    if a.command == 'encode':
+        if a.prefetch is None:
+            a.prefetch = 2 if a.gpus and (a.auto or a.threads is not None) else 0
+        if a.prefetch:
+            a.auto = True
+        # 缓存命中时无需获取 GPU 锁或加载模型。
+        with threadpool_limits(1):
+            d = cohort(a)
+            inputs = encoding_inputs(a, d)
+        if inputs is None:
+            return
     if a.command in ('train','evaluate'):
         if min(a.epochs,a.patience,a.batch) <= 0 or not (0 < a.lr < math.inf and 0 <= a.keep < math.inf):
             raise ValueError('超参数不合法')
@@ -122,14 +154,15 @@ def main():
         torch.set_num_threads(threads[0] if len(threads)==1 else 1)
         print(json.dumps(dict(devices=devices, threads=sum(threads), worker_threads=threads)),
               file=sys.stderr, flush=True)
-        d = cohort(a)
+        if a.command != 'encode':
+            d = cohort(a)
         print(json.dumps(d['statistics']), flush=True)
         if a.command == 'audit':
             return
         if a.command == 'train' and a.phase != 'concept' and not d['statistics']['eligible_diseases']:
             raise ValueError('请提供有效的疾病覆盖审核表')
         if a.command == 'encode':
-            encode(a, d, devices, threads)
+            encode(a, d, devices, threads, inputs)
         else:
             execute(a, d, devices)
 

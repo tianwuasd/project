@@ -5,6 +5,8 @@ import math
 import os
 import sys
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from uuid import UUID
@@ -86,28 +88,68 @@ def _reserve_cpu(stack, choices, requested, root):
     return selected
 
 
-def memory_ready() -> bool:
+def memory_ready(extra=0) -> bool:
     host = psutil.virtual_memory()
-    if host.available * 20 < host.total:
+    if (host.available - extra) * 20 < host.total:
         return False
     for group in _groups():
         for name in ("memory.max", "memory.high"):
             path = group / name
             if path.exists():
                 limit = path.read_text().strip()
-                if limit != "max" and int((group / "memory.current").read_text()) * 20 > int(limit) * 19:
+                if limit != "max" and (int((group / "memory.current").read_text()) + extra) * 20 > int(limit) * 19:
                     return False
     return True
 
 
-def wait_memory(wait):
+def wait_memory(wait, extra=0):
     start = time.monotonic()
-    while not memory_ready():
+    while not memory_ready(extra):
         elapsed = time.monotonic() - start
         if wait is not None and elapsed >= wait:
             raise TimeoutError("等待内存余量超时")
         print("等待主机和 cgroup 的可用内存恢复", flush=True)
         time.sleep(30 if wait is None else min(30, wait-elapsed))
+
+
+def preparation_bytes(row):
+    import nibabel as nib
+
+    _, path, (sx, sy, sz), _, _ = row
+    x, y, z = nib.load(path).shape
+    resized = int(z * (sz / 1.5)) * int(x * (sx / .75)) * int(y * (sy / .75))
+    # 估计原图、连续副本、插值、缩放与填充张量。仅用于限制提前读取。
+    return 4 * (2*x*y*z + 2*resized + 240*480*480)
+
+
+def prefetch(rows, load, workers, wait):
+    import torch
+
+    pending = deque()
+    cursor = 0
+    pool = ThreadPoolExecutor(workers, thread_name_prefix='ct', initializer=torch.init_num_threads)
+    try:
+        while pending or cursor < len(rows):
+            # 先消费已有结果，避免后台线程持有图像互相等待内存。
+            while cursor < len(rows) and len(pending) < workers:
+                row = rows[cursor]
+                size = preparation_bytes(row)
+                if pending and not memory_ready(size + sum(n for _, n in pending)):
+                    break
+                if not pending:
+                    wait_memory(wait, size)
+                pending.append((pool.submit(load, row), size))
+                cursor += 1
+            current = pending.popleft()[0].result()
+            if cursor < len(rows):
+                size = preparation_bytes(rows[cursor])
+                if memory_ready(size + sum(n for _, n in pending)):
+                    pending.append((pool.submit(load, rows[cursor]), size))
+                    cursor += 1
+            yield current
+            del current
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def _visible(nv):

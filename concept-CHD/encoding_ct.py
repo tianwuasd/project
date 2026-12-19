@@ -1,6 +1,7 @@
 import hashlib
 import math
 import os
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -94,7 +95,27 @@ def backbone(weights, bert, device):
 
 
 @torch.inference_mode()
-def encode_worker(rank, devices, threads, rows, pairs, args, identity):
+def load_image(row):
+    index, path, spacing, offset, sha = row
+    if digest(path) != sha:
+        raise ValueError(f'输入摘要变化，行号 {index}')
+    return index, prepare(path, spacing, offset)
+
+
+def images(rows, workers, args):
+    if workers:
+        from acceleration import prefetch
+        yield from prefetch(rows, load_image, workers, args.wait)
+        return
+    for row in rows:
+        if args.auto:
+            from acceleration import wait_memory
+            wait_memory(args.wait)
+        yield load_image(row)
+
+
+@torch.inference_mode()
+def encode_worker(rank, devices, threads, rows, pairs, args, identity, workers=0):
     torch.set_num_threads(threads)
     device = devices[rank]
     net, tokenizer = backbone(args.weights, args.bert, device)
@@ -108,17 +129,13 @@ def encode_worker(rank, devices, threads, rows, pairs, args, identity):
         with (args.cache / 'text.pt').open('xb') as file:
             torch.save(dict(text=torch.cat(chunks).reshape(171, 2, -1), identity=identity,
                             temperature=math.exp(-net.temperature.item())), file)
-    for row in rows[rank::len(devices)]:
-        if args.auto:
-            from acceleration import wait_memory
-            wait_memory(args.wait)
-        index, path, spacing, offset, sha = row
-        if digest(path) != sha:
-            raise ValueError(f'输入摘要变化，行号 {index}')
-        x = prepare(path, spacing, offset).to(device)
-        tokens = net.visual_transformer(x, return_encoded_tokens=True)
-        z = net.to_visual_latent(tokens.mean(1).flatten(1))
-        with (args.cache / f'{index}.pt').open('xb') as file:
-            torch.save(F.normalize(z, dim=-1)[0].cpu(), file)
-        del x, tokens, z
-        print(f'worker={rank} completed={index}', flush=True)
+    with closing(images(rows[rank::len(devices)], workers, args)) as batches:
+        for index, image in batches:
+            x = image.to(device)
+            del image
+            tokens = net.visual_transformer(x, return_encoded_tokens=True)
+            z = net.to_visual_latent(tokens.mean(1).flatten(1))
+            with (args.cache / f'{index}.pt').open('xb') as file:
+                torch.save(F.normalize(z, dim=-1)[0].cpu(), file)
+            del x, tokens, z
+            print(f'worker={rank} completed={index}', flush=True)

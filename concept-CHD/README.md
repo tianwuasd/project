@@ -15,7 +15,7 @@ base=(--labels "$LABELS" --run "$SPLIT_RUN")
 python -B run.py audit "${base[@]}"
 python -B run.py audit "${base[@]}" --experiment E3 --features volumes.csv
 python -B check.py "${base[@]}"
-python -B run.py encode "${base[@]}" --images "$IMAGES" --weights "$WEIGHTS" --bert "$BERT" --encoder-version "$CTCLIP_REV" --cache "$CACHE" --auto --gpus 2
+python -B run.py encode "${base[@]}" --images "$IMAGES" --weights "$WEIGHTS" --bert "$BERT" --encoder-version "$CTCLIP_REV" --cache "$CACHE" --auto --threads 16 --gpus 2 --prefetch 2
 e1=("${base[@]}" --experiment E1 --cache "$CACHE" --output "$OUT1")
 e3=("${base[@]}" --experiment E3 --features volumes.csv --cache "$CACHE" --output "$OUT3")
 python -B run.py train "${e1[@]}" --phase concept
@@ -44,6 +44,12 @@ python -B run.py evaluate "${e3[@]}" --coverage "$COVERAGE" --automatic "$AUTOMA
 5. 评价 JSON 保存 s0、s、r、p、关系矩阵、疾病偏置、初始 logits 和启用病种分数。每个概念对初始疾病分数的贡献为 p_i CY_ij，后续疾病贡献为 0.25 sigmoid(u_i) YY_ij。该分解不代表因果。数学概念以规则为参考，疾病指标只表示与诊断记录的一致性。涉及患者的输出不得公开。
 
 ## 运行边界与验收
+
+2026-12-19 · 先心代码助手1-2 · 编码流水线和缓存复用
+
+- GPU 编码启用调度时默认每卡预取 2 例，`--prefetch 0` 关闭，1 至 4 指定上限。每卡只加载一个编码器。CPU 校验文件并并行预处理，GPU 按该卡原分片顺序逐例编码。预处理和前台计算共享分配到的线程数，线程不足时减少并发。主机或可见 cgroup 余量紧张时先消费已准备的病例，队列空后等待。内存估算用于控制预取，不能保证所有进程同时申请时仍有足够内存。
+- 再次运行 encode 时，先核验扫描顺序、提示、影像清单摘要、权重与 BERT 摘要、编码版本和整套缓存文件。兼容 362a118d 的编码格式。匹配时不加载编码模型、不申请显卡、不重读 CT 体素。影像清单应对应不可变原图，替换影像须先更新清单。目录不完整或来源不一致会停止，原件保留。E1 与 E3 训练直接使用同一份完整缓存。
+- 移除 acceleration 时同时省略预取和调度参数，仍能顺序编码和复用缓存。
 
 - 默认 CPU。用 `--threads 16` 申请整项任务的 16 个 CPU 计算线程，四个入口均支持。该参数自动启用 acceleration。单进程训练与评价使用全部申请量。编码按扫描分片，每个进程至少一个线程，余数从首个进程开始分配，例如 `--threads 17 --gpus 2` 分配 9 和 8。线程数控制 PyTorch 和已加载的 BLAS 线程池，辅助线程另计。
 - 调度检查 CPU 亲和性、近期空闲量和可见 cgroup v2 配额。Linux 写入任务为手动申请的 CPU 和已选 GPU 持有文件锁。默认锁目录为 `~/.local/state/concept-CHD`。沙盒的各次运行请传相同的 `--lock-dir`，选用 course 下可写的共享路径。只读 audit 仅检查余量，不建锁。其他项目不受这些锁约束。
