@@ -19,3 +19,12 @@ def budget(shape,native_shape,patch,local_size,block,stage,settings=None):
     if stage in ('local','prediction'):
         estimate['rank_prediction_bytes'] += 160**3*128
     return estimate
+
+
+def refinement_budget(estimate, shape, native, prediction):
+    estimate['local_device_estimate_bytes'] = max(3*2**30, estimate['local_device_estimate_bytes'])
+    estimate['rank_prediction_bytes'] += math.prod(native)*8 + 512*2**20
+    if prediction:
+        estimate['rank_prediction_bytes'] += math.prod(native)*96 + 2**30
+        estimate['prediction_disk_bytes'] += math.prod(shape)*32 + math.prod(native) + 65536
+    return estimate

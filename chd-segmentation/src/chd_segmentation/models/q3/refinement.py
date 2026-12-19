@@ -15,6 +15,7 @@ class LocalRefiner(nn.Module):
     def __init__(self, base, prepared):
         super().__init__()
         self.native = native_labels(prepared)
+        self.ct_mean = float(prepared['plan']['foreground_intensity_properties_per_channel']['0']['mean'])
         if prepared['dataset'] != 'imagechd' or tuple(self.native) != CLASSES[:8]:
             raise ValueError('当前修正分支要求 ImageCHD 原生八类顺序')
         head = base.seg_outputs[-1]
@@ -47,9 +48,10 @@ class LocalRefiner(nn.Module):
             h = block(torch.cat((up(h), skip), dim=1))
         return h
 
-    def logits(self, features):
+    def logits(self, features, correction=None):
         # 冻结投影层权重，保留输入梯度。未标注的三类静脉并入原生背景。
-        raw = self.base.seg_outputs[-1](features + self.correction(features))
+        branch = self.correction if correction is None else correction
+        raw = self.base.seg_outputs[-1](features + branch(features))
         bg = torch.cat((raw[:, :1], raw[:, 8:]), 1).float().logsumexp(1, keepdim=True)
         return torch.cat((bg, raw[:, 1:8].float()), 1)
 

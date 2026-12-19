@@ -60,6 +60,9 @@ def inference_settings(config):
 
 
 def frozen_inference_config(config,saved):
+    # 预测组别由任务身份单独记录，同一固定权重支持四种写回策略。
+    if config.get('q3',{}).get('local_mode')=='region_refinement':
+        config = dict(config,q3=dict(config['q3'],refinement_arm='geometry'))
     if 'q3' in config and numerical_settings(config) != numerical_settings(saved):
         raise ValueError('预测数值策略与固定模型快照不同')
     if config.get('localizer')!=saved.get('localizer'):

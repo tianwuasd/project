@@ -102,6 +102,9 @@ def case_estimates(config,prepared,stage):
                     budget_options['settings'] = config['localizer']
                 block = 16*2**20
                 records[-1].update(budget(target,original_shape,config['training']['patch'],config['local_size'],block,stage,**budget_options))
+                if stage in ('local','prediction') and config['q3'].get('local_mode')=='region_refinement':
+                    from .q3.l1.resources import refinement_budget
+                    refinement_budget(records[-1],target,original_shape,stage=='prediction' or is_validation)
                 if stored is not None:
                     records[-1]['retained_case_bytes'] = min(stored['array_bytes'],4*block)+stored['locations_bytes']
         else:

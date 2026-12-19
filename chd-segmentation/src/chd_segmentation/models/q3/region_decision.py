@@ -153,16 +153,7 @@ def decide(base, regions, judges, threshold, limit=128):
     result = base.copy()
     if regions is None:
         return result, info
-    scores = []
-    for model in judges:
-        if model.training:
-            raise ValueError('预测必须使用 eval 模式')
-        x = torch.as_tensor(regions.features, device=model.center.device)
-        gain, harm = model(x).softmax(1).chunk(2, dim=1)
-        scores.append((gain-harm).sum(1).cpu().numpy())
-    score = np.mean(scores, axis=0)
-    if not np.isfinite(score).all():
-        raise ValueError('无效收益分数')
+    score = region_scores(regions, judges)
     take = score > threshold
     selected = take[regions.ids]
     result[tuple(regions.points[selected].T)] = regions.target[regions.ids[selected]]
@@ -177,6 +168,21 @@ def decide(base, regions, judges, threshold, limit=128):
             before={k:float(v[i]) for k,v in regions.before.items()},
             after={k:float(v[i]) for k,v in regions.after.items()}))
     return result, info
+
+
+@torch.no_grad()
+def region_scores(regions, judges):
+    scores = []
+    for model in judges:
+        if model.training:
+            raise ValueError('预测必须使用 eval 模式')
+        x = torch.as_tensor(regions.features, device=model.center.device)
+        gain, harm = model(x).softmax(1).chunk(2, dim=1)
+        scores.append((gain-harm).sum(1).cpu().numpy())
+    score = np.mean(scores, axis=0)
+    if not np.isfinite(score).all():
+        raise ValueError('无效收益分数')
+    return np.clip(score, -1., 1.)
 
 
 def refine_case(model, judges, entry, row, base, candidates, threshold, limit=128):

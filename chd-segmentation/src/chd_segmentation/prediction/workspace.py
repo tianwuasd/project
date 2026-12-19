@@ -30,7 +30,7 @@ class PredictionWorkspace:
     def _remove_files(self):
         allowed = {'owner.json', 'logits.npy', 'counts.npy', 'native.npy', 'prediction.nii', 'reference.nii'}
         if self.owner['identity'].get('route')=='Q3-A':
-            allowed.update(('q3_delta.npy','q3_weights.npy'))
+            allowed.update(('q3_delta.npy','q3_weights.npy','region_probs.npy','region_base.npy'))
         files = list(self.path.iterdir())
         if any(p.name not in allowed or p.is_symlink() or not p.is_file() for p in files):
             raise ValueError('预测临时目录存在未登记文件，停止清理')
@@ -46,7 +46,7 @@ class PredictionWorkspace:
     def create(self, name, shape, dtype, fortran=False):
         allowed = {'logits','counts','native'}
         if self.owner['identity'].get('route')=='Q3-A':
-            allowed.update(('q3_delta','q3_weights'))
+            allowed.update(('q3_delta','q3_weights','region_probs','region_base'))
         if name not in allowed or name in self.maps:
             raise ValueError('预测临时数组名称重复或无效')
         value = np.lib.format.open_memmap(self.path/(name+'.npy'), mode='w+', dtype=dtype,

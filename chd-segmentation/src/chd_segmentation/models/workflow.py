@@ -180,6 +180,9 @@ def resources(config):
 
 def adapter(config, prepared, stage, initialize=True, parent_states=None):
     if 'q3' in config:
+        if stage=='local' and config['q3']['local_mode']=='region_refinement':
+            from .q3.refinement_adapter import RefinementAdapter
+            return RefinementAdapter(config,prepared,stage,initialize,parent_states)
         if config.get('localizer',{}).get('mode')=='landmark_l1':
             from .q3.l1.adapter import LandmarkAdapter
             return LandmarkAdapter(config,prepared,stage,initialize,parent_states)
@@ -351,6 +354,9 @@ def initialization_digest(config,previous=None):
 
 
 def train(config, prepared_path, stage, resume=False, stop_after=None):
+    if config.get('q3',{}).get('local_mode')=='region_refinement' and (
+            stage!='local' or config['q3']['refinement_arm']!='geometry'):
+        raise ValueError('区域纠错仅训练 local，其他对照只用于固定检查点预测')
     from ..training.stopping import resolve_budget
     config = dict(config, **resolve_budget(config, config['model'], stage))
     config.pop('unit', None)
@@ -617,6 +623,8 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                     raise ValueError('多进程验证病例缺失、重复或分片不同')
                 merged.update(records)
             value = bundle.validation_result({name:merged[name] for name in validation})
+            if q3_local and config['q3']['local_mode']=='region_refinement':
+                history[-1]['region_selection'] = bundle.selection_report
         else:
             from .q_route1.validation_runtime import validate_parallel
             value = validate_parallel(bundle,dataset,validation,rank,common,allocation,gate,device,memory,update)
@@ -655,7 +663,7 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
             gate.finish(rank,f'q-update:{update}',device)
             communication_started = perf_counter()
             loss,denominators,elements,probe = replay_fields(bundle,dataset,field_batch,all_states,config,
-                q3_local and config['technical'])
+                q3_local and config['technical'] and config['q3']['local_mode']!='region_refinement')
             return loss,denominators,elements,probe,communication_started
 
     pending_validation = previous.get('pending_validation') if previous and 'q3' in config else None
@@ -739,7 +747,16 @@ def _train_q_body(payload,rank,common,allocation,gate,device,memory,cleanup):
                     seconds=perf_counter()-communication_started,all_ranks_data_consumed=True)
             else:
                 gate.ready.record('gradient_communication',rank,perf_counter()-communication_started)
-            norm = torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
+            if q3_local and config['q3']['local_mode']=='region_refinement':
+                # 单独裁剪，避免另一折或审核损失通过全局梯度范数改变专家更新。
+                groups = [[p for name,p in model.named_parameters() if not name.startswith('region.experts.')],
+                          *[list(expert.parameters()) for expert in model.region.experts]]
+                norms = [torch.nn.utils.clip_grad_norm_(group,5.,error_if_nonfinite=True).to(device)
+                         for group in groups]
+                norm = torch.stack(norms).norm()
+                model.region.calibrated.fill_(False)
+            else:
+                norm = torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
             optimizer.step()
             if q3_local:
                 from .q3.anatomy import FIELDS,SUPPORT_KEYS
