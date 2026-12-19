@@ -211,7 +211,7 @@ def _claim(stack, nv, devices, choices, count, root):
 
 @contextmanager
 def allocate(count: int, ids: list[int] | None = None, wait: float | None = None,
-             *, threads=None, lock_dir=None, readonly=False):
+             *, threads=None, lock_dir=None, readonly=False, persistent_memory=False):
     if count not in range(5) or (wait is not None and (wait < 0 or not math.isfinite(wait))):
         raise ValueError("GPU 数量应为 0 至 4，等待秒数须为非负有限值或 None")
     if ids is not None and (len(ids) != count or len(set(ids)) != count):
@@ -238,6 +238,7 @@ def allocate(count: int, ids: list[int] | None = None, wait: float | None = None
             with ExitStack() as claims:
                 reason = "等待主机及 cgroup 内存余量"
                 ready = memory_ready()
+                waiting_memory = persistent_memory and not ready
                 assigned = []
                 if ready and threads is not None:
                     cpus, available = _available()
@@ -259,7 +260,10 @@ def allocate(count: int, ids: list[int] | None = None, wait: float | None = None
                         return
             # 本轮不足时先释放全部已选卡，再等待下一轮。
             elapsed = time.monotonic() - start
-            if wait is not None and elapsed >= wait:
+            if not waiting_memory and wait is not None and elapsed >= wait:
                 raise TimeoutError(reason)
             print(f"{reason}，已等待 {elapsed:.0f} 秒", file=sys.stderr, flush=True)
-            time.sleep(30 if wait is None else min(30, wait - elapsed))
+            paused = time.monotonic()
+            time.sleep(30 if waiting_memory or wait is None else min(30, wait - elapsed))
+            if waiting_memory:
+                start += time.monotonic() - paused

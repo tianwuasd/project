@@ -123,14 +123,15 @@ def load_image(row):
 
 
 def images(rows, workers, args):
+    wait = None if args.experiment == 'E1' and not args.verify_pair else args.wait
     if workers:
         from acceleration import prefetch
-        yield from prefetch(rows, load_image, workers, args.wait)
+        yield from prefetch(rows, load_image, workers, wait)
         return
     for row in rows:
         if args.auto:
             from acceleration import wait_memory
-            wait_memory(args.wait)
+            wait_memory(wait)
         yield load_image(row)
 
 
@@ -141,7 +142,7 @@ def encode_worker(rank, devices, threads, rows, pairs, args, identity, workers=0
     device = devices[rank]
     net, tokenizer = backbone(args.weights, args.bert, device)
     loaded = time.monotonic()
-    if rank == 0:
+    if rank == 0 and not args.resume_cache:
         phrases = [s for pair in pairs for s in pair]
         chunks = []
         for start in range(0, len(phrases), 32):

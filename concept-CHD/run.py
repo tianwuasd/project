@@ -35,6 +35,7 @@ def parser():
         c.add_argument('--auto', action='store_true', help='加载可移除的资源等待模块')
         c.add_argument('--lock-dir', type=Path, help='同机各任务共用的资源锁目录')
         if mode == 'encode':
+            c.add_argument('--resume-cache', help='原扫描轴、编码来源和文本文件摘要的联合 SHA256')
             c.add_argument('--author-manifest-sha256', help='启用 CHD1282 作者间距，核对扩展影像清单摘要')
             c.add_argument('--verify-pair', action='store_true', help='只验证前两例，不写入编码缓存')
             c.add_argument('--prefetch', type=int, choices=range(5),
@@ -77,7 +78,8 @@ def resources(a):
     if a.auto:
         from acceleration import allocate, cpu_threads
         with allocate(a.gpus, a.devices, a.wait, threads=a.threads, lock_dir=a.lock_dir,
-                      readonly=a.command == 'audit') as devices:
+                      readonly=a.command == 'audit',
+                      persistent_memory=a.command=='encode' and a.experiment=='E1' and not a.verify_pair) as devices:
             yield devices, plan if a.threads is not None else [cpu_threads(workers)] * workers
         return
     if a.wait is not None or a.lock_dir is not None:
@@ -122,6 +124,35 @@ def encode_rank(rank, devices, threads, rows, pairs, args, identity):
         encode_worker(rank, devices, intra, rows, pairs, args, identity, workers)
 
 
+def checked_partial(cache, rows, axis, identities, proof):
+    # 2026-12-19 先心代码助手1-2，旧任务没有逐例索引，按实际文件核验并保留其首次核验摘要。
+    if cache.is_symlink() or not cache.is_dir() or cache.resolve() != cache.absolute():
+        raise ValueError('续接要求真实的原编码目录')
+    owned = {f'{row[0]}.pt' for row in rows} | {'text.pt'}
+    paths = list(cache.iterdir())
+    for p in paths:
+        if p.name not in owned or p.is_symlink() or not p.is_file() or p.stat().st_nlink!=1:
+            raise ValueError('缓存中存在计划外条目或链接')
+        if hasattr(os,'getuid') and p.stat().st_uid!=os.getuid():
+            raise PermissionError('缓存文件不属于当前账号')
+    hashes = {p.name:digest(p) for p in paths}
+    text = torch.load(cache/'text.pt',map_location='cpu',weights_only=True)
+    identity = text['identity']
+    if (identity not in identities
+            or signature([axis,identity,hashes['text.pt']])!=proof
+            or not 0<float(text['temperature'])<math.inf):
+        raise ValueError('原始编码来源、扫描轴或文本摘要不符')
+    for p in paths:
+        is_text = p.name=='text.pt'
+        value = text['text'] if is_text else torch.load(p,map_location='cpu',weights_only=True)
+        if (value.shape!=((171,2,512) if is_text else (512,)) or value.dtype!=torch.float32
+                or not torch.isfinite(value).all() or (value.norm(dim=-1)-1).abs().max()>1e-4):
+            raise ValueError(f'不完整的编码文件，原件保留 {p.name}')
+    missing = [row for row in rows if f'{row[0]}.pt' not in hashes]
+    print(json.dumps(dict(reused=len(rows)-len(missing),remaining=len(missing))),flush=True)
+    return missing, identity, hashes
+
+
 def encoding_inputs(a, d):
     rows = image_rows(a.images, d['ids'], a.author_manifest_sha256)
     bert = [[str(i.relative_to(a.bert)), digest(i)] for i in sorted(a.bert.rglob('*')) if i.is_file()]
@@ -134,6 +165,11 @@ def encoding_inputs(a, d):
         sources.append('chd1282-author-ras-v1')
     identity = signature([*sources, digest(Path(__file__).with_name('encoding_ct.py'))])
     axis = signature([d['ids'], d['concepts'], d['pairs']])
+    legacy = 'edc8e486a4ce56fc281039485ce3322ba489b2875545541b5588bacb00a48d2b'
+    identities = {identity, signature([*sources,legacy])}
+    if a.resume_cache and not (a.cache/'index.json').exists():
+        missing, identity, a.original_files = checked_partial(a.cache,rows,axis,identities,a.resume_cache)
+        return missing, identity, axis
     if a.verify_pair:
         if len(rows) < 2 or a.gpus != 1 or not a.auto or a.devices:
             raise ValueError('两例验证要求自动分配一张空闲显卡')
@@ -144,7 +180,9 @@ def encoding_inputs(a, d):
         text = read_cache(d, a.cache)
         # 362a118d 使用相同的预处理、编码和向量格式。
         previous = '62220439f76328dc7f7c8223fcc958b3df7af6983662d0ae95ef4b3102622179'
-        if text['identity'] != identity and (a.author_manifest_sha256 is not None or
+        if a.resume_cache and signature([axis,text['identity'],digest(a.cache/'text.pt')])!=a.resume_cache:
+            raise ValueError('已完成缓存与续接凭据不符')
+        if text['identity'] not in identities and (a.author_manifest_sha256 is not None or
                                             text['identity'] != signature([*sources, previous])):
             raise ValueError('缓存与编码器版本、权重、BERT 或影像清单不匹配')
         print(json.dumps(dict(cache_reused=True, scans=len(rows), cache_id=d['cache_id'])), flush=True)
@@ -159,19 +197,25 @@ def encode(a, d, devices, threads, inputs):
             raise ValueError('验证只能执行两例和单卡')
         encode_rank(0, devices, threads, rows, d['pairs'], a, identity)
         return
-    a.cache.mkdir(parents=True, exist_ok=False)
+    if not a.resume_cache:
+        a.cache.mkdir(parents=True, exist_ok=False)
     params = devices, threads, rows, d['pairs'], a, identity
-    if len(devices) == 1:
+    if rows and len(devices) == 1:
         encode_rank(0, *params)
-    else:
+    elif rows:
         torch.multiprocessing.spawn(encode_rank, args=params, nprocs=len(devices), join=True)
-    files = {name:digest(a.cache / name) for name in ['text.pt']+[f'{i}.pt' for i in range(len(rows))]}
+    files = {name:digest(a.cache / name) for name in ['text.pt']+[f'{i}.pt' for i in range(len(d['ids']))]}
+    if a.resume_cache and any(files[k]!=v for k,v in a.original_files.items()):
+        raise ValueError('续接期间已有向量发生变化，拒绝生成索引')
     with (a.cache / 'index.json').open('x', encoding='utf8') as stream:
         json.dump(dict(axis=axis, identity=identity, files=files), stream)
 
 
 def options(argv=None):
     a = parser().parse_args(argv)
+    if a.command=='encode' and a.resume_cache is not None:
+        if a.experiment!='E1' or a.verify_pair or len(a.resume_cache)!=64 or len(bytes.fromhex(a.resume_cache))!=32:
+            raise ValueError('续接须提供完整来源摘要，且不能与两例验证共用')
     if a.command == 'train':
         if a.experiment == 'E2':
             if a.aux_weight is None:
