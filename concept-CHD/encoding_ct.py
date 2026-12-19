@@ -1,6 +1,7 @@
 import hashlib
 import math
 import os
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -55,11 +56,20 @@ def prompts(dictionary, concepts):
     return [(f'{terms[key]} is present.', f'{terms[key]} is absent.') for key in concepts]
 
 
-def prepare(path, spacing, offset):
+def prepare(path, spacing, offset, author_shape=None):
     import nibabel as nib
 
     image = nib.load(path)
-    if len(image.shape) != 3 or not np.allclose(image.header.get_zooms(), spacing, rtol=1e-4):
+    if author_shape is not None:
+        # CHD1282 的单位矩阵仅标记数组方向，物理间距取自已核摘要的作者清单。
+        if (image.shape != author_shape or image.get_data_dtype().name != 'float64'
+                or not np.array_equal(image.affine, np.eye(4))
+                or image.header.get_zooms() != (1, 1, 1)
+                or image.header.get_xyzt_units() != ('unknown', 'unknown')
+                or int(image.header['qform_code']) != 0 or int(image.header['sform_code']) != 2
+                or image.dataobj.slope != 1 or image.dataobj.inter != 0 or offset != 1024):
+            raise ValueError('CHD1282 原始影像头与已核来源不一致')
+    elif len(image.shape) != 3 or not np.allclose(image.header.get_zooms(), spacing, rtol=1e-4):
         raise ValueError('需要预先核定方向及间距的三维 NIfTI')
     a = image.get_fdata(dtype=np.float32, caching='unchanged')
     if not np.isfinite(a).all():
@@ -76,6 +86,8 @@ def prepare(path, spacing, offset):
 
 
 def backbone(weights, bert, device):
+    if bert.parent.name == 'snapshots' and bert.parent.parent.name == 'models--microsoft--BiomedVLP-CXR-BERT-specialized':
+        os.environ['HF_HUB_CACHE'] = str(bert.resolve().parents[2])
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
     from transformer_maskgit import CTViT
@@ -90,16 +102,24 @@ def backbone(weights, bert, device):
     net = CTCLIP(image_encoder=image, text_encoder=text, dim_image=294912, dim_text=768,
                  dim_latent=512, extra_latent_projection=False, use_mlm=False,
                  downsample_image_embeds=False, use_all_token_embeds=False)
-    net.load_state_dict(torch.load(weights, weights_only=True, map_location='cpu'), strict=True)
+    state = torch.load(weights, weights_only=True, map_location='cpu', mmap=True)
+    # 旧版 BERT 会把固定位置编号写入权重。仅允许与当前模型完全相同的编号。
+    key = 'text_transformer.embeddings.position_ids'
+    if key in state and key not in net.state_dict():
+        positions = net.text_transformer.embeddings.position_ids
+        if state[key].dtype != positions.dtype or not torch.equal(state[key], positions):
+            raise ValueError('BERT 固定位置编号与模型不符')
+        net.text_transformer.embeddings.register_buffer('position_ids', positions, persistent=True)
+    net.load_state_dict(state, strict=True)
     return net.eval().requires_grad_(False).to(device), tok
 
 
 @torch.inference_mode()
 def load_image(row):
-    index, path, spacing, offset, sha = row
+    index, path, spacing, offset, sha, *shape = row
     if digest(path) != sha:
         raise ValueError(f'输入摘要变化，行号 {index}')
-    return index, prepare(path, spacing, offset)
+    return index, prepare(path, spacing, offset, *shape)
 
 
 def images(rows, workers, args):
@@ -116,9 +136,11 @@ def images(rows, workers, args):
 
 @torch.inference_mode()
 def encode_worker(rank, devices, threads, rows, pairs, args, identity, workers=0):
+    start_time = time.monotonic()
     torch.set_num_threads(threads)
     device = devices[rank]
     net, tokenizer = backbone(args.weights, args.bert, device)
+    loaded = time.monotonic()
     if rank == 0:
         phrases = [s for pair in pairs for s in pair]
         chunks = []
@@ -126,16 +148,34 @@ def encode_worker(rank, devices, threads, rows, pairs, args, identity, workers=0
             tok = tokenizer(phrases[start:start+32], padding=True, return_tensors='pt').to(device)
             hidden = net.text_transformer(tok.input_ids, attention_mask=tok.attention_mask)[0]
             chunks.append(F.normalize(net.to_text_latent(hidden[:, 0]), dim=-1).cpu())
-        with (args.cache / 'text.pt').open('xb') as file:
-            torch.save(dict(text=torch.cat(chunks).reshape(171, 2, -1), identity=identity,
-                            temperature=math.exp(-net.temperature.item())), file)
+        text = torch.cat(chunks).reshape(171, 2, -1)
+        temperature = math.exp(-net.temperature.item())
+        if not torch.isfinite(text).all() or not math.isfinite(temperature) or temperature <= 0:
+            raise ValueError('文本编码或温度异常')
+        if not args.verify_pair:
+            with (args.cache / 'text.pt').open('xb') as file:
+                torch.save(dict(text=text, identity=identity, temperature=temperature), file)
     with closing(images(rows[rank::len(devices)], workers, args)) as batches:
+        ready = time.monotonic()
         for index, image in batches:
+            prepared = time.monotonic()
             x = image.to(device)
             del image
             tokens = net.visual_transformer(x, return_encoded_tokens=True)
             z = net.to_visual_latent(tokens.mean(1).flatten(1))
-            with (args.cache / f'{index}.pt').open('xb') as file:
-                torch.save(F.normalize(z, dim=-1)[0].cpu(), file)
+            vector = F.normalize(z, dim=-1)[0].cpu()
+            if vector.shape != (512,) or not torch.isfinite(vector).all() or vector.norm() < .99:
+                raise ValueError('影像编码异常')
+            if not args.verify_pair:
+                with (args.cache / f'{index}.pt').open('xb') as file:
+                    torch.save(vector, file)
+            else:
+                print(f'verified={index} dimensions={vector.numel()} norm={vector.norm().item()} '
+                      f'input_wait_s={prepared-ready:.3f} gpu_s={time.monotonic()-prepared:.3f} '
+                      f'identity={identity}', flush=True)
             del x, tokens, z
             print(f'worker={rank} completed={index}', flush=True)
+            ready = time.monotonic()
+    if args.verify_pair:
+        print(f'load_s={loaded-start_time:.3f} total_s={time.monotonic()-start_time:.3f} '
+              f'gpu_peak_allocated_bytes={torch.cuda.max_memory_allocated(device)}', flush=True)

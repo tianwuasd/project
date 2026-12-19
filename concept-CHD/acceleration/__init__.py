@@ -115,7 +115,7 @@ def wait_memory(wait, extra=0):
 def preparation_bytes(row):
     import nibabel as nib
 
-    _, path, (sx, sy, sz), _, _ = row
+    _, path, (sx, sy, sz), _, _ = row[:5]
     x, y, z = nib.load(path).shape
     resized = int(z * (sz / 1.5)) * int(x * (sx / .75)) * int(y * (sy / .75))
     # 估计原图、连续副本、插值、缩放与填充张量。仅用于限制提前读取。

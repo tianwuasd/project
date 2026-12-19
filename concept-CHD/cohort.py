@@ -77,8 +77,13 @@ def population(d, path):
     return intervals
 
 
-def image_rows(manifest, ids):
-    rows = read_table(manifest, ['scan_id','path','sx','sy','sz','offset','orientation_checked','sha256'])
+def image_rows(manifest, ids, author_digest=None):
+    columns = ['scan_id','path','sx','sy','sz','offset','orientation_checked','sha256']
+    if author_digest is not None:
+        if digest(manifest) != author_digest:
+            raise ValueError('作者间距清单与指定摘要不一致')
+        columns += ['geometry_policy','scale_status','nx','ny','nz']
+    rows = read_table(manifest, columns)
     by_id = {r['scan_id']: r for r in rows}
     if len(rows) != len(by_id) or set(by_id) != set(ids):
         raise ValueError('影像清单必须逐一覆盖纳入的扫描')
@@ -90,7 +95,14 @@ def image_rows(manifest, ids):
             raise ValueError('需要已核方向与间距')
         if r['offset'] not in ('0','1024') or len(r['sha256']) != 64:
             raise ValueError('影像强度或摘要合同无效')
-        result.append((i, Path(r['path']).resolve(strict=True), spacing, int(r['offset']), r['sha256']))
+        entry = (i, Path(r['path']).resolve(strict=True), spacing, int(r['offset']), r['sha256'])
+        if author_digest is not None:
+            shape = tuple(int(r[k]) for k in ('nx','ny','nz'))
+            if (r['geometry_policy'] != 'chd1282-author-ras-v1' or r['scale_status'] != 'author_spacing'
+                    or min(shape) <= 0 or r['offset'] != '1024' or len(bytes.fromhex(r['sha256'])) != 32):
+                raise ValueError('作者间距、数组尺寸或强度来源不符合 CHD1282 约定')
+            entry += (shape,)
+        result.append(entry)
     if len({r[1] for r in result}) != len(rows):
         raise ValueError('重复影像路径')
     return result

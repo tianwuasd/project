@@ -35,6 +35,8 @@ def parser():
         c.add_argument('--auto', action='store_true', help='加载可移除的资源等待模块')
         c.add_argument('--lock-dir', type=Path, help='同机各任务共用的资源锁目录')
         if mode == 'encode':
+            c.add_argument('--author-manifest-sha256', help='启用 CHD1282 作者间距，核对扩展影像清单摘要')
+            c.add_argument('--verify-pair', action='store_true', help='只验证前两例，不写入编码缓存')
             c.add_argument('--prefetch', type=int, choices=range(5),
                            help='每个编码进程最多提前准备的病例数，0 关闭，加速模式 GPU 默认 2')
             for name in ('images','weights','bert'):
@@ -101,20 +103,29 @@ def encode_rank(rank, devices, threads, rows, pairs, args, identity):
 
 
 def encoding_inputs(a, d):
-    rows = image_rows(a.images, d['ids'])
+    rows = image_rows(a.images, d['ids'], a.author_manifest_sha256)
     bert = [[str(i.relative_to(a.bert)), digest(i)] for i in sorted(a.bert.rglob('*')) if i.is_file()]
     if not bert or not a.encoder_version.strip():
         raise ValueError('需要本机文本编码器及版本')
     sources = [a.encoder_version, digest(a.weights), bert, digest(a.images)]
+    if a.author_manifest_sha256 is not None:
+        if sources[-1] != a.author_manifest_sha256:
+            raise ValueError('读取期间作者间距清单已变化')
+        sources.append('chd1282-author-ras-v1')
     identity = signature([*sources, digest(Path(__file__).with_name('encoding_ct.py'))])
     axis = signature([d['ids'], d['concepts'], d['pairs']])
+    if a.verify_pair:
+        if len(rows) < 2 or a.gpus != 1 or not a.auto or a.devices:
+            raise ValueError('两例验证要求自动分配一张空闲显卡')
+        return rows[:2], identity, axis
     if a.cache.exists():
         if not (a.cache / 'index.json').is_file():
             raise ValueError('缓存未完成，保留原目录，请指定新的 --cache')
         text = read_cache(d, a.cache)
         # 362a118d 使用相同的预处理、编码和向量格式。
         previous = '62220439f76328dc7f7c8223fcc958b3df7af6983662d0ae95ef4b3102622179'
-        if text['identity'] not in (identity, signature([*sources, previous])):
+        if text['identity'] != identity and (a.author_manifest_sha256 is not None or
+                                            text['identity'] != signature([*sources, previous])):
             raise ValueError('缓存与编码器版本、权重、BERT 或影像清单不匹配')
         print(json.dumps(dict(cache_reused=True, scans=len(rows), cache_id=d['cache_id'])), flush=True)
         return None
@@ -123,6 +134,11 @@ def encoding_inputs(a, d):
 
 def encode(a, d, devices, threads, inputs):
     rows, identity, axis = inputs
+    if a.verify_pair:
+        if len(rows) != 2 or len(devices) != 1:
+            raise ValueError('验证只能执行两例和单卡')
+        encode_rank(0, devices, threads, rows, d['pairs'], a, identity)
+        return
     a.cache.mkdir(parents=True, exist_ok=False)
     params = devices, threads, rows, d['pairs'], a, identity
     if len(devices) == 1:
