@@ -47,7 +47,7 @@ def _matrix(path, sources, targets):
     return result
 
 
-def _splits(cases, manifest):
+def _splits(cases, manifest, *, complete=False):
     frozen = _index(manifest, ["case_id"], "运行清单")
     known = {row["scan_id"] for row in cases}
     if not set(key[0] for key in frozen).issubset(known):
@@ -73,6 +73,8 @@ def _splits(cases, manifest):
             if row["scale_status"] == "slice_count_conflict":
                 excluded["slice_count_conflict"] += 1
                 continue
+            if complete:
+                raise ValueError("完整划分遗漏了未排除的扫描")
             role = "train"
         if row["scale_status"] != "author_spacing":
             raise ValueError("纳入扫描缺少合格的作者间距记录")
@@ -114,13 +116,80 @@ def _features(labels, features, ids, train, patient_weight):
     return normalized, valid.float(), mean.float(), std.float()
 
 
+def _v2_supervision(labels, spec, cases, selected, records, covered):
+    accepted = spec['accepted_links']
+    strong = spec['version'] in ('2026-12-19_v2.1','2026-12-19_v2.2')
+    pairs = spec.get('strong_negative_pairs', [])
+    if strong:
+        if pairs != [['PuA','PS'],['DORV','TGA'],['IAA','CoA']] or spec['strong_negative_weight'] != 1.:
+            raise ValueError('互斥疾病对或强阴性权重不符')
+    elif 'strong_negative_pairs' in spec or 'strong_negative_weight' in spec:
+        raise ValueError('v2.0 不接受强阴性配置')
+    opposite = {k:v for a,b in pairs for k,v in ((a,b),(b,a))}
+    policy = 'target_positive_with_project_exclusions' if strong else 'assumed_complete_with_target_positive'
+    if (not isinstance(accepted, list) or len(set(accepted)) != len(accepted)
+            or set(accepted) != {'candidate_exact_key','candidate_duplicate_agree',
+                                'candidate_missing_patient_id','joint_key_review','merged_identical_ct',
+                                'project_group_only','unique_patient_blank_ct'}
+            or spec['require_positive'] is not True or spec['weak_negative_weight'] != .2
+            or spec['unknown_weight'] != 0 or spec['weights'] != 'disease_labels_weak_negative.csv'):
+        raise ValueError('新版疾病监督规则不匹配')
+    rows, columns = _rows(labels / spec['weights'])
+    if columns[1:43] != Y_IDS + [k+'_weight' for k in Y_IDS]:
+        raise ValueError('新版疾病目标或权重轴顺序不匹配')
+    lookup = _index(rows, ['scan_id'], '疾病监督权重')
+    if lookup.keys() != records.keys():
+        raise ValueError('新版疾病权重扫描集合不完整')
+    ids = {row['scan_id'] for row in selected}
+    eligible_ids = set()
+    rule_counts = Counter()
+    for case in cases:
+        key = case['scan_id']
+        record, row = records[(key,)], lookup[(key,)]
+        link = case['diagnosis_link']
+        eligible = key in ids and link in accepted and any(record[k]=='present' for k in Y_IDS)
+        if (link != record['association_status'] or link != row['association_status']
+                or row['policy'] != policy or row['label_version'] != spec['version'].split('_')[-1]
+                or row['concept_chd_eligible'] != str(eligible).lower()):
+            raise ValueError('诊断来源、阳性条件或监督资格冲突')
+        if eligible:
+            eligible_ids.add(key)
+        for k in Y_IDS:
+            present = record[k]=='present'
+            weak = eligible and not present
+            expected = '1' if present else '0' if weak else 'unknown'
+            # 研究规则仅提高另一侧未提及项的权重，原始双阳性保持不变。
+            by_rule = weak and k in opposite and record[opposite[k]]=='present'
+            if by_rule:
+                rule_counts[key] += 1
+            weight = 1. if by_rule or (eligible and present) else .2 if weak else 0.
+            if (record[k] not in {'present','unknown'} or ((key,k) in covered) != weak
+                    or row[k] != expected or float(row[k+'_weight']) != weight):
+                raise ValueError('疾病原始标签、研究假设覆盖和权重相互矛盾')
+    return eligible_ids, lookup, rule_counts
+
+
 def load_data(labels: Path, run: Path, features: list[str], coverage: Path | None = None) -> dict:
     labels = Path(labels)
     cases, _ = _rows(labels / "cases.csv")
     _index(cases, ["scan_id"], "扫描表")
     with Path(run).open(encoding="utf-8") as stream:
-        manifest = json.load(stream)["prepared"]["manifest"]["cases"]
-    selected, split, excluded = _splits(cases, manifest)
+        spec = json.load(stream)
+    manifest = spec["prepared"]["manifest"]["cases"]
+    ordinary = spec.get('version') == '2026-12-19_v2.2'
+    v2 = ordinary or spec.get('version') in ('2026-12-19_v2.0','2026-12-19_v2.1')
+    if ordinary and (type(spec.get('medical_positive_weight')) not in (int,float)
+                     or spec['medical_positive_weight'] != 1.):
+        raise ValueError('v2.2 医学概念阳性系数必须为 1')
+    if not ordinary and 'medical_positive_weight' in spec:
+        raise ValueError('旧版划分不允许替换医学概念权重')
+    if not v2 and ('accepted_links' in spec or (labels/'disease_labels_weak_negative.csv').exists()):
+        raise ValueError('输入标签与划分版本不一致')
+    if v2 and (coverage is None or spec['coverage'] != 'concept_CHD_assumed_coverage.csv'
+               or Path(coverage).resolve(strict=True) != (labels/spec['coverage']).resolve(strict=True)
+               or Path(run).resolve(strict=True) != (labels/'split.json').resolve(strict=True)):
+        raise ValueError('新版标签要求同目录的 split.json 和研究假设覆盖表')
+    selected, split, excluded = _splits(cases, manifest, complete=v2)
     ids = [row["scan_id"] for row in selected]
     groups = [row["subject_group"] for row in selected]
     train = torch.tensor([role == "train" for role in split], dtype=torch.bool)
@@ -161,6 +230,8 @@ def load_data(labels: Path, run: Path, features: list[str], coverage: Path | Non
         covered = set(_index(rows, columns, "疾病覆盖审核"))
         if any(scan_id not in all_ids or disease not in Y_IDS for scan_id, disease in covered):
             raise ValueError("疾病覆盖审核引用未知扫描或病种")
+    if v2:
+        eligible_ids, weight_rows, rule_counts = _v2_supervision(labels, spec, cases, selected, y_lookup, covered)
     n = len(ids)
     m, m_mask = torch.zeros((n, 37)), torch.zeros((n, 37))
     weak = torch.zeros((n, 134))
@@ -172,9 +243,14 @@ def load_data(labels: Path, run: Path, features: list[str], coverage: Path | Non
             row = c_lookup[(scan_id, key)]
             if row["status"] not in {"present", "unknown", "probability"}:
                 raise ValueError("未知医学概念状态")
-            if row["source"] == "English_GT" and row["training_use"] == "weak_positive" and row["status"] == "present":
+            use = 'positive' if ordinary else 'weak_positive'
+            if ordinary and (row['training_use']=='weak_positive' or
+                             (row['training_use']=='positive' and
+                              (row['source']!='English_GT' or row['status']!='present'))):
+                raise ValueError('新版医学概念监督来源或状态冲突')
+            if row["source"] == "English_GT" and row["training_use"] == use and row["status"] == "present":
                 if row["evidence_type"] not in {"exact_term", "mapped_term"}:
-                    raise ValueError("弱阳性匹配类型未经允许")
+                    raise ValueError("医学概念阳性匹配类型未经允许")
                 weak[i, j] = 1.
                 if train[i]:
                     weak_types[row["evidence_type"]] += 1
@@ -189,10 +265,14 @@ def load_data(labels: Path, run: Path, features: list[str], coverage: Path | Non
         if any(state not in {"present", "unknown"} for state in states):
             raise ValueError("未知疾病原始状态")
         y[i] = torch.tensor([float(state == "present") for state in states])
-        eligible = selected[i]["diagnosis_link"] == "candidate_exact_key" and record["association_status"] == "candidate_exact_key" and "present" in states
+        eligible = (scan_id in eligible_ids if v2 else
+                    selected[i]["diagnosis_link"] == "candidate_exact_key" and
+                    record["association_status"] == "candidate_exact_key" and "present" in states)
         if train[i] and eligible:
             disease_candidates += 1
-        if eligible:
+        if v2:
+            y_weight[i] = torch.tensor([float(weight_rows[(scan_id,)][key+'_weight']) for key in Y_IDS])
+        elif eligible:
             for j, key in enumerate(Y_IDS):
                 y_weight[i, j] = 1. if states[j] == "present" else .2 if (scan_id, key) in covered else 0.
     # 资格在训练患者内固定，验证和测试的标签不改变前向连接。
@@ -218,6 +298,28 @@ def load_data(labels: Path, run: Path, features: list[str], coverage: Path | Non
     raw_m_valid = int(m_mask[train].sum())
     m_mask *= m_eligible
     f, f_mask, mean, std = _features(labels, features, ids, train, patient_weight)
+    supervision = {}
+    prefix = 'positive' if ordinary else 'weak'
+    type_field = prefix + '_training_types'
+    if v2:
+        by_role = dict(Counter(role for key,role in zip(ids,split) if key in eligible_ids))
+        actual = dict(split_counts=dict(Counter(split)), training_groups=len({groups[i] for i in range(n) if train[i]}),
+                      disease_candidates=disease_candidates, eligible_by_role=by_role)
+        actual[type_field] = dict(weak_types)
+        if actual != spec['statistics'] or len(cases)!=1277 or excluded!={'held_out_subject':4,'slice_count_conflict':3}:
+            raise ValueError('新版划分、排除或疾病监督计数变化')
+        supervision = dict(label_version=spec['version'], eligible_by_role=by_role, supervision_table=spec['weights'])
+        if ordinary:
+            positives = {role:int(weak[[s==role for s in split]].sum()) for role in by_role}
+            if positives != dict(train=373,validation=74,test=233):
+                raise ValueError('医学概念普通阳性分组计数变化')
+            supervision.update(medical_positive_weight=1., medical_positive_by_role=positives)
+        if spec['version'] in ('2026-12-19_v2.1','2026-12-19_v2.2'):
+            counts = {role:sum(rule_counts[k] for k,s in zip(ids,split) if s==role) for role in by_role}
+            if counts != dict(train=396,validation=64,test=288) or len(rule_counts)!=621:
+                raise ValueError('研究规则阴性计数变化')
+            supervision.update(rule_negative_by_role=counts, rule_negative_scans=len(rule_counts),
+                               assumed_weak_negatives=len(covered)-sum(counts.values()))
     return {
         "ids": ids, "groups": groups, "split": split,
         "concepts": concepts, "diseases": list(Y_IDS),
@@ -225,11 +327,12 @@ def load_data(labels: Path, run: Path, features: list[str], coverage: Path | Non
         "batch": {"m": m, "m_mask": m_mask, "weak": weak, "y": y, "y_weight": y_weight,
                   "patient_weight": patient_weight, "f": f, "f_mask": f_mask},
         "statistics": {
+            **supervision,
             "split_counts": dict(Counter(split)), "excluded": excluded,
             "training_groups": len({groups[i] for i in range(n) if train[i]}),
-            "weak_training_positions": int(weak[train].sum()),
-            "weak_training_types": dict(weak_types),
-            "weak_training_concepts": int(weak_targets.sum()),
+            prefix+"_training_positions": int(weak[train].sum()),
+            type_field: dict(weak_types),
+            prefix+"_training_concepts": int(weak_targets.sum()),
             "raw_m_training_valid": raw_m_valid,
             "m_positive_groups": positive_groups, "m_negative_groups": negative_groups,
             "eligible_m": [key for key, enabled in zip(M_IDS, m_eligible) if enabled],

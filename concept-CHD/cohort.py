@@ -46,7 +46,15 @@ def cohort(args):
         raise ValueError('E1 不接受分割特征')
     d = load_data(args.labels, args.run, names, args.coverage)
     stats = d['statistics']
-    if (stats['split_counts'] != dict(train=688, validation=128, test=456)
+    if stats.get('label_version') in ('2026-12-19_v2.0','2026-12-19_v2.1','2026-12-19_v2.2'):
+        ordinary = stats['label_version']=='2026-12-19_v2.2'
+        field = 'positive_training_types' if ordinary else 'weak_training_types'
+        expected = dict(exact_term=215,mapped_term=158) if ordinary else dict(exact_term=185,mapped_term=108)
+        if (stats['split_counts'] != dict(train=686,validation=128,test=456)
+                or stats['training_groups'] != 683 or stats[field] != expected
+                or stats['eligible_by_role'] != dict(train=648,validation=123,test=435)):
+            raise ValueError('新版冻结划分或监督来源变化')
+    elif (stats['split_counts'] != dict(train=688, validation=128, test=456)
             or stats['training_groups'] != 684 or stats['weak_training_types'] !=
             dict(exact_term=174, mapped_term=103) or stats['disease_candidates'] != 579):
         raise ValueError('CHD1282 冻结划分或监督来源变化，请复核版本')

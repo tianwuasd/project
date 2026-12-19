@@ -131,7 +131,8 @@ def fit(args, d, model, forward, directory, identity, phase, intervals, concept_
             if disease:
                 loss = losses.stage2(model, out['q'], b)
             else:
-                loss = losses.stage1(model, out, b, keep=args.keep)
+                loss = losses.stage1(model, out, b, weak_weight=d['statistics'].get('medical_positive_weight', .1),
+                                     keep=args.keep)
                 if use_groups:
                     group = losses.population_loss(out['p'], b['patient_weight'], intervals)
                     if group is not None:
@@ -215,6 +216,8 @@ def execute(args, d, devices):
     recipe = {key:getattr(args, key) for key in
               ('experiment','seed','lr','epochs','batch','patience','keep')}
     files = [args.run, args.features, args.groups, args.coverage if intervals else None]
+    if 'supervision_table' in d['statistics']:
+        files.append(args.labels / d['statistics']['supervision_table'])
     files += [args.labels / (key+'.csv') for key in ('cases','imaging_concepts','mathematical_concepts',
               'disease_labels','Q3_agent_02_CC','Q3_agent_02_CY','Q3_agent_02_YY')]
     if args.features:
