@@ -21,7 +21,7 @@ def parser():
         c = commands.add_parser(mode)
         for name in ('labels','run'):
             c.add_argument('--'+name, type=Path, required=True)
-        c.add_argument('--experiment', choices=('E1','E3'), default='E1')
+        c.add_argument('--experiment', choices=('E1','E2','E3'), default='E1')
         c.add_argument('--features', type=Path)
         c.add_argument('--coverage', type=Path)
         c.add_argument('--threads', type=int, help='申请整个任务的 CPU 计算线程总数，资源不足时等待')
@@ -35,6 +35,8 @@ def parser():
         c.add_argument('--auto', action='store_true', help='加载可移除的资源等待模块')
         c.add_argument('--lock-dir', type=Path, help='同机各任务共用的资源锁目录')
         if mode == 'encode':
+            c.add_argument('--author-manifest-sha256', help='启用 CHD1282 作者间距，核对扩展影像清单摘要')
+            c.add_argument('--verify-pair', action='store_true', help='只验证前两例，不写入编码缓存')
             c.add_argument('--prefetch', type=int, choices=range(5),
                            help='每个编码进程最多提前准备的病例数，0 关闭，加速模式 GPU 默认 2')
             for name in ('images','weights','bert'):
@@ -50,6 +52,7 @@ def parser():
         c.add_argument('--lr', type=float, default=.001)
         c.add_argument('--seed', type=int, default=42)
         if mode == 'train':
+            c.add_argument('--aux-weight', type=float, help='E2 第一阶段辅助回归系数，默认 0.1')
             c.add_argument('--phase', choices=('concept','disease','both'), default='both')
             c.add_argument('--resume', action='store_true')
         else:
@@ -88,6 +91,25 @@ def resources(a):
 
 
 def encode_rank(rank, devices, threads, rows, pairs, args, identity):
+    if len(devices) > 1:
+        # 每个子进程仅暴露自己获准的设备，保留原分片步长。
+        if torch.cuda.is_initialized():
+            raise RuntimeError('必须在子进程初始化 CUDA 之前绑定编码设备')
+        indices = [torch.device(d).index for d in devices]
+        if None in indices or len(set(indices)) != len(indices):
+            raise ValueError('编码设备序号无效或重复')
+        visible = os.environ.get('CUDA_VISIBLE_DEVICES')
+        ids = [v.strip() for v in visible.split(',')] if visible is not None else None
+        assigned = [ids[i] if ids is not None else str(i) for i in indices]
+        if not all(assigned) or len(set(assigned)) != len(assigned):
+            raise ValueError('编码设备映射为空或重复')
+        os.environ['CUDA_VISIBLE_DEVICES'] = assigned[rank]
+        if torch.cuda.device_count() != 1:
+            raise RuntimeError('编码进程必须只看到获准的单张显卡')
+        torch.cuda.set_device(0)
+        devices = list(devices)
+        devices[rank] = 'cuda:0'
+        print(json.dumps(dict(rank=rank, assigned_gpu=assigned[rank], local_device=0)), flush=True)
     if args.threads and len(devices) > 1 and hasattr(os, 'sched_setaffinity'):
         cores = sorted(os.sched_getaffinity(0))
         start = sum(threads[:rank])
@@ -101,20 +123,29 @@ def encode_rank(rank, devices, threads, rows, pairs, args, identity):
 
 
 def encoding_inputs(a, d):
-    rows = image_rows(a.images, d['ids'])
+    rows = image_rows(a.images, d['ids'], a.author_manifest_sha256)
     bert = [[str(i.relative_to(a.bert)), digest(i)] for i in sorted(a.bert.rglob('*')) if i.is_file()]
     if not bert or not a.encoder_version.strip():
         raise ValueError('需要本机文本编码器及版本')
     sources = [a.encoder_version, digest(a.weights), bert, digest(a.images)]
+    if a.author_manifest_sha256 is not None:
+        if sources[-1] != a.author_manifest_sha256:
+            raise ValueError('读取期间作者间距清单已变化')
+        sources.append('chd1282-author-ras-v1')
     identity = signature([*sources, digest(Path(__file__).with_name('encoding_ct.py'))])
     axis = signature([d['ids'], d['concepts'], d['pairs']])
+    if a.verify_pair:
+        if len(rows) < 2 or a.gpus != 1 or not a.auto or a.devices:
+            raise ValueError('两例验证要求自动分配一张空闲显卡')
+        return rows[:2], identity, axis
     if a.cache.exists():
         if not (a.cache / 'index.json').is_file():
             raise ValueError('缓存未完成，保留原目录，请指定新的 --cache')
         text = read_cache(d, a.cache)
         # 362a118d 使用相同的预处理、编码和向量格式。
         previous = '62220439f76328dc7f7c8223fcc958b3df7af6983662d0ae95ef4b3102622179'
-        if text['identity'] not in (identity, signature([*sources, previous])):
+        if text['identity'] != identity and (a.author_manifest_sha256 is not None or
+                                            text['identity'] != signature([*sources, previous])):
             raise ValueError('缓存与编码器版本、权重、BERT 或影像清单不匹配')
         print(json.dumps(dict(cache_reused=True, scans=len(rows), cache_id=d['cache_id'])), flush=True)
         return None
@@ -123,6 +154,11 @@ def encoding_inputs(a, d):
 
 def encode(a, d, devices, threads, inputs):
     rows, identity, axis = inputs
+    if a.verify_pair:
+        if len(rows) != 2 or len(devices) != 1:
+            raise ValueError('验证只能执行两例和单卡')
+        encode_rank(0, devices, threads, rows, d['pairs'], a, identity)
+        return
     a.cache.mkdir(parents=True, exist_ok=False)
     params = devices, threads, rows, d['pairs'], a, identity
     if len(devices) == 1:
@@ -134,8 +170,26 @@ def encode(a, d, devices, threads, inputs):
         json.dump(dict(axis=axis, identity=identity, files=files), stream)
 
 
+def options(argv=None):
+    a = parser().parse_args(argv)
+    if a.command == 'train':
+        if a.experiment == 'E2':
+            if a.aux_weight is None:
+                a.aux_weight = .1
+            if not 0 < a.aux_weight < math.inf:
+                raise ValueError('E2 辅助回归系数须为有限正数')
+        elif a.aux_weight is not None:
+            raise ValueError('--aux-weight 仅用于 E2')
+    if a.experiment == 'E2':
+        if (a.command in ('train','audit')) != (a.features is not None):
+            raise ValueError('E2 仅在审计和训练时需要 --features')
+        if getattr(a, 'automatic', None) is not None:
+            raise ValueError('E2 预测只使用 CT')
+    return a
+
+
 def main():
-    a = parser().parse_args()
+    a = options()
     if a.command == 'encode':
         if a.prefetch is None:
             a.prefetch = 2 if a.gpus and (a.auto or a.threads is not None) else 0

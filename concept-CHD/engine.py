@@ -18,11 +18,17 @@ class Pipeline(nn.Module):
         super().__init__()
         self.model = model
 
-    def forward(self, v, f, f_mask, disease):
-        out = self.model.concepts(v, f, f_mask)
+    def forward(self, v, f, f_mask, disease, regress=False):
+        out = self.model.concepts(v, f, f_mask, regress=regress)
         if disease:
             out['q'] = self.model.disease(out['p'])
         return out
+
+
+def predict_batch(forward, batch, experiment, disease, *, training=False):
+    # 2026-12-19 先心代码助手1-2：E2 的测量值只交给损失函数。
+    f, mask = (batch['f'], batch['f_mask']) if experiment == 'E3' else (None, None)
+    return forward(batch['v'], f, mask, disease, training and not disease and experiment == 'E2')
 
 
 def select(batch, indices):
@@ -61,8 +67,12 @@ def save(path, payload):
     os.replace(pending, path)
 
 
-def restore(path, model, identity, concepts_only=False):
+def restore(path, model, identity, concepts_only=False, *, e2_evaluation=False):
     state = torch.load(path, map_location='cpu', weights_only=True)
+    if e2_evaluation:
+        if state['phase'] != 2:
+            raise ValueError('E2 评价需要疾病阶段检查点')
+        identity = signature([identity, state['auxiliary']])
     if state['identity'] != identity:
         raise ValueError('输入、源码、监督、特征或训练参数变化，请使用独立输出目录')
     if concepts_only:
@@ -124,14 +134,23 @@ def fit(args, d, model, forward, directory, identity, phase, intervals, concept_
         t = time.monotonic()
         batches = [slice(None)] if use_groups else torch.randperm(n, generator=generator).split(args.batch)
         total, steps = 0., 0
+        aux_total, aux_steps = 0., 0
         for idx in batches:
             b = select(train, idx)
             opt.zero_grad(set_to_none=True)
-            out = forward(b['v'], b['f'], b['f_mask'], disease)
+            out = predict_batch(forward, b, args.experiment, disease, training=True)
             if disease:
                 loss = losses.stage2(model, out['q'], b)
             else:
-                loss = losses.stage1(model, out, b, keep=args.keep)
+                loss = losses.stage1(model, out, b, weak_weight=d['statistics'].get('medical_positive_weight', .1),
+                                     keep=args.keep)
+                if args.experiment == 'E2':
+                    aux = losses.auxiliary_loss(out['f_hat'], b)
+                    if aux is not None:
+                        aux_total += float(aux.detach())
+                        aux_steps += 1
+                        extra = args.aux_weight * aux
+                        loss = extra if loss is None else loss + extra
                 if use_groups:
                     group = losses.population_loss(out['p'], b['patient_weight'], intervals)
                     if group is not None:
@@ -150,7 +169,7 @@ def fit(args, d, model, forward, directory, identity, phase, intervals, concept_
         updates += steps
         schedule.step()
         with torch.no_grad():
-            out = forward(val['v'], val['f'], val['f_mask'], disease)
+            out = predict_batch(forward, val, args.experiment, disease)
             if disease:
                 score = -float(losses.stage2(model, out['q'], val, reg=0))
             else:
@@ -168,17 +187,22 @@ def fit(args, d, model, forward, directory, identity, phase, intervals, concept_
                      model=model.state_dict(), optimizer=opt.state_dict(), generator=generator.get_state(),
                      schedule=schedule.state_dict(), best=record, is_best=improved,
                      features=d['statistics']['features'], mean=d['mean'], std=d['std'])
+        if args.experiment == 'E2':
+            state['auxiliary'] = d['auxiliary']
+            if not disease and not aux_steps:
+                raise ValueError('E2 本轮缺少有效回归目标')
         save(latest, state)
         if improved:
             save(best, state)
         print(json.dumps(dict(phase=name, epoch=epoch, updates=updates, train_loss=total/steps,
+                              **({'aux_loss':aux_total/aux_steps,'aux_weight':args.aux_weight} if aux_steps else {}),
                               validation_score=score, best=record, elapsed=time.monotonic()-t,
                               c_mean=out['p'][:,:134].mean().item())), flush=True)
 
 
 @torch.no_grad()
 def evaluate(args, d, model, forward, identity):
-    restore(args.output / 'disease-best.pt', model, identity)
+    state = restore(args.output / 'disease-best.pt', model, identity, e2_evaluation=args.experiment=='E2')
     model.freeze_concepts()
     model.eval()
     rows = [i for i, role in enumerate(d['split']) if role == 'test']
@@ -188,14 +212,14 @@ def evaluate(args, d, model, forward, identity):
             raise ValueError('正式 E3 测试只接受自动分割特征')
         rows, failed = automatic(d, args.automatic, rows)
     elif args.automatic:
-        raise ValueError('E1 只接受影像')
+        raise ValueError('E1、E2 只接受影像')
     b = select(d['batch'], rows)
-    out = forward(b['v'], b['f'], b['f_mask'], True)
+    out = predict_batch(forward, b, args.experiment, True)
     names = d['diseases']
     active = d['statistics']['eligible_diseases']
     cy, yy = model.relations['CY'](), model.relations['YY']()
     u = out['p'] @ cy + model.b_Y
-    results = dict(identity=identity, failed=failed, ids=[d['ids'][i] for i in rows],
+    results = dict(identity=state['identity'], failed=failed, ids=[d['ids'][i] for i in rows],
                    concepts=d['concepts'], diseases=names, active=active,
                    automatic_sha256=digest(args.automatic) if args.automatic else None,
                    mathematical=metrics(b, out['p'][:,134:], d['concepts'][134:], 'm'),
@@ -214,17 +238,29 @@ def execute(args, d, devices):
     intervals = population(d, args.groups)
     recipe = {key:getattr(args, key) for key in
               ('experiment','seed','lr','epochs','batch','patience','keep')}
-    files = [args.run, args.features, args.groups, args.coverage if intervals else None]
+    e2 = args.experiment == 'E2'
+    files = [args.run, None if e2 else args.features, args.groups, args.coverage if intervals else None]
+    if 'supervision_table' in d['statistics']:
+        files.append(args.labels / d['statistics']['supervision_table'])
     files += [args.labels / (key+'.csv') for key in ('cases','imaging_concepts','mathematical_concepts',
               'disease_labels','Q3_agent_02_CC','Q3_agent_02_CY','Q3_agent_02_YY')]
-    if args.features:
+    if args.features and not e2:
         files.append(args.labels / 'auxiliary_features.csv')
     files += sorted(Path(__file__).parent.glob('*.py'))
     concept_id = signature([recipe, d['cache_id'], [digest(f) if f else None for f in files]])
     identity = signature([concept_id, digest(args.coverage) if args.coverage else None])
+    if e2 and args.command == 'train':
+        # 恢复时重新核对训练目标；评价时只需检查点内的训练来源摘要。
+        aux = dict(weight=args.aux_weight, columns=d['statistics']['features'],
+                   whitelist=digest(args.features), targets=signature([
+                       d['batch']['f'].tolist(), d['batch']['f_mask'].tolist(),
+                       d['mean'].tolist(), d['std'].tolist()]))
+        d['auxiliary'] = aux
+        concept_id, identity = signature([concept_id, aux]), signature([identity, aux])
     torch.manual_seed(args.seed)
-    model = ConceptModel(text['text'], text['temperature'], len(d['mean']),
-                         d['priors'], d['masks']).to(devices[0])
+    count = len(d['mean'])
+    model = ConceptModel(text['text'], text['temperature'], 0 if e2 else count,
+                         d['priors'], d['masks'], auxiliary_count=count if e2 else 0).to(devices[0])
     net = Pipeline(model)
     if len(devices) > 1:
         net = nn.DataParallel(net, device_ids=[torch.device(k).index for k in devices])

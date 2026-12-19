@@ -81,6 +81,34 @@ def stage2(model, q, batch, reg=0.001):
     return data + reg * (model.penalty("CY") + model.penalty("YY"))
 
 
+def auxiliary_loss(prediction, batch):
+    target, mask, patient_weight = batch["f"], batch["f_mask"], batch["patient_weight"]
+    if prediction.ndim != 2 or target.shape != prediction.shape or mask.shape != prediction.shape:
+        raise ValueError("辅助回归预测、目标与掩码形状不一致")
+    if patient_weight.shape != (prediction.shape[0],):
+        raise ValueError("辅助回归患者权重须与批量一致")
+    if any(value.device != prediction.device for value in (target, mask, patient_weight)):
+        raise ValueError("辅助回归输入须位于同一设备")
+    if not torch.isfinite(mask).all() or torch.any((mask != 0) & (mask != 1)):
+        raise ValueError("辅助回归有效性掩码须为有限0或1")
+    if not torch.isfinite(patient_weight).all() or torch.any(patient_weight < 0):
+        raise ValueError("辅助回归患者权重须为有限非负数")
+    weights = mask * patient_weight[:, None]
+    if not torch.isfinite(weights).all():
+        raise ValueError("辅助回归有效权重包含非有限值")
+    active = weights > 0
+    if not torch.isfinite(prediction[active]).all() or not torch.isfinite(target[active]).all():
+        raise ValueError("辅助回归有效位置的预测和目标须为有限值")
+    denominator = weights.sum(dim=0)
+    columns = denominator > 0
+    if not columns.any():
+        return None
+    clean_prediction = torch.where(active, prediction, torch.zeros_like(prediction))
+    clean_target = torch.where(active, target, torch.zeros_like(target))
+    values = F.smooth_l1_loss(clean_prediction, clean_target, reduction="none")
+    return ((values * weights).sum(dim=0)[columns] / denominator[columns]).mean()
+
+
 def population_loss(p, patient_weight, intervals):
     if p.ndim != 2 or patient_weight.shape != (p.shape[0],):
         raise ValueError("群体概率和患者权重形状不一致")

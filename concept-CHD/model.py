@@ -34,7 +34,7 @@ class Relation(nn.Module):
 
 
 class ConceptModel(nn.Module):
-    def __init__(self, text, temperature, feature_count, priors, masks):
+    def __init__(self, text, temperature, feature_count, priors, masks, *, auxiliary_count=0):
         super().__init__()
         text = torch.as_tensor(text).detach().to(dtype=torch.float32).clone()
         if text.ndim != 3 or text.shape[:2] != (171, 2) or text.shape[2] < 1:
@@ -66,8 +66,11 @@ class ConceptModel(nn.Module):
         self.b_Y = nn.Parameter(text.new_zeros(21), requires_grad=False)
         self.relations["CY"].requires_grad_(False)
         self.relations["YY"].requires_grad_(False)
+        if auxiliary_count and feature_count:
+            raise ValueError("辅助目标与分割输入不能同时启用")
+        self.regressor = nn.Linear(dimension, auxiliary_count, device=text.device) if auxiliary_count else None
 
-    def concepts(self, v, f=None, f_mask=None):
+    def concepts(self, v, f=None, f_mask=None, *, regress=False):
         if v.ndim != 2 or v.shape[1] != self.text.shape[-1] or not torch.isfinite(v).all():
             raise ValueError("视觉向量维度或数值无效")
         h = self.P_v(v)
@@ -82,15 +85,21 @@ class ConceptModel(nn.Module):
             filled = torch.where(f_mask.bool(), f, torch.zeros_like(f))
             h = h + self.P_f(filled) + self.P_m(f_mask.to(f.dtype))
         elif any(value is not None and value.shape != (v.shape[0], 0) for value in (f, f_mask)):
-            raise ValueError("E1不接受数值特征输入")
+            raise ValueError("纯影像分支不接受数值特征输入")
         prototypes = self.text[:, 0] - self.text[:, 1]
         s = F.normalize(h, dim=-1) @ prototypes.T / self.temperature
         with torch.no_grad():
             s0 = F.normalize(v, dim=-1) @ prototypes.T / self.temperature
         r = s + 0.25 * (s.sigmoid() @ self.relations["CC"]())
-        return {"s": s, "s0": s0, "r": r, "p": r.sigmoid()}
+        out = {"s": s, "s0": s0, "r": r, "p": r.sigmoid()}
+        if regress:
+            if self.regressor is None:
+                raise ValueError("未启用 E2 训练回归头")
+            out["f_hat"] = self.regressor(h)
+        return out
 
     def freeze_concepts(self):
+        self.regressor = None
         for module in (self.P_v, self.P_f, self.P_m, self.relations["CC"]):
             if module is not None:
                 module.requires_grad_(False)

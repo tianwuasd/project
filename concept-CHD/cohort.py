@@ -29,7 +29,7 @@ def approved_features(labels, path):
     import openpyxl
 
     if path is None:
-        raise ValueError('E3 需要人工审核的特征名单')
+        raise ValueError('需要人工审核的特征名单')
     rows = read_table(path, ['feature_id', 'independent_of_M', 'reason'])
     book = openpyxl.load_workbook(labels / 'feature_dictionary.xlsx', read_only=True, data_only=True)
     pool = {r[0] for r in book['Auxiliary features'].values if len(r) >= 6 and r[5] == 'Auxiliary' and r[2] != 'category'}
@@ -41,12 +41,21 @@ def approved_features(labels, path):
 
 
 def cohort(args):
-    names = approved_features(args.labels, args.features) if args.experiment == 'E3' else []
+    auxiliary = args.experiment == 'E2' and args.command in ('audit','train')
+    names = approved_features(args.labels, args.features) if auxiliary or args.experiment == 'E3' else []
     if not names and args.features:
-        raise ValueError('E1 不接受分割特征')
-    d = load_data(args.labels, args.run, names, args.coverage)
+        raise ValueError('当前入口不接受分割特征')
+    d = load_data(args.labels, args.run, names, args.coverage, train_targets=auxiliary)
     stats = d['statistics']
-    if (stats['split_counts'] != dict(train=688, validation=128, test=456)
+    if stats.get('label_version') in ('2026-12-19_v2.0','2026-12-19_v2.1','2026-12-19_v2.2'):
+        ordinary = stats['label_version']=='2026-12-19_v2.2'
+        field = 'positive_training_types' if ordinary else 'weak_training_types'
+        expected = dict(exact_term=215,mapped_term=158) if ordinary else dict(exact_term=185,mapped_term=108)
+        if (stats['split_counts'] != dict(train=686,validation=128,test=456)
+                or stats['training_groups'] != 683 or stats[field] != expected
+                or stats['eligible_by_role'] != dict(train=648,validation=123,test=435)):
+            raise ValueError('新版冻结划分或监督来源变化')
+    elif (stats['split_counts'] != dict(train=688, validation=128, test=456)
             or stats['training_groups'] != 684 or stats['weak_training_types'] !=
             dict(exact_term=174, mapped_term=103) or stats['disease_candidates'] != 579):
         raise ValueError('CHD1282 冻结划分或监督来源变化，请复核版本')
@@ -77,8 +86,13 @@ def population(d, path):
     return intervals
 
 
-def image_rows(manifest, ids):
-    rows = read_table(manifest, ['scan_id','path','sx','sy','sz','offset','orientation_checked','sha256'])
+def image_rows(manifest, ids, author_digest=None):
+    columns = ['scan_id','path','sx','sy','sz','offset','orientation_checked','sha256']
+    if author_digest is not None:
+        if digest(manifest) != author_digest:
+            raise ValueError('作者间距清单与指定摘要不一致')
+        columns += ['geometry_policy','scale_status','nx','ny','nz']
+    rows = read_table(manifest, columns)
     by_id = {r['scan_id']: r for r in rows}
     if len(rows) != len(by_id) or set(by_id) != set(ids):
         raise ValueError('影像清单必须逐一覆盖纳入的扫描')
@@ -90,7 +104,14 @@ def image_rows(manifest, ids):
             raise ValueError('需要已核方向与间距')
         if r['offset'] not in ('0','1024') or len(r['sha256']) != 64:
             raise ValueError('影像强度或摘要合同无效')
-        result.append((i, Path(r['path']).resolve(strict=True), spacing, int(r['offset']), r['sha256']))
+        entry = (i, Path(r['path']).resolve(strict=True), spacing, int(r['offset']), r['sha256'])
+        if author_digest is not None:
+            shape = tuple(int(r[k]) for k in ('nx','ny','nz'))
+            if (r['geometry_policy'] != 'chd1282-author-ras-v1' or r['scale_status'] != 'author_spacing'
+                    or min(shape) <= 0 or r['offset'] != '1024' or len(bytes.fromhex(r['sha256'])) != 32):
+                raise ValueError('作者间距、数组尺寸或强度来源不符合 CHD1282 约定')
+            entry += (shape,)
+        result.append(entry)
     if len({r[1] for r in result}) != len(rows):
         raise ValueError('重复影像路径')
     return result
