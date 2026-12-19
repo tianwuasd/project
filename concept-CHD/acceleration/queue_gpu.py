@@ -31,21 +31,49 @@ def query(option):
                                    timeout=8, text=True).splitlines()
 
 
+def host_cards(raw, visible):
+    # 2026-12-20 先心代码助手1-2，物理编号只来自宿主机，隔离内按完整 UUID 关联。
+    pairs = json.loads(raw)
+    cards = {}
+    for key, index in pairs:
+        if type(index) is not int or index <= 0:
+            raise ValueError('宿主候选卡必须为非零物理编号')
+        if uuid(key) in cards or index in cards.values():
+            raise ValueError('宿主候选 UUID 或物理编号重复')
+        cards[key] = index
+    keys = visible.split(',')
+    if len(keys) < 2 or len(keys)!=len(set(keys)) or not set(keys) <= cards.keys():
+        raise ValueError('可见设备不满足宿主授权映射')
+    return cards
+
+
+def check_device(idx, key, mig, seen):
+    if not idx.isdecimal():
+        raise ValueError('隔离内设备编号无效')
+    if key in seen or int(idx) in seen.values():
+        raise ValueError('隔离内候选 UUID 或局部编号重复')
+    if mig not in ('Disabled','[N/A]','N/A'):
+        raise ValueError(f'候选显卡 MIG 模式不允许 {mig!r}')
+    seen[key] = int(idx)
+
+
 def idle(candidates, registry):
+    visible = os.environ['CUDA_VISIBLE_DEVICES']
+    host_cards(os.environ['CONCEPT_HOST_CARDS'], visible)
+    if candidates != set(visible.split(',')):
+        raise ValueError('实际调度 UUID 与可见设备不符')
     rows = query('--query-gpu=index,uuid,memory.total,memory.free,utilization.gpu,mig.mode.current')
     used = {uuid(x.strip()) for x in query('--query-compute-apps=gpu_uuid')} | registered(registry)
-    seen, free = set(), {}
+    seen, free = {}, {}
     for row in rows:
         idx, key, total, spare, load, mig = map(str.strip, row.split(','))
         if key not in candidates:
             continue
-        if int(idx) == 0 or key in seen or mig not in ('Disabled','[N/A]','N/A'):
-            raise ValueError('候选显卡身份或模式发生变化')
-        seen.add(key)
+        check_device(idx, key, mig, seen)
         total, spare, load = int(total), int(spare), int(load)
         if key not in used and load == 0 and 0 < total * 95 <= spare * 100 <= total * 100:
             free[key] = spare
-    if seen != candidates:
+    if seen.keys() != candidates:
         raise RuntimeError('授权候选显卡不可见')
     return free
 
@@ -56,8 +84,9 @@ def main():
             or '--verify-pair' in args or '--devices' in args or '--auto' not in args):
         raise ValueError('仅支持实验一双卡自动编码')
     candidates = {uuid(k) for k in os.environ['CUDA_VISIBLE_DEVICES'].split(',')}
-    if len(candidates) < 2:
-        raise ValueError('候选显卡不足两张')
+    host = host_cards(os.environ['CONCEPT_HOST_CARDS'], os.environ['CUDA_VISIBLE_DEVICES'])
+    if set(host) != candidates:
+        raise ValueError('初始候选范围与宿主授权不一致')
     previous, last = set(), None
     started = time.monotonic()
     while True:
@@ -76,7 +105,8 @@ def main():
         time.sleep(5)
     os.environ['CUDA_VISIBLE_DEVICES'] = ','.join(chosen)
     os.environ['CONCEPT_QUEUE_REGISTRY'] = registry
-    print(json.dumps(dict(selected=chosen, encoding_limit_seconds=int(seconds))), flush=True)
+    print(json.dumps(dict(selected=chosen, physical_indices=[host[k] for k in chosen],
+                          encoding_limit_seconds=int(seconds))), flush=True)
     run = Path(__file__).resolve().parents[1] / 'run.py'
     os.execv('/usr/bin/timeout', ['timeout','--kill-after=20s',seconds+'s',
                                 sys.executable,'-B','-s',str(run),*args])
