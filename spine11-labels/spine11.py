@@ -1,9 +1,21 @@
 # 2026-12-17 先心代码助手1-2：已核原图上的椎骨推理及心脏优先合并。
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from copy import copy
 import hashlib
 import json
 import os
 from pathlib import Path
+import sys
+from time import perf_counter, process_time
+
+
+VENDOR_SHA = '6d6edce17776d2685ec46022b88526ddc8f0dc90c99784cd251a47de5669d509'
+WEIGHTS = ('291_TotalSegmentator_part1_organs_1559subj', '292_TotalSegmentator_part2_vertebrae_1532subj',
+           '293_TotalSegmentator_part3_cardiac_1559subj', '294_TotalSegmentator_part4_muscles_1559subj',
+           '295_TotalSegmentator_part5_ribs_1559subj', '298_TotalSegmentator_total_6mm_1559subj')
 
 
 def sha(path):
@@ -11,26 +23,133 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def main():
-    parser = argparse.ArgumentParser()
+def arguments():
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('--manifest', type=Path)
+    parser.add_argument('--device', choices=('cpu','cuda'), default='cpu')
+    parser.add_argument('--prefetch', type=int, choices=(0,1,2), default=0)
     for key in ('image','heart','output'):
-        parser.add_argument('--'+key, required=True, type=Path)
-    parser.add_argument('--image-sha256', required=True)
-    parser.add_argument('--heart-sha256', required=True)
-    parser.add_argument('--spacing-xyz', type=float, nargs=3, required=True)
+        parser.add_argument('--'+key, type=Path)
+    parser.add_argument('--image-sha256')
+    parser.add_argument('--heart-sha256')
+    parser.add_argument('--spacing-xyz', type=float, nargs=3)
     parser.add_argument('--geometry', choices=('imagechd-author-lps','chd1282-native'), required=True)
     parser.add_argument('--reader-domain', choices=('hu','hu-plus-1024'), required=True)
     parser.add_argument('--threads', required=True, type=int)
     parser.add_argument('--binary-spine', type=Path, help='同例原网格椎骨二值标签，提供时不调用模型')
+    parser.add_argument('--registry', type=Path, help='服务器原 CHT resources 目录')
+    parser.add_argument('--vendor', type=Path, help='固定 3272 归档所在目录')
+    parser.add_argument('--work', type=Path, help='每个进程各自使用的新目录')
+    parser.add_argument('--weights', type=Path, help='预先核验的只读 TotalSegmentator 权重目录')
+    parser.add_argument('--ram-bytes', type=int)
+    parser.add_argument('--cpu-offset', type=int, default=0, help='在获准 CPU 列表中的起始位置')
+    parser.add_argument('--reference-label', type=Path, help='同例串行十一类标签')
+    parser.add_argument('--reference-spine-sha256', help='同例串行合并前椎骨二值数组摘要')
     args = parser.parse_args()
-    if (args.threads < 1 or args.threads > len(os.sched_getaffinity(0))
-            or not args.output.name.endswith('.nii.gz') or os.path.lexists(args.output)):
+    keys = ('image','heart','output','spacing_xyz','image_sha256','heart_sha256')
+    if args.manifest:
+        if any(getattr(args,k) is not None for k in keys) or args.binary_spine or args.reference_label:
+            parser.error('批次清单与单例路径不能混用')
+    elif any(getattr(args,k) is None for k in keys) or args.prefetch:
+        parser.error('单例须提供完整输入、摘要、间距、输出，预取需要清单')
+    if (args.device == 'cuda' or args.manifest) and (not args.registry or args.binary_spine):
+        parser.error('单卡或清单预测要求共享调度与离线模型')
+    return args
+
+
+def request(args):
+    archive = args.vendor/'cht-src.zip'
+    if sha(archive) != VENDOR_SHA or args.registry.name != 'resources' or not args.registry.is_dir():
+        raise ValueError('共享调度来源或登记目录不符')
+    sys.path.insert(0, str(archive.resolve(strict=True)))
+    from chd_segmentation.acceleration import ResourceDemand, ResourceSession, RuntimeRequest
+    from chd_segmentation.acceleration.host import host_capacity
+    facts = host_capacity()
+    if args.threads > max(1, int(facts['cores']*.95)):
+        raise ValueError('申请线程超过可用 CPU 范围')
+    resources = dict(device='cpu', cpu_threads=args.threads, cpu_processes=1, cpu_fraction=.95,
+                     memory_policy='host_fraction', ram_fraction=.95, memory_margin_fraction=0.,
+                     reserve_ram_bytes=max(2**30, int(facts['total_bytes']*.05)), max_wait=None,
+                     gpu_ids=None, gpu_count=1, min_gpus=None, precision='fp32')
+    gpu = args.device == 'cuda'
+    if gpu:
+        resources.update(device='cuda', share=False, batch_layout=None, wait_seconds=None,
+                         vram_reserve_bytes=4*2**30, vram_reserve_fraction=.1, peak_margin=1.2,
+                         share_window_seconds=30, gpu_query_timeout_seconds=30,
+                         gpu_query_retries=2, gpu_query_retry_seconds=2)
+    demand = ResourceDemand(workspace_bytes=args.ram_bytes, cpu_slots=args.threads, gpu_count=int(gpu),
+                            local_batches=[1] if gpu else None)
+    return ResourceSession(RuntimeRequest(str(args.work), 'prediction', args.registry.resolve(strict=True),
+                                          str(args.work), resources, demand))
+
+
+def main():
+    args = arguments()
+    if (args.threads < 1 or args.cpu_offset < 0 or
+            (not args.manifest and (not args.output.name.endswith('.nii.gz') or os.path.lexists(args.output)))):
         raise ValueError('需合法 CPU 额度及全新 .nii.gz 目标')
+    if (args.reference_label is None) != (args.reference_spine_sha256 is None):
+        raise ValueError('同时提供串行标签和合并前椎骨摘要')
+    cpus = sorted(os.sched_getaffinity(0))[args.cpu_offset:args.cpu_offset+args.threads]
+    if len(cpus) != args.threads:
+        raise ValueError('进程可用 CPU 不足')
+    if args.device == 'cpu':
+        os.environ['CUDA_VISIBLE_DEVICES'] = ''
+    for key in ('OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS','ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS',
+                'NUMEXPR_NUM_THREADS'):
+        os.environ[key] = '1'
+    if args.registry is None:
+        if any((args.vendor, args.work, args.weights, args.ram_bytes is not None, args.cpu_offset)):
+            raise ValueError('服务器参数需要 --registry')
+        return predict(args, prepare(args))
+    if not args.work or not args.vendor or not args.ram_bytes or args.ram_bytes < 1:
+        raise ValueError('共享调度需要独立工作目录、源码归档和主存申请量')
+    if not args.binary_spine:
+        if not args.weights or not args.weights.is_dir() or {p.name for p in args.weights.iterdir()} != {
+                'Dataset'+name for name in WEIGHTS}:
+            raise ValueError('需独立离线权重目录，仅含完整的 Dataset291–295 和 298')
+        for folder in args.weights.iterdir():
+            if folder.is_symlink() or not any(folder.glob('*/fold_0/checkpoint_final.pth')):
+                raise ValueError('缺少固定模型文件：'+folder.name)
+        os.environ['TOTALSEG_WEIGHTS_PATH'] = str(args.weights.resolve(strict=True))
+    os.environ['OMP_THREAD_LIMIT'] = str(args.threads)
+    args.work = args.work.resolve()
+    args.work.mkdir(mode=0o700)
+    os.environ['TOTALSEG_HOME_DIR'] = str(args.work)
+    with request(args) as session:
+        from chd_segmentation.acceleration.legacy import SessionGuard
+        with SessionGuard(session.handle) as guard:
+            if session.allocation.cpu_threads != len(cpus):
+                raise RuntimeError('实获线程与独立 CPU 范围不符')
+            # 固定库会自行重设 Torch 线程数，子进程继承本任务的可用 CPU。
+            os.sched_setaffinity(0, cpus)
+            if os.sched_getaffinity(0) != set(cpus):
+                raise RuntimeError('进程 CPU 绑定未生效')
+            print(json.dumps(dict(cpu_ids=cpus, ram_bytes=session.capacity)), flush=True)
+            guard.check_active()
+            if args.device == 'cuda':
+                gpu, = session.allocation.gpus
+                os.environ['CUDA_VISIBLE_DEVICES'] = gpu['uuid']
+                print(json.dumps(dict(gpu=gpu['uuid'])), flush=True)
+            if not args.binary_spine:
+                import torch
+                if args.device == 'cuda':
+                    if torch.cuda.is_initialized() or torch.cuda.device_count() != 1:
+                        raise RuntimeError('无法核定单张调度显卡')
+                    torch.cuda.set_device(0)
+                torch.set_num_interop_threads(1)
+                from totalsegmentator.config import setup_totalseg, set_config_key
+                setup_totalseg()
+                set_config_key('send_usage_stats', False)
+            if args.manifest:
+                return batch(args, guard)
+            predict(args, prepare(args), guard)
+
+
+def prepare(args):
+    started, cpu_start = perf_counter(), process_time()
     if sha(args.image) != args.image_sha256 or sha(args.heart) != args.heart_sha256:
         raise ValueError('原图或十类标签与已核定的同例来源不同')
-    os.environ['CUDA_VISIBLE_DEVICES'] = ''
-    for key in ('OMP_NUM_THREADS','MKL_NUM_THREADS','OPENBLAS_NUM_THREADS','ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS'):
-        os.environ[key] = '1'
     import numpy as np
     import nibabel as nib
     image = nib.load(args.image)
@@ -52,11 +171,31 @@ def main():
         if label.shape != image.shape or not np.allclose(label.affine, image.affine, atol=1e-5, rtol=0):
             raise ValueError('标签尺寸或方向与原图不一致')
         a = np.asanyarray(label.dataobj)
-        if not np.isin(a, np.arange(maximum+1)).all():
+        if a.dtype.kind in 'ui':
+            valid = a.min() >= 0 and a.max() <= maximum
+        else:
+            valid = np.isin(a, np.arange(maximum+1)).all()
+        if not valid:
             raise ValueError('标签包含未知类别')
-        return a.astype(np.uint8)
+        return a.astype(np.uint8, copy=False)
 
     heart = read_label(args.heart, 10)
+    ct = None
+    if not args.binary_spine and not (args.manifest and os.path.lexists(args.output)):
+        hu = image.get_fdata(dtype=np.float32, caching='unchanged')
+        if args.reader_domain == 'hu-plus-1024':
+            hu -= 1024
+        if not np.isfinite(hu).all():
+            raise ValueError('原图包含非有限值')
+        ct = nib.Nifti1Image(hu, affine)
+        ct.header.set_xyzt_units('mm')
+    return started, cpu_start, image, affine, read_label, heart, ct
+
+
+def predict(args, prepared, guard=None):
+    import numpy as np
+    import nibabel as nib
+    started, cpu_start, image, affine, read_label, heart, ct = prepared
     if args.binary_spine:
         spine = read_label(args.binary_spine, 1).astype(bool)
     else:
@@ -66,7 +205,8 @@ def main():
         import torch
         from totalsegmentator.map_to_binary import class_map
         from totalsegmentator.python_api import totalsegmentator
-        torch.set_num_interop_threads(1)
+        if guard is None:
+            torch.set_num_interop_threads(1)
         torch.set_num_threads(args.threads)
         names = [f'vertebrae_{prefix}{i}' for prefix,count in [('C',7),('T',12),('L',5),('S',1)]
                  for i in range(1,count+1)]
@@ -74,36 +214,140 @@ def main():
         selected = [ids[name] for name in names]
         if selected != list(range(50,25,-1)):
             raise ValueError('椎骨编号与固定版本不一致')
-        hu = image.get_fdata(dtype=np.float32, caching='unchanged')
-        if args.reader_domain == 'hu-plus-1024':
-            hu -= 1024
-        if not np.isfinite(hu).all():
-            raise ValueError('原图包含非有限值')
-        ct = nib.Nifti1Image(hu, affine)
-        ct.header.set_xyzt_units('mm')
-        result = totalsegmentator(ct, task='total', device='cpu', ml=True, roi_subset=names,
+        if guard is not None:
+            guard.check_active()
+        result = totalsegmentator(ct, task='total', device='gpu' if args.device=='cuda' else 'cpu', ml=True, roi_subset=names,
                                   nr_thr_resamp=1, nr_thr_saving=1)
         if result.shape != image.shape or not np.allclose(result.affine, affine, rtol=0, atol=1e-5):
             raise ValueError('椎骨预测未恢复至输入几何')
         values = np.asanyarray(result.dataobj)
-        if not np.isin(values,[0,*selected]).all():
+        if values.dtype.kind in 'ui':
+            valid = values.max() <= 50 and values.min() >= 0 and not np.any((values > 0) & (values < 26))
+        else:
+            valid = np.isin(values,[0,*selected]).all()
+        if not valid:
             raise ValueError('椎骨输出类别与预期不一致')
         spine = values != 0
-    overlap = int(np.count_nonzero(spine & (heart != 0)))
-    added = spine & (heart == 0)
-    if not added.any():
+        del result, values, ct
+    if guard is not None:
+        guard.check_active()
+    inferred = perf_counter()
+    spine_sha = hashlib.sha256(spine.ravel(order='F')).hexdigest()
+    total = int(np.count_nonzero(spine))
+    np.logical_and(spine, heart == 0, out=spine)
+    added = int(np.count_nonzero(spine))
+    if not added:
         raise ValueError('没有独立椎骨区域，需复核来源')
-    heart[added] = 11
+    if not heart.flags.writeable:
+        heart = heart.copy()
+    heart[spine] = 11
+    del spine
+    if args.reference_label:
+        if spine_sha != args.reference_spine_sha256:
+            raise ValueError('合并前椎骨掩膜与串行基准不同')
+        np.testing.assert_array_equal(read_label(args.reference_label, 11), heart)
+        # 验收时独立读回十类原件，确认全部心脏体素未改变。
+        original = read_label(args.heart, 10)
+        if not np.array_equal(np.where(heart == 11, 0, heart), original):
+            raise ValueError('合并后原十类标签发生变化')
+        del original
     header = image.header.copy()
     header.set_data_dtype(np.uint8)
     output = nib.Nifti1Image(heart, image.affine, header)
     import gzip
-    with args.output.open('xb') as stream, gzip.GzipFile(fileobj=stream, mode='wb', compresslevel=3) as compressed:
+    with args.output.open('xb') as stream, gzip.GzipFile(filename='', fileobj=stream, mode='wb',
+                                                        mtime=0, compresslevel=3) as compressed:
         output.to_file_map({'image':nib.FileHolder(fileobj=compressed)})
     np.testing.assert_array_equal(read_label(args.output, 11), heart)
-    print(json.dumps(dict(geometry=args.geometry, working_affine=affine.tolist(),
-                          heart_priority_overlap=overlap, vertebrae_voxels=int(added.sum()),
-                          output_sha256=sha(args.output), reused_spine=bool(args.binary_spine))), flush=True)
+    record = dict(geometry=args.geometry, working_affine=affine.tolist(),
+                          heart_priority_overlap=total-added, vertebrae_voxels=added,
+                          spine_sha256=spine_sha, reference_equal=True if args.reference_label else None,
+                          image_sha256=args.image_sha256, heart_sha256=args.heart_sha256,
+                          input_and_prediction_seconds=inferred-started, total_seconds=perf_counter()-started,
+                          process_cpu_seconds=process_time()-cpu_start,
+                          output_sha256=sha(args.output), reused_spine=bool(args.binary_spine))
+    print(json.dumps(record), flush=True)
+    return record
+
+
+def batch(args, guard):
+    import nibabel as nib
+    import numpy as np
+    from importlib.metadata import version
+
+    if version('TotalSegmentator') != '2.10.0':
+        raise ValueError('需要 TotalSegmentator 2.10.0')
+    rows = json.loads(args.manifest.read_text(encoding='utf8'))
+    if not isinstance(rows, list) or not rows:
+        raise ValueError('清单须为非空数组')
+    weights = sorted(p for p in args.weights.rglob('*') if p.is_file())
+    model = hashlib.sha256(json.dumps([(str(p.relative_to(args.weights)),sha(p))
+                                        for p in weights]).encode()).hexdigest()
+    slots = min(args.prefetch, args.threads-1, len(rows)) if len(rows)>1 else 0
+    cases, seen = [], set()
+    for row in rows:
+        if set(row) != {'image','heart','output','image_sha256','heart_sha256','spacing_xyz'}:
+            raise ValueError('清单字段错误')
+        case = copy(args)
+        case.threads -= slots
+        case.image, case.heart, case.output = (Path(row[k]) for k in ('image','heart','output'))
+        case.image_sha256, case.heart_sha256 = row['image_sha256'], row['heart_sha256']
+        case.spacing_xyz = row['spacing_xyz']
+        if (not all(p.is_absolute() for p in (case.image, case.heart, case.output))
+                or not case.output.name.endswith('.nii.gz') or len(case.spacing_xyz) != 3
+                or case.output.is_symlink() or not case.output.parent.is_dir()):
+            raise ValueError('需要绝对路径、已有输出父目录和三轴间距')
+        keys = {p.resolve() for p in (case.image,case.heart,case.output)}
+        if len(keys)!=3 or keys & seen:
+            raise ValueError('重复病例路径或输入输出冲突')
+        seen.update(keys)
+        receipt = case.output.with_suffix('.receipt.json')
+        if receipt.is_symlink() or os.path.lexists(receipt) != os.path.lexists(case.output):
+            raise ValueError('输出和收据不完整，保留现场')
+        contract = dict(row=row, geometry=args.geometry, domain=args.reader_domain, model=model,
+                        version='2.10.0', device=args.device, recipe='total-C1-S1-heart-first-v1')
+        cases.append((case, receipt, contract))
+
+    # 提前读取只使用本次分配的余量。队列不足时主线程直接处理当前病例。
+    pending = deque()
+    with ExitStack() as leases, ThreadPoolExecutor(max(1,slots), thread_name_prefix='spine-input') as pool:
+        def fill(start):
+            while len(pending) < slots and start+len(pending) < len(cases):
+                upcoming = cases[start+len(pending)][0]
+                size = 16 * int(np.prod(nib.load(upcoming.image).shape))
+                ticket = leases.enter_context(ExitStack())
+                if ticket.enter_context(guard.admit(size, label='spine_input', wait=False)) is None:
+                    ticket.close()
+                    break
+                pending.append((pool.submit(prepare, upcoming), ticket))
+
+        fill(0)
+        for i,(case, receipt, contract) in enumerate(cases):
+            guard.check_active()
+            if pending:
+                future, ticket = pending.popleft()
+                prepared = future.result()
+                ticket.close()
+                del future
+            else:
+                prepared = prepare(case)
+            fill(i+1)
+            if receipt.exists():
+                saved = json.loads(receipt.read_text(encoding='utf8'))
+                if saved['contract'] != contract or sha(case.output) != saved['result']['output_sha256']:
+                    raise ValueError('既有十一类标签来源或摘要不一致')
+                result = prepared[4](case.output, 11)
+                original = prepared[5]
+                if (not np.array_equal(np.where(result==11,0,result), original)
+                        or np.count_nonzero(result==11) != saved['result']['vertebrae_voxels']):
+                    raise ValueError('心脏原件或椎骨数量不一致')
+                del original, result
+                print(json.dumps(dict(index=i, reused=True)), flush=True)
+            else:
+                record = predict(case, prepared, guard)
+                with receipt.open('x',encoding='utf8') as stream:
+                    json.dump(dict(contract=contract,result=record),stream,allow_nan=False)
+            del prepared
 
 
 if __name__ == '__main__':
