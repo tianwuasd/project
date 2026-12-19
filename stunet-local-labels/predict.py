@@ -104,11 +104,12 @@ def main():
                                  not args.reference_label.is_file()):
         raise ValueError('对照需提供同一例已有的服务器CPU标签')
     if args.registry is not None:
-        os.environ['CUDA_VISIBLE_DEVICES'] = ''
-        if (args.device != 'cpu' or args.preprocessed or not args.image_root or not args.registry.is_dir()
+        if args.device == 'cpu':
+            os.environ['CUDA_VISIBLE_DEVICES'] = ''
+        if (args.preprocessed or not args.image_root or not args.registry.is_dir()
                 or args.registry.name != 'resources' or not args.ram_bytes or args.ram_bytes < 2**31
                 or sha256(args.inputs) != args.inputs_sha256 or (args.compare_image and len(args.case) != 1)):
-            raise ValueError('服务器需要原资源目录、CPU、主存额度、原图根目录及已核定清单摘要')
+            raise ValueError('服务器需要原资源目录、主存额度、原图根目录及已核定清单摘要')
         for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):
             os.environ[key] = '1'
     elif args.image_root or args.inputs_sha256 or args.compare_image:
@@ -172,11 +173,7 @@ def main():
     if args.registry:
         torch.set_num_interop_threads(1)
     device = torch.device(args.device)
-    if device.type == 'cuda' and (not torch.cuda.is_available() or torch.cuda.device_count() != 1):
-        raise ValueError('本机预测需要恰好一张可见CUDA设备')
     statistics = ResourceStats(psutil)
-    if device.type == 'cuda':
-        torch.cuda.reset_peak_memory_stats(device)
     args.work.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True, exist_ok=True)
     plan = deepcopy(run['prepared']['plan'])
@@ -198,6 +195,14 @@ def main():
             from server_cpu import admitted, prepare
             guard = cleanup.enter_context(admitted(args, run, configuration))
             identity.update(input_manifest_sha256=args.inputs_sha256, transform='image-only-v1')
+        if device.type == 'cuda':
+            if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
+                raise ValueError('预测需要恰好一张可见 CUDA 设备')
+            torch.cuda.set_device(0)
+            if args.registry:
+                torch.backends.cuda.matmul.allow_tf32 = False
+                torch.backends.cudnn.allow_tf32 = False
+            torch.cuda.reset_peak_memory_stats(device)
         dataset = None
         if args.preprocessed is not None:
             cached = read_json(args.preprocessed)

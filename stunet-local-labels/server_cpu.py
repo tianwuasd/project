@@ -1,5 +1,6 @@
 # 2026-12-17 先心代码助手1-2，服务器单次准入，逐例只处理图像。
 from contextlib import contextmanager
+import os
 from pathlib import Path
 from time import perf_counter
 
@@ -18,14 +19,24 @@ def admitted(args, run, config):
     facts = host_capacity()
     threads = min(args.threads, max(1, int(facts['cores']*.95)))
     resources = dict(run['config']['resources'])
-    resources.update(device='cpu', gpu_ids=None, gpu_count=1, min_gpus=None, batch_layout=None,
+    cuda = args.device == 'cuda'
+    resources.update(device=args.device, gpu_ids=None, gpu_count=1, min_gpus=None, batch_layout=None,
                      cpu_processes=1, cpu_threads=threads, cpu_fraction=.95, cache_bytes=0,
                      workers=1, readers=1, memory_policy='host_fraction', ram_fraction=.95,
                      memory_margin_fraction=0., reserve_ram_bytes=max(2**30, int(facts['total_bytes']*.05)))
+    if cuda:
+        resources.update(precision='fp32', share=False, wait_seconds=None, max_wait=None)
     request = RuntimeRequest(config['run_dir'], 'prediction', args.registry.resolve(strict=True),
                              config['run_dir'], resources, ResourceDemand(workspace_bytes=args.ram_bytes,
-                             cpu_slots=threads, allow_partial_cpu=True))
+                             cpu_slots=threads, allow_partial_cpu=True, gpu_count=int(cuda),
+                             local_batches=[1] if cuda else None))
     with ResourceSession(request) as session, SessionGuard(session.handle) as guard:
+        if cuda:
+            gpu, = session.allocation.gpus
+            if torch.cuda.is_initialized():
+                raise RuntimeError('准入前已初始化 CUDA，不能安全选择设备')
+            os.environ['CUDA_VISIBLE_DEVICES'] = gpu['uuid']
+            print(dict(gpu_uuid=gpu['uuid'], physical_index=gpu['index']), flush=True)
         actual = session.allocation.cpu_threads
         torch.set_num_threads(actual)
         session.handle.state.update(cpu_slots=actual, case_slots=1)
@@ -34,7 +45,7 @@ def admitted(args, run, config):
                         max_block_bytes=args.block_bytes, max_case_threads=actual)
         config.update(resource_handle=session.handle, resources=resources, preprocessing=settings,
                       technical=dict(roi_xyz=None))
-        print(dict(cpu_threads=actual, ram_bytes=session.capacity, device='cpu'), flush=True)
+        print(dict(cpu_threads=actual, ram_bytes=session.capacity, device=args.device), flush=True)
         yield guard
 
 
