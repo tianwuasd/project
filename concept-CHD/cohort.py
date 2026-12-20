@@ -41,11 +41,12 @@ def approved_features(labels, path):
 
 
 def cohort(args):
-    auxiliary = args.experiment == 'E2' and args.command in ('audit','train')
+    auxiliary = args.experiment == 'E2' and args.command in ('audit','train','evaluate')
     names = approved_features(args.labels, args.features) if auxiliary or args.experiment == 'E3' else []
     if not names and args.features:
         raise ValueError('当前入口不接受分割特征')
-    d = load_data(args.labels, args.run, names, args.coverage, train_targets=auxiliary)
+    d = load_data(args.labels, args.run, names, args.coverage, train_targets=auxiliary and args.command=='audit',
+                  hide_test=auxiliary and args.command=='train')
     stats = d['statistics']
     if stats.get('label_version') in ('2026-12-19_v2.0','2026-12-19_v2.1','2026-12-19_v2.2'):
         ordinary = stats['label_version']=='2026-12-19_v2.2'

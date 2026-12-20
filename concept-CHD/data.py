@@ -86,7 +86,7 @@ def _splits(cases, manifest, *, complete=False):
     return selected, split, dict(excluded)
 
 
-def _features(labels, features, ids, train, patient_weight, train_targets=False):
+def _features(labels, features, ids, train, patient_weight, train_targets=False, hidden=()):
     if not features:
         return torch.empty((len(ids), 0)), torch.empty((len(ids), 0)), torch.empty(0), torch.empty(0)
     if len(set(features)) != len(features) or any(key == "F257" or key not in {f"F{i:03d}" for i in range(1, 371)} for key in features):
@@ -97,7 +97,7 @@ def _features(labels, features, ids, train, patient_weight, train_targets=False)
         raise ValueError("连续特征白名单含不存在的列")
     values = []
     for i, scan_id in enumerate(ids):
-        if train_targets and not train[i]:
+        if (train_targets and not train[i]) or i in hidden:
             values.append([math.nan] * len(features))
             continue
         row = lookup[(scan_id,)]
@@ -173,7 +173,7 @@ def _v2_supervision(labels, spec, cases, selected, records, covered):
 
 
 def load_data(labels: Path, run: Path, features: list[str], coverage: Path | None = None,
-              *, train_targets=False) -> dict:
+              *, train_targets=False, hide_test=False) -> dict:
     labels = Path(labels)
     cases, _ = _rows(labels / "cases.csv")
     _index(cases, ["scan_id"], "扫描表")
@@ -301,7 +301,8 @@ def load_data(labels: Path, run: Path, features: list[str], coverage: Path | Non
     masks["YY"].fill_diagonal_(False)
     raw_m_valid = int(m_mask[train].sum())
     m_mask *= m_eligible
-    f, f_mask, mean, std = _features(labels, features, ids, train, patient_weight, train_targets)
+    hidden = {i for i, role in enumerate(split) if role == "test"} if hide_test else set()
+    f, f_mask, mean, std = _features(labels, features, ids, train, patient_weight, train_targets, hidden)
     supervision = {}
     prefix = 'positive' if ordinary else 'weak'
     type_field = prefix + '_training_types'

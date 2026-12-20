@@ -33,13 +33,13 @@ python -B run.py evaluate "${base[@]}" --experiment E2 --cache "$CACHE" --output
 python -B run.py evaluate "${e3[@]}" --automatic "$AUTOMATIC" --report "$REPORT3"
 ```
 
-E2 的 audit 和 train 传入 `--features volumes.csv`。编码共用上面的 CT 缓存命令；显式选择 `encode --experiment E2` 时也不传 `--features` 或 `--automatic`。E2 的 evaluate 不传这两个参数。`--aux-weight` 仅用于训练，默认 0.1，可设置有限正数，控制第一阶段辅助回归损失的权重。
+E2 的 audit 和 train 传入 `--features volumes.csv`。编码共用上面的 CT 缓存命令；显式选择 `encode --experiment E2` 时也不传 `--features` 或 `--automatic`。E2 的 evaluate 默认沿用项目 volumes.csv，可显式传训练时同一 `--features` 名单，禁止传 `--automatic`。训练和评价的 `--aux-weight` 必须一致，默认 0.1，可设置有限正数，控制第一阶段辅助回归损失的权重。
 
-v2.2 设定 `SPLIT_RUN="$LABELS/split.json"` 和 `COVERAGE="$LABELS/concept_CHD_assumed_coverage.csv"`。E2 分阶段训练和续训均需使用相同名单与辅助系数，评价从疾病检查点读取训练来源摘要。验证按数学概念宏平均 AP 选模，回归误差仅作为训练日志。
+v2.2 设定 `SPLIT_RUN="$LABELS/split.json"` 和 `COVERAGE="$LABELS/concept_CHD_assumed_coverage.csv"`。E2 分阶段训练和续训均需使用相同名单与辅助系数，训练及评价均核查训练和验证回归目标的来源。仅训练组计算标准化统计量，训练阶段屏蔽测试目标。评价使用概念最佳检查点的回归头计算测试回归误差，测量值不会进入 E2 预测输入。
 
 ## 输入合同
 
-- LABELS 指向 cases.csv、imaging_concepts.csv、mathematical_concepts.csv、disease_labels.csv、feature_dictionary.xlsx、Q3_agent_02_CC.csv、Q3_agent_02_CY.csv、Q3_agent_02_YY.csv 所在目录。E2 的 audit、train 和 E3 另需 auxiliary_features.csv。列名和顺序以 data.py 为准。SPLIT_RUN 是含 prepared.manifest.cases 的冻结划分 JSON。v2.2 训练 686 扫描、683 组，验证 128，测试 456。保留原验证、测试角色，新增扫描排除同组留出者及层数冲突。subject_group 是现有分组索引，跨来源同一性仍需审核。
+- LABELS 指向 cases.csv、imaging_concepts.csv、mathematical_concepts.csv、disease_labels.csv、feature_dictionary.xlsx、Q3_agent_02_CC.csv、Q3_agent_02_CY.csv、Q3_agent_02_YY.csv 所在目录。E2 的 audit、train、evaluate 和 E3 另需 auxiliary_features.csv。列名和顺序以 data.py 为准。SPLIT_RUN 是含 prepared.manifest.cases 的冻结划分 JSON。v2.2 训练 686 扫描、683 组，验证 128，测试 456。保留原验证、测试角色，新增扫描排除同组留出者及层数冲突。subject_group 是现有分组索引，跨来源同一性仍需审核。
 - IMAGES 的 CSV 表头为 `scan_id,path,sx,sy,sz,offset,orientation_checked,sha256`，扫描集合须与入组索引一致。逐行填写已核定为相同轴向和左右约定的三维 NIfTI 路径、XYZ 毫米间距、读取缩放后的强度偏移、人工核定标记 yes 和原文件 SHA-256。原 CHD1282 偏移填 1024，已经是 HU 才填 0。程序不猜测方向，不重复扣除偏移。参照[官方影像预处理](https://github.com/ibrahimethemhamamci/CT-CLIP/blob/main/scripts/data_inference_nii.py)，裁剪至 ±1000 HU、按 ZXY 重采样至 1.5/0.75/0.75 mm、除以 1000 后中心裁剪或填充到 240×480×480。需人工确认心脏覆盖。
 - 影像和文本各编码一次，冻结温度取训练尺度的倒数。缓存包含每扫描一个向量、text.pt 和最终 index.json，使用扫描顺序、提示词、文件摘要和编码来源校验。中断未完成的缓存不进入训练。三组必须复用同一份完整缓存。
 - v2.2 的 COVERAGE 记录研究假设覆盖范围。最终权重按同目录 disease_labels_weak_negative.csv 逐项核验。训练组 648 次扫描有疾病监督，明确阳性权重 1，普通未提及权重 0.2，三对互斥规则阴性权重 1，未知权重 0。规则阴性单独统计，不能当作临床确证。训练组缺少任一类的病种关闭。
@@ -50,7 +50,9 @@ v2.2 设定 `SPLIT_RUN="$LABELS/split.json"` 和 `COVERAGE="$LABELS/concept_CHD_
 
 1. 影像投影单位阵初始化，E3 数值和有效标记两块从零开始，等价于拼接后线性投影。每个概念的肯定、否定提示相似度差除以温度得到 s。概念传播后 r = s + 0.25 sigmoid(s) CC，p = sigmoid(r)。CC 及 YY 对角线关闭，只有允许边有可训练增量。默认允许通过质量审核且训练正负各至少五患者组的 M 传出，医学阳性目标可接收。原 CC、CY 先验可能全部被屏蔽，开放零边仍能学习。需要独立审核医学概念来源后才能扩大传播范围。
 2. 第一阶段优化投影和 CC，E2 另学习线性回归头 `F_hat = R P_v(v) + b`。辅助目标为训练组统计量标准化后的 F，按有效测量掩码和患者权重计算 Smooth L1，再乘 `--aux-weight`；梯度经过共享可训练的 P_v，冻结图像编码器保持不变。三组沿用 v2.2 监督：M 按列对患者加权掩码 BCE 求平均，English_GT 训练组 373 条普通阳性在 r 上独立归一化，系数 1.0。未知不补阴性。打印验证医学概念平均分以监测整体抬高。可用 --keep 0.01 在 CC 前约束语义偏移。--groups 指向已审核的 disease_id,concept_id,low,high,evidence CSV，按训练病组完整计算区间外平方损失，系数 0.1，与逐批方案分开计时。此模式需提供覆盖审核，按全批每轮一次更新。涉及诊断分组的结果仅作探索，未实现折外拟合，不据此宣称独立概念识别能力。
-3. 第二阶段恢复验证集 M 宏平均 AP 最优的概念参数并冻结。E2 停用辅助回归，第二阶段及预测的患者输入均仅为 CT；疾病层读取由 CT 得到的预测概念 p。仅学习 CY、YY 增量和疾病偏置。u = detach(p) CY + b，q = u + 0.25 sigmoid(u) YY。按病种对 q 计算加权 BCEWithLogits，以验证损失选择最佳状态。两个阶段分别在开放的非零先验边上施加 0.001 均方偏移惩罚。使用独立 AdamW、余弦学习率，默认每阶段最多 100 轮、批量 32、早停 15。计划参数尚未实测优化。
+3. 第二阶段恢复概念阶段的最佳参数并冻结。E2 停用辅助回归，第二阶段及预测的患者输入均仅为 CT；疾病层读取由 CT 得到的预测概念 p。仅学习 CY、YY 增量和疾病偏置。u = detach(p) CY + b，q = u + 0.25 sigmoid(u) YY。按病种对 q 计算加权 BCEWithLogits，以验证损失选择最佳状态。两个阶段分别在开放的非零先验边上施加 0.001 均方偏移惩罚。使用独立 AdamW、余弦学习率，默认每阶段最多 100 轮、批量 32、早停 15。计划参数尚未实测优化。
+
+   三组实验两阶段分别按全验证集总损失严格下降保存最佳检查点并早停。每轮结束后用同一份参数计算整组 train_loss 和 validation_loss，分项为 train_terms 和 validation_terms，更新期间的批平均值另记 update_batch_loss。概念阶段包含数学、医学、CC 正则及启用时的语义保持，疾病阶段包含加权 BCE 和 CY、YY 正则。病种资格由训练集固定，验证和测试不再次筛掉单类列。可选病组约束只用于训练更新，不纳入跨集合比较。测试核对两份最佳检查点的概念参数相同，报告 best_epochs、test_loss 和原指标，不参与选模。E2 概念阶段另计加权辅助回归损失。测试集不用于早停或选模。
 4. 输出目录须分组独立，单写者。每轮完成后替换本任务 latest，保存优化器、调度器、打乱生成器和更新计数，同配置加 --resume 从上轮完成处继续。验证只用于选模。保持相同源码、训练设置、输入与缓存，评价时重复所用非默认参数。两阶段可单独调用，也可直接使用 --phase both。
 5. 评价 JSON 保存 s0、s、r、p、关系矩阵、疾病偏置、初始 logits 和启用病种分数。每个概念对初始疾病分数的贡献为 p_i CY_ij，后续疾病贡献为 0.25 sigmoid(u_i) YY_ij。该分解不代表因果。数学概念以规则为参考，疾病指标只表示与诊断记录的一致性。涉及患者的输出不得公开。
 

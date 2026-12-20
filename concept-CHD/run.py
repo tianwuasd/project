@@ -52,8 +52,8 @@ def parser():
         c.add_argument('--patience', type=int, default=15)
         c.add_argument('--lr', type=float, default=.001)
         c.add_argument('--seed', type=int, default=42)
+        c.add_argument('--aux-weight', type=float, help='E2 第一阶段辅助回归系数，默认 0.1')
         if mode == 'train':
-            c.add_argument('--aux-weight', type=float, help='E2 第一阶段辅助回归系数，默认 0.1')
             c.add_argument('--phase', choices=('concept','disease','both'), default='both')
             c.add_argument('--resume', action='store_true')
         else:
@@ -216,7 +216,7 @@ def options(argv=None):
     if a.command=='encode' and a.resume_cache is not None:
         if a.experiment!='E1' or a.verify_pair or len(a.resume_cache)!=64 or len(bytes.fromhex(a.resume_cache))!=32:
             raise ValueError('续接须提供完整来源摘要，且不能与两例验证共用')
-    if a.command == 'train':
+    if a.command in ('train','evaluate'):
         if a.experiment == 'E2':
             if a.aux_weight is None:
                 a.aux_weight = .1
@@ -225,8 +225,10 @@ def options(argv=None):
         elif a.aux_weight is not None:
             raise ValueError('--aux-weight 仅用于 E2')
     if a.experiment == 'E2':
-        if (a.command in ('train','audit')) != (a.features is not None):
-            raise ValueError('E2 仅在审计和训练时需要 --features')
+        if a.command=='evaluate' and a.features is None:
+            a.features = Path(__file__).with_name('volumes.csv')
+        if (a.command in ('train','audit','evaluate')) != (a.features is not None):
+            raise ValueError('E2 审计、训练和评价需要 --features')
         if getattr(a, 'automatic', None) is not None:
             raise ValueError('E2 预测只使用 CT')
     return a

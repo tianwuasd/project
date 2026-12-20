@@ -45,7 +45,7 @@ def weak_bce(logits, weak, patient_weight):
     return None
 
 
-def stage1(model, out, batch, weak_weight=0.1, reg=0.001, keep=0.0):
+def stage1(relations, out, batch, weak_weight=0.1, reg=0.001, keep=0.0, *, parts=None):
     for coefficient in (weak_weight, reg, keep):
         _coefficient(coefficient)
     r, patient_weight = out["r"], batch["patient_weight"]
@@ -61,16 +61,23 @@ def stage1(model, out, batch, weak_weight=0.1, reg=0.001, keep=0.0):
         terms.append(weak_weight * positive)
     if not terms:
         return None
-    loss = sum(terms) + reg * model.penalty("CC")
+    penalty = reg * relations["CC"].penalty()
+    loss = sum(terms) + penalty
+    if parts is not None:
+        parts.update(mathematical=mathematical, medical=None if positive is None else weak_weight * positive,
+                     regularization=penalty)
     if keep > 0:
         values = (out["s"][:, :134] - out["s0"][:, :134].detach()).square()
         weights = (1 - weak) * patient_weight[:, None]
         if weights.sum() > 0:
-            loss = loss + keep * (values * weights).sum() / weights.sum()
+            retained = keep * (values * weights).sum() / weights.sum()
+            loss = loss + retained
+            if parts is not None:
+                parts["keep"] = retained
     return loss
 
 
-def stage2(model, q, batch, reg=0.001):
+def stage2(relations, q, batch, reg=0.001, *, parts=None):
     _coefficient(reg)
     if q.ndim != 2 or q.shape[1] != 21:
         raise ValueError("疾病损失需要21列疾病logits")
@@ -78,7 +85,10 @@ def stage2(model, q, batch, reg=0.001):
     data = _columns(q, batch["y"], batch["y_weight"], batch["patient_weight"])
     if data is None:
         return None
-    return data + reg * (model.penalty("CY") + model.penalty("YY"))
+    penalty = reg * (relations["CY"].penalty() + relations["YY"].penalty())
+    if parts is not None:
+        parts.update(disease=data, regularization=penalty)
+    return data + penalty
 
 
 def auxiliary_loss(prediction, batch):

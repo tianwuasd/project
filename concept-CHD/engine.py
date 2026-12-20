@@ -25,10 +25,10 @@ class Pipeline(nn.Module):
         return out
 
 
-def predict_batch(forward, batch, experiment, disease, *, training=False):
+def predict_batch(forward, batch, experiment, disease, *, regress=False):
     # 2026-12-19 先心代码助手1-2：E2 的测量值只交给损失函数。
     f, mask = (batch['f'], batch['f_mask']) if experiment == 'E3' else (None, None)
-    return forward(batch['v'], f, mask, disease, training and not disease and experiment == 'E2')
+    return forward(batch['v'], f, mask, disease, regress and not disease and experiment == 'E2')
 
 
 def select(batch, indices):
@@ -67,12 +67,8 @@ def save(path, payload):
     os.replace(pending, path)
 
 
-def restore(path, model, identity, concepts_only=False, *, e2_evaluation=False):
+def restore(path, model, identity, concepts_only=False):
     state = torch.load(path, map_location='cpu', weights_only=True)
-    if e2_evaluation:
-        if state['phase'] != 2:
-            raise ValueError('E2 评价需要疾病阶段检查点')
-        identity = signature([identity, state['auxiliary']])
     if state['identity'] != identity:
         raise ValueError('输入、源码、监督、特征或训练参数变化，请使用独立输出目录')
     if concepts_only:
@@ -88,6 +84,33 @@ def restore(path, model, identity, concepts_only=False, *, e2_evaluation=False):
     return state
 
 
+# 2026-12-20 先心代码助手1-2，三组按固定训练资格整组核算，保留原优化批次。
+def supervised(args, d, relations, out, batch, disease, parts=None):
+    if disease:
+        return losses.stage2(relations, out['q'], batch, parts=parts)
+    total = losses.stage1(relations, out, batch, weak_weight=d['statistics'].get('medical_positive_weight', .1),
+                          keep=args.keep, parts=parts)
+    if args.experiment == 'E2':
+        aux = losses.auxiliary_loss(out['f_hat'], batch)
+        if aux is not None:
+            extra = args.aux_weight * aux
+            total = extra if total is None else total + extra
+            if parts is not None:
+                parts['auxiliary'] = extra
+    return total
+
+
+@torch.no_grad()
+def loss_report(args, d, relations, out, batch, disease):
+    parts = {}
+    total = supervised(args, d, relations, out, batch, disease, parts)
+    if not disease and args.experiment=='E2' and 'auxiliary' not in parts:
+        raise ValueError('整组缺少有效辅助回归目标')
+    if total is None or not torch.isfinite(total):
+        raise ValueError('整组无有效监督或损失非有限')
+    return dict(total=float(total), **{k:float(v) if v is not None else None for k,v in parts.items()})
+
+
 def fit(args, d, model, forward, directory, identity, phase, intervals, concept_id):
     disease = phase == 2
     if disease:
@@ -99,16 +122,14 @@ def fit(args, d, model, forward, directory, identity, phase, intervals, concept_
     train, val = [select(d['batch'], [i for i, s in enumerate(d['split']) if s == split])
                   for split in ('train','validation')]
     if disease:
-        for part in (train, val):
-            if not double_class(part).any():
-                raise ValueError('疾病训练与验证均需经审核的双类记录')
-        val['y_weight'] *= double_class(val)
+        if not double_class(train).any():
+            raise ValueError('疾病训练需要经审核的双类记录')
         train = select(train, train['y_weight'].any(1))
     opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],
                             lr=args.lr, weight_decay=1e-4)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
     generator = torch.Generator().manual_seed(args.seed + phase)
-    start, stale, record, updates = 0, 0, -math.inf, 0
+    start, stale, record, updates = 0, 0, math.inf, 0
     if latest.exists():
         if not args.resume:
             raise FileExistsError(latest)
@@ -134,23 +155,12 @@ def fit(args, d, model, forward, directory, identity, phase, intervals, concept_
         t = time.monotonic()
         batches = [slice(None)] if use_groups else torch.randperm(n, generator=generator).split(args.batch)
         total, steps = 0., 0
-        aux_total, aux_steps = 0., 0
         for idx in batches:
             b = select(train, idx)
             opt.zero_grad(set_to_none=True)
-            out = predict_batch(forward, b, args.experiment, disease, training=True)
-            if disease:
-                loss = losses.stage2(model, out['q'], b)
-            else:
-                loss = losses.stage1(model, out, b, weak_weight=d['statistics'].get('medical_positive_weight', .1),
-                                     keep=args.keep)
-                if args.experiment == 'E2':
-                    aux = losses.auxiliary_loss(out['f_hat'], b)
-                    if aux is not None:
-                        aux_total += float(aux.detach())
-                        aux_steps += 1
-                        extra = args.aux_weight * aux
-                        loss = extra if loss is None else loss + extra
+            out = predict_batch(forward, b, args.experiment, disease, regress=True)
+            loss = supervised(args, d, model.relations, out, b, disease)
+            if not disease:
                 if use_groups:
                     group = losses.population_loss(out['p'], b['patient_weight'], intervals)
                     if group is not None:
@@ -168,42 +178,40 @@ def fit(args, d, model, forward, directory, identity, phase, intervals, concept_
             raise ValueError('训练没有有效监督')
         updates += steps
         schedule.step()
+        model.eval()
         with torch.no_grad():
-            out = predict_batch(forward, val, args.experiment, disease)
-            if disease:
-                score = -float(losses.stage2(model, out['q'], val, reg=0))
-            else:
-                stats = metrics(val, out['p'][:,134:], d['concepts'][134:], 'm')
-                ap = [r['ap'] for r in stats.values() if 'ap' in r]
-                if not ap:
-                    raise ValueError('没有合格的验证概念')
-                score = sum(ap)/len(ap)
-        if not math.isfinite(score):
-            raise FloatingPointError('验证得分非有限')
-        improved = score > record
+            out = predict_batch(forward, val, args.experiment, disease, regress=True)
+            validation = loss_report(args, d, model.relations, out, val, disease)
+            current = predict_batch(forward, train, args.experiment, disease, regress=True)
+            training = loss_report(args, d, model.relations, current, train, disease)
+        model.train()
+        if disease:
+            model.freeze_concepts()
+        score = validation['total']
+        improved = score < record
         stale = 0 if improved else stale+1
-        record = max(record, score)
+        if improved:
+            record = score
         state = dict(identity=identity, phase=phase, epoch=epoch, stale=stale, updates=updates,
                      model=model.state_dict(), optimizer=opt.state_dict(), generator=generator.get_state(),
                      schedule=schedule.state_dict(), best=record, is_best=improved,
                      features=d['statistics']['features'], mean=d['mean'], std=d['std'])
+        state.update(selection='min_validation_loss', train_terms=training, validation_terms=validation)
         if args.experiment == 'E2':
             state['auxiliary'] = d['auxiliary']
-            if not disease and not aux_steps:
-                raise ValueError('E2 本轮缺少有效回归目标')
         save(latest, state)
         if improved:
             save(best, state)
-        print(json.dumps(dict(phase=name, epoch=epoch, updates=updates, train_loss=total/steps,
-                              **({'aux_loss':aux_total/aux_steps,'aux_weight':args.aux_weight} if aux_steps else {}),
-                              validation_score=score, best=record, elapsed=time.monotonic()-t,
+        print(json.dumps(dict(phase=name, epoch=epoch, updates=updates, train_loss=training['total'],
+                              validation_loss=score, update_batch_loss=total/steps, train_terms=training,
+                              validation_terms=validation, selection=state['selection'],
+                              best=record, elapsed=time.monotonic()-t,
                               c_mean=out['p'][:,:134].mean().item())), flush=True)
 
 
 @torch.no_grad()
-def evaluate(args, d, model, forward, identity):
-    state = restore(args.output / 'disease-best.pt', model, identity, e2_evaluation=args.experiment=='E2')
-    model.freeze_concepts()
+def evaluate(args, d, model, forward, identity, concept_id):
+    concept = restore(args.output / 'concept-best.pt', model, concept_id, concepts_only=True)
     model.eval()
     rows = [i for i, role in enumerate(d['split']) if role == 'test']
     failed = []
@@ -214,6 +222,17 @@ def evaluate(args, d, model, forward, identity):
     elif args.automatic:
         raise ValueError('E1、E2 只接受影像')
     b = select(d['batch'], rows)
+    first = predict_batch(forward, b, args.experiment, False, regress=True)
+    concept_loss = loss_report(args,d,model.relations,first,b,False)
+    model.freeze_concepts()
+    state = restore(args.output / 'disease-best.pt', model, identity)
+    for phase, saved in enumerate((concept, state), 1):
+        if (saved['phase']!=phase or not saved['is_best'] or saved['selection']!='min_validation_loss'
+                or saved['best']!=saved['validation_terms']['total']):
+            raise ValueError('需要两个阶段按验证损失保存的最佳检查点')
+    for key, value in state['model'].items():
+        if not key.startswith(('relations.CY.', 'relations.YY.', 'b_Y')) and not torch.equal(value, concept['model'][key]):
+            raise ValueError('疾病检查点未沿用同一份冻结概念参数')
     out = predict_batch(forward, b, args.experiment, True)
     names = d['diseases']
     active = d['statistics']['eligible_diseases']
@@ -228,6 +247,8 @@ def evaluate(args, d, model, forward, identity):
                    bias=model.b_Y.tolist(), initial_disease_logits=u.tolist(),
                    scores={names[j]:out['q'][:,j].sigmoid().tolist() for j in range(21) if names[j] in active},
                    **{k:out[k].tolist() for k in ('s','p','r','s0')})
+    results['test_loss'] = {'concept':concept_loss, 'disease':loss_report(args,d,model.relations,out,b,True)}
+    results['best_epochs'] = dict(concept=concept['epoch'], disease=state['epoch'])
     payload = json.dumps(results, allow_nan=False)
     with args.report.open('x', encoding='utf8') as f:
         f.write(payload)
@@ -249,11 +270,11 @@ def execute(args, d, devices):
     files += sorted(Path(__file__).parent.glob('*.py'))
     concept_id = signature([recipe, d['cache_id'], [digest(f) if f else None for f in files]])
     identity = signature([concept_id, digest(args.coverage) if args.coverage else None])
-    if e2 and args.command == 'train':
-        # 恢复时重新核对训练目标；评价时只需检查点内的训练来源摘要。
+    if e2:
+        supervised_rows = [i for i, role in enumerate(d['split']) if role in ('train','validation')]
         aux = dict(weight=args.aux_weight, columns=d['statistics']['features'],
                    whitelist=digest(args.features), targets=signature([
-                       d['batch']['f'].tolist(), d['batch']['f_mask'].tolist(),
+                       d['batch']['f'][supervised_rows].tolist(), d['batch']['f_mask'][supervised_rows].tolist(),
                        d['mean'].tolist(), d['std'].tolist()]))
         d['auxiliary'] = aux
         concept_id, identity = signature([concept_id, aux]), signature([identity, aux])
@@ -266,7 +287,7 @@ def execute(args, d, devices):
         net = nn.DataParallel(net, device_ids=[torch.device(k).index for k in devices])
     d['batch'] = {k:v.to(devices[0]) for k,v in d['batch'].items()}
     if args.command == 'evaluate':
-        evaluate(args, d, model, net, identity)
+        evaluate(args, d, model, net, identity, concept_id)
         return
     if args.phase != 'concept' and not d['statistics']['eligible_diseases']:
         raise ValueError('需补充疾病覆盖审核记录，概念训练可用 --phase concept')
