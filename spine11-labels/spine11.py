@@ -207,6 +207,15 @@ def prepare(args):
     return started, cpu_start, reference, affine, read_label, heart, ct
 
 
+# 2026-12-20 先心代码助手1-2，区分模型未检出和心脏优先规则造成的全重叠。
+def spine_status(added, overlap):
+    if any(type(n) is not int or n < 0 for n in (added, overlap)):
+        raise ValueError('椎骨体素计数无效')
+    if added:
+        return 'merged'
+    return 'fully_overlapped' if overlap else 'not_detected'
+
+
 def predict(args, prepared, guard=None):
     import numpy as np
     import nibabel as nib
@@ -251,11 +260,11 @@ def predict(args, prepared, guard=None):
     total = int(np.count_nonzero(spine))
     np.logical_and(spine, heart == 0, out=spine)
     added = int(np.count_nonzero(spine))
-    if not added:
-        raise ValueError('没有独立椎骨区域，需复核来源')
-    if not heart.flags.writeable:
-        heart = heart.copy()
-    heart[spine] = 11
+    status = spine_status(added, total-added)
+    if added:
+        if not heart.flags.writeable:
+            heart = heart.copy()
+        heart[spine] = 11
     del spine
     if args.geometry == 'chd1282-author-ras':
         np.testing.assert_array_equal(np.where(heart == 11, 0, heart), read_label(args.heart, 10))
@@ -276,7 +285,10 @@ def predict(args, prepared, guard=None):
                                                         mtime=0, compresslevel=3) as compressed:
         output.to_file_map({'image':nib.FileHolder(fileobj=compressed)})
     np.testing.assert_array_equal(read_label(args.output, 11), heart)
+    if not added:
+        np.testing.assert_array_equal(heart, read_label(args.heart, 10))
     record = dict(geometry=args.geometry, working_affine=affine.tolist(),
+                          spine_status=status, detected_voxels=total, needs_review=not added,
                           heart_priority_overlap=total-added, vertebrae_voxels=added,
                           spine_sha256=spine_sha, reference_equal=True if args.reference_label else None,
                           image_sha256=args.image_sha256, heart_sha256=args.heart_sha256,
@@ -343,7 +355,9 @@ def batch(args, guard):
 
     # 提前读取只使用本次分配的余量。队列不足时主线程直接处理当前病例。
     pending = deque()
+    review = {'not_detected': [], 'fully_overlapped': []}
     with ExitStack() as leases, ThreadPoolExecutor(max(1,slots), thread_name_prefix='spine-input') as pool:
+        review_file = None
         def fill(start):
             while len(pending) < slots and start+len(pending) < len(cases):
                 upcoming = cases[start+len(pending)][0]
@@ -365,22 +379,58 @@ def batch(args, guard):
             else:
                 prepared = prepare(case)
             fill(i+1)
-            if receipt.exists():
+            reused = receipt.exists()
+            if reused:
                 saved = json.loads(receipt.read_text(encoding='utf8'))
-                if saved['contract'] != contract or sha(case.output) != saved['result']['output_sha256']:
+                record = saved['result']
+                if (saved['contract'] != contract or sha(case.output) != record['output_sha256']
+                        or record['image_sha256'] != case.image_sha256 or record['heart_sha256'] != case.heart_sha256
+                        or record['geometry'] != case.geometry or record['working_affine'] != prepared[3].tolist()
+                        or record['reused_spine'] is not False):
                     raise ValueError('既有十一类标签来源或摘要不一致')
                 result = prepared[4](case.output, 11)
                 original = prepared[5]
+                added, overlap = record['vertebrae_voxels'], record['heart_priority_overlap']
+                status = spine_status(added, overlap)
+                fields = {'spine_status','detected_voxels','needs_review'}
+                # 旧版只会保存新增体素大于零的结果。缺少新版状态的空收据一律拒绝。
+                if not added or fields.intersection(record):
+                    if (record.get('spine_status') != status or record.get('needs_review') is not (added == 0)
+                            or record.get('detected_voxels') != added + overlap):
+                        raise ValueError('收据缺少有效的椎骨检出状态')
                 if (not np.array_equal(np.where(result==11,0,result), original)
-                        or np.count_nonzero(result==11) != saved['result']['vertebrae_voxels']):
+                        or np.count_nonzero(result==11) != added or overlap > np.count_nonzero(original)):
                     raise ValueError('心脏原件或椎骨数量不一致')
+                if not added:
+                    np.testing.assert_array_equal(result, original)
+                    empty_sha = hashlib.sha256()
+                    for start in range(0, result.size, 1048576):
+                        empty_sha.update(bytes(min(1048576, result.size-start)))
+                    if (record['spine_sha256'] == empty_sha.hexdigest()) != (status == 'not_detected'):
+                        raise ValueError('空掩膜摘要与椎骨检出状态不一致')
                 del original, result
-                print(json.dumps(dict(index=i, reused=True)), flush=True)
+                print(json.dumps(dict(index=i, reused=True, spine_status=status)), flush=True)
             else:
                 record = predict(case, prepared, guard)
+                status = record['spine_status']
                 with receipt.open('x',encoding='utf8') as stream:
                     json.dump(dict(contract=contract,result=record),stream,allow_nan=False)
+            if status != 'merged':
+                review[status].append(case.output.name)
+                line = json.dumps(dict(event='spine_review', index=i, output=case.output.name,
+                                       receipt=receipt.name, status=status, reused=reused,
+                                       detected_voxels=record['detected_voxels'], output_sha256=record['output_sha256']))
+                if review_file is None:
+                    review_file = leases.enter_context((args.work/'spine-review.jsonl').open('xb'))
+                data = (line+'\n').encode('utf8')
+                if review_file.tell()+len(data) > 2*1024**2:
+                    raise ValueError('复核清单超出2 MiB，保留已完成的收据')
+                review_file.write(data)
+                review_file.flush()
+                print(line, flush=True)
             del prepared
+    print(json.dumps(dict(event='spine_summary', cases=len(cases),
+                          merged=len(cases)-sum(map(len,review.values())), review=review)), flush=True)
 
 
 if __name__ == '__main__':
