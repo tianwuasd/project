@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 import losses
+from classification import summarize
 from cohort import automatic, population, read_cache, signature
 from encoding_ct import digest
 from model import ConceptModel
@@ -249,6 +250,15 @@ def evaluate(args, d, model, forward, identity, concept_id):
                    **{k:out[k].tolist() for k in ('s','p','r','s0')})
     results['test_loss'] = {'concept':concept_loss, 'disease':loss_report(args,d,model.relations,out,b,True)}
     results['best_epochs'] = dict(concept=concept['epoch'], disease=state['epoch'])
+    results['classification'] = {}
+    for key, target, mask, axis, probabilities in (
+            ('mathematical','m','m_mask',d['concepts'][134:],out['p'][:,134:]),
+            ('record_agreement','y','y_weight',names,out['q'].sigmoid())):
+        columns = {}
+        for j, name in enumerate(axis):
+            valid = b[mask][:,j] > 0
+            columns[name] = zip(b[target][valid,j].tolist(), probabilities[valid,j].tolist())
+        results['classification'][key] = summarize(columns)
     payload = json.dumps(results, allow_nan=False)
     with args.report.open('x', encoding='utf8') as f:
         f.write(payload)
