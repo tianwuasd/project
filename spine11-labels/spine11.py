@@ -33,7 +33,7 @@ def arguments():
     parser.add_argument('--image-sha256')
     parser.add_argument('--heart-sha256')
     parser.add_argument('--spacing-xyz', type=float, nargs=3)
-    parser.add_argument('--geometry', choices=('imagechd-author-lps','chd1282-native'), required=True)
+    parser.add_argument('--geometry', choices=('imagechd-author-lps','chd1282-native','chd1282-author-ras'), required=True)
     parser.add_argument('--reader-domain', choices=('hu','hu-plus-1024'), required=True)
     parser.add_argument('--threads', required=True, type=int)
     parser.add_argument('--binary-spine', type=Path, help='同例原网格椎骨二值标签，提供时不调用模型')
@@ -46,6 +46,8 @@ def arguments():
     parser.add_argument('--reference-label', type=Path, help='同例串行十一类标签')
     parser.add_argument('--reference-spine-sha256', help='同例串行合并前椎骨二值数组摘要')
     args = parser.parse_args()
+    if args.geometry == 'chd1282-author-ras' and (not args.manifest or args.reader_domain != 'hu-plus-1024'):
+        parser.error('作者间距模式要求已核清单和 HU 加 1024 的读取域')
     keys = ('image','heart','output','spacing_xyz','image_sha256','heart_sha256')
     if args.manifest:
         if any(getattr(args,k) is not None for k in keys) or args.binary_spine or args.reference_label:
@@ -153,6 +155,7 @@ def prepare(args):
     import numpy as np
     import nibabel as nib
     image = nib.load(args.image)
+    reference = image
     spacing = np.array(args.spacing_xyz)
     if (len(image.shape) != 3 or not np.isfinite(spacing).all() or np.any(spacing <= 0)):
         raise ValueError('要求三维原图和经核定的毫米间距')
@@ -160,6 +163,18 @@ def prepare(args):
         if args.reader_domain != 'hu-plus-1024' or (image.dataobj.slope, image.dataobj.inter) != (1.,0.):
             raise ValueError('ImageCHD 强度域或读取缩放与合同不符')
         affine = np.diag([-spacing[0], -spacing[1], spacing[2], 1.])
+    elif args.geometry == 'chd1282-author-ras':
+        # 作者按相同数组索引标注，推理使用作者毫米间距，输出保留原标签网格。
+        reference = nib.load(args.heart)
+        for volume, origin in ((image, args.image_origin), (reference, args.label_origin)):
+            expected = np.eye(4)
+            expected[:3, 3] = origin
+            if (volume.shape != tuple(args.shape_xyz)
+                    or volume.header.get_xyzt_units()[0] != 'unknown'
+                    or not np.array_equal(volume.affine, expected)
+                    or (volume.dataobj.slope, volume.dataobj.inter) != (1., 0.)):
+                raise ValueError('原始数组网格、单位或读取缩放与来源记录不符')
+        affine = np.diag([*spacing, 1.])
     else:
         affine = image.affine.copy()
         if (image.header.get_xyzt_units()[0] != 'mm' or not np.isfinite(affine).all()
@@ -168,7 +183,7 @@ def prepare(args):
 
     def read_label(path, maximum):
         label = nib.load(path)
-        if label.shape != image.shape or not np.allclose(label.affine, image.affine, atol=1e-5, rtol=0):
+        if label.shape != reference.shape or not np.allclose(label.affine, reference.affine, atol=1e-5, rtol=0):
             raise ValueError('标签尺寸或方向与原图不一致')
         a = np.asanyarray(label.dataobj)
         if a.dtype.kind in 'ui':
@@ -189,7 +204,16 @@ def prepare(args):
             raise ValueError('原图包含非有限值')
         ct = nib.Nifti1Image(hu, affine)
         ct.header.set_xyzt_units('mm')
-    return started, cpu_start, image, affine, read_label, heart, ct
+    return started, cpu_start, reference, affine, read_label, heart, ct
+
+
+# 2026-12-20 先心代码助手1-2，区分模型未检出和心脏优先规则造成的全重叠。
+def spine_status(added, overlap):
+    if any(type(n) is not int or n < 0 for n in (added, overlap)):
+        raise ValueError('椎骨体素计数无效')
+    if added:
+        return 'merged'
+    return 'fully_overlapped' if overlap else 'not_detected'
 
 
 def predict(args, prepared, guard=None):
@@ -236,12 +260,14 @@ def predict(args, prepared, guard=None):
     total = int(np.count_nonzero(spine))
     np.logical_and(spine, heart == 0, out=spine)
     added = int(np.count_nonzero(spine))
-    if not added:
-        raise ValueError('没有独立椎骨区域，需复核来源')
-    if not heart.flags.writeable:
-        heart = heart.copy()
-    heart[spine] = 11
+    status = spine_status(added, total-added)
+    if added:
+        if not heart.flags.writeable:
+            heart = heart.copy()
+        heart[spine] = 11
     del spine
+    if args.geometry == 'chd1282-author-ras':
+        np.testing.assert_array_equal(np.where(heart == 11, 0, heart), read_label(args.heart, 10))
     if args.reference_label:
         if spine_sha != args.reference_spine_sha256:
             raise ValueError('合并前椎骨掩膜与串行基准不同')
@@ -259,7 +285,10 @@ def predict(args, prepared, guard=None):
                                                         mtime=0, compresslevel=3) as compressed:
         output.to_file_map({'image':nib.FileHolder(fileobj=compressed)})
     np.testing.assert_array_equal(read_label(args.output, 11), heart)
+    if not added:
+        np.testing.assert_array_equal(heart, read_label(args.heart, 10))
     record = dict(geometry=args.geometry, working_affine=affine.tolist(),
+                          spine_status=status, detected_voxels=total, needs_review=not added,
                           heart_priority_overlap=total-added, vertebrae_voxels=added,
                           spine_sha256=spine_sha, reference_equal=True if args.reference_label else None,
                           image_sha256=args.image_sha256, heart_sha256=args.heart_sha256,
@@ -285,14 +314,30 @@ def batch(args, guard):
                                         for p in weights]).encode()).hexdigest()
     slots = min(args.prefetch, args.threads-1, len(rows)) if len(rows)>1 else 0
     cases, seen = [], set()
+    fields = {'image','heart','output','image_sha256','heart_sha256','spacing_xyz'}
+    if args.geometry == 'chd1282-author-ras':
+        fields.update(('shape_xyz','image_origin','label_origin','scan_id'))
     for row in rows:
-        if set(row) != {'image','heart','output','image_sha256','heart_sha256','spacing_xyz'}:
+        if set(row) != fields:
             raise ValueError('清单字段错误')
         case = copy(args)
         case.threads -= slots
         case.image, case.heart, case.output = (Path(row[k]) for k in ('image','heart','output'))
         case.image_sha256, case.heart_sha256 = row['image_sha256'], row['heart_sha256']
         case.spacing_xyz = row['spacing_xyz']
+        if args.geometry == 'chd1282-author-ras':
+            key = case.image.name.removesuffix('_image.nii.gz')
+            scan = 'CHD_' + hashlib.sha256(key.encode()).hexdigest()[:16]
+            if (not key or case.image.name != key + '_image.nii.gz'
+                    or case.heart.name != key + '_label.nii.gz'
+                    or row['scan_id'] != scan or case.output.name != scan + '.nii.gz'
+                    or len(row['shape_xyz']) != 3
+                    or not all(type(n) is int and n > 0 for n in row['shape_xyz'])
+                    or not all(type(s) in (int, float) for s in case.spacing_xyz)
+                    or any(row[k] not in ([0,0,0], [1,1,1]) for k in ('image_origin','label_origin'))):
+                raise ValueError('作者清单病例、形状、原点或路径不匹配')
+            case.shape_xyz = row['shape_xyz']
+            case.image_origin, case.label_origin = row['image_origin'], row['label_origin']
         if (not all(p.is_absolute() for p in (case.image, case.heart, case.output))
                 or not case.output.name.endswith('.nii.gz') or len(case.spacing_xyz) != 3
                 or case.output.is_symlink() or not case.output.parent.is_dir()):
@@ -310,7 +355,9 @@ def batch(args, guard):
 
     # 提前读取只使用本次分配的余量。队列不足时主线程直接处理当前病例。
     pending = deque()
+    review = {'not_detected': [], 'fully_overlapped': []}
     with ExitStack() as leases, ThreadPoolExecutor(max(1,slots), thread_name_prefix='spine-input') as pool:
+        review_file = None
         def fill(start):
             while len(pending) < slots and start+len(pending) < len(cases):
                 upcoming = cases[start+len(pending)][0]
@@ -332,22 +379,58 @@ def batch(args, guard):
             else:
                 prepared = prepare(case)
             fill(i+1)
-            if receipt.exists():
+            reused = receipt.exists()
+            if reused:
                 saved = json.loads(receipt.read_text(encoding='utf8'))
-                if saved['contract'] != contract or sha(case.output) != saved['result']['output_sha256']:
+                record = saved['result']
+                if (saved['contract'] != contract or sha(case.output) != record['output_sha256']
+                        or record['image_sha256'] != case.image_sha256 or record['heart_sha256'] != case.heart_sha256
+                        or record['geometry'] != case.geometry or record['working_affine'] != prepared[3].tolist()
+                        or record['reused_spine'] is not False):
                     raise ValueError('既有十一类标签来源或摘要不一致')
                 result = prepared[4](case.output, 11)
                 original = prepared[5]
+                added, overlap = record['vertebrae_voxels'], record['heart_priority_overlap']
+                status = spine_status(added, overlap)
+                fields = {'spine_status','detected_voxels','needs_review'}
+                # 旧版只会保存新增体素大于零的结果。缺少新版状态的空收据一律拒绝。
+                if not added or fields.intersection(record):
+                    if (record.get('spine_status') != status or record.get('needs_review') is not (added == 0)
+                            or record.get('detected_voxels') != added + overlap):
+                        raise ValueError('收据缺少有效的椎骨检出状态')
                 if (not np.array_equal(np.where(result==11,0,result), original)
-                        or np.count_nonzero(result==11) != saved['result']['vertebrae_voxels']):
+                        or np.count_nonzero(result==11) != added or overlap > np.count_nonzero(original)):
                     raise ValueError('心脏原件或椎骨数量不一致')
+                if not added:
+                    np.testing.assert_array_equal(result, original)
+                    empty_sha = hashlib.sha256()
+                    for start in range(0, result.size, 1048576):
+                        empty_sha.update(bytes(min(1048576, result.size-start)))
+                    if (record['spine_sha256'] == empty_sha.hexdigest()) != (status == 'not_detected'):
+                        raise ValueError('空掩膜摘要与椎骨检出状态不一致')
                 del original, result
-                print(json.dumps(dict(index=i, reused=True)), flush=True)
+                print(json.dumps(dict(index=i, reused=True, spine_status=status)), flush=True)
             else:
                 record = predict(case, prepared, guard)
+                status = record['spine_status']
                 with receipt.open('x',encoding='utf8') as stream:
                     json.dump(dict(contract=contract,result=record),stream,allow_nan=False)
+            if status != 'merged':
+                review[status].append(case.output.name)
+                line = json.dumps(dict(event='spine_review', index=i, output=case.output.name,
+                                       receipt=receipt.name, status=status, reused=reused,
+                                       detected_voxels=record['detected_voxels'], output_sha256=record['output_sha256']))
+                if review_file is None:
+                    review_file = leases.enter_context((args.work/'spine-review.jsonl').open('xb'))
+                data = (line+'\n').encode('utf8')
+                if review_file.tell()+len(data) > 2*1024**2:
+                    raise ValueError('复核清单超出2 MiB，保留已完成的收据')
+                review_file.write(data)
+                review_file.flush()
+                print(line, flush=True)
             del prepared
+    print(json.dumps(dict(event='spine_summary', cases=len(cases),
+                          merged=len(cases)-sum(map(len,review.values())), review=review)), flush=True)
 
 
 if __name__ == '__main__':
