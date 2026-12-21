@@ -75,6 +75,8 @@ def resource_spec(config,prepared,stage):
     if 'q3' in config:
         from .contracts import numerical_settings
         value['numerical_policy'] = numerical_settings(config)
+        if config['q3'].get('local_mode')=='region_refinement':
+            value['region_protocol'] = ('region-192-v1',config['q3']['refinement_scope'])
     return value
 
 

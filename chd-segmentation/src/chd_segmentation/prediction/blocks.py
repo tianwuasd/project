@@ -113,7 +113,7 @@ def window_probabilities(image, model, patch, classes, options, device, workspac
     return sums[(slice(None), *crop)]
 
 
-def restore_blocks(probabilities, entry, workspace):
+def restore_blocks(probabilities, entry, workspace, *, output_name='native'):
     plan, props = entry['source_plan'], entry['properties']
     shape = tuple(map(int, props['shape_after_cropping_and_before_resampling']))
     forward, backward = plan['transpose_forward'], plan['transpose_backward']
@@ -121,7 +121,7 @@ def restore_blocks(probabilities, entry, workspace):
     native_spacing = np.asarray(entry['spacing_xyz'])[::-1][forward]
     separate, axis = determine_do_sep_z_and_axis(None, current, native_spacing)
     workspace.check_disk(math.prod(entry['source_shape_xyz']))
-    result = workspace.create('native', entry['source_shape_xyz'], np.uint8, fortran=True)
+    result = workspace.create(output_name, entry['source_shape_xyz'], np.uint8, fortran=True)
     box = props['bbox_used_for_cropping']
     before_shape = props['shape_before_cropping']
     roi_shape = [end-begin for begin, end in entry['roi_xyz']]

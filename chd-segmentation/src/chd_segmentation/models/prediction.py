@@ -368,9 +368,16 @@ def _predict_body(config, prepared_path, checkpoint, output, case_ids=None, prom
             elif workspace is not None:
                 from ..prediction.blocks import restore_blocks
                 extra.enter_context(bundle.case_scope(inference_entry,workspace,'prediction',2 if q3_experiment else 1))
-                probability,diagnostics = bundle.predict_admitted(inference_entry,workspace)
-                inference_seconds = perf_counter()-inference_started
-                native = restore_blocks(probability,entry,workspace)
+                if config['q3']['local_mode']=='region_refinement':
+                    if q3_experiment is not None or label_mode:
+                        raise ValueError('区域纠错不接受旧连接干预或标签提示')
+                    probability = None
+                    native,diagnostics = bundle.predict_native(inference_entry,workspace,config['q3']['refinement_arm'])
+                    inference_seconds = perf_counter()-inference_started
+                else:
+                    probability,diagnostics = bundle.predict_admitted(inference_entry,workspace)
+                    inference_seconds = perf_counter()-inference_started
+                    native = restore_blocks(probability,entry,workspace)
                 if q3_experiment is not None:
                     from .q3.experiment import candidates_for,resolve_correction,native_difference
                     baseline_native,baseline_evidence = native,diagnostics
