@@ -127,7 +127,7 @@ This repository can be imported from its root as one skill in Codex, CodeBuddy, 
 | **45** | [deslop](skills/45-stephenturner-skill-deslop/) | Remove AI writing patterns (5-dim scoring) | Writing | 1 | [stephenturner/skill-deslop](https://github.com/stephenturner/skill-deslop) |
 | **46** | [stop-slop](skills/46-hardikpandya-stop-slop/) | 3-layer AI-tell detection & rewrite | Writing | 1 | [hardikpandya/stop-slop](https://github.com/hardikpandya/stop-slop) |
 | **47** | [avoid-ai-writing](skills/47-conorbronsdon-avoid-ai-writing/) | Audit → rewrite → re-audit AI-isms (paper trail) | Writing | 1 | [conorbronsdon/avoid-ai-writing](https://github.com/conorbronsdon/avoid-ai-writing) |
-| **48** † | **[de-AIGC-skills](skills/48-de-AIGC-skills/)** | Bilingual (EN+ZH) academic de-AIGC + provenance / de-watermark layer for Turnitin AI / GPTZero / CNKI / Wanfang (invisible Unicode, C2PA, docx metadata) | Writing | 1 | [this repo](https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills) |
+| **48** † | **[de-AIGC-skills](skills/48-de-AIGC-skills/)** | Bilingual (EN+ZH) revision of AI-tone writing in empirical papers, with a fidelity check on numbers and citations and a file-provenance check (invisible Unicode, C2PA, docx metadata) | Writing | 1 | [this repo](https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills) |
 | **49** | [humanize-chinese](skills/49-voidborne-d-humanize-chinese/) | Detect & humanize AI-generated Chinese text | Writing | 1 | [swaylq/humanize-chinese](https://github.com/swaylq/humanize-chinese) |
 | **50** † | **[AER-skills](skills/50-brycewang-aer-skills/)** | Top-5 econ submission stack: identification → robustness → R&R | Pipeline | 9 | [brycewang-stanford/AER-skills](https://github.com/brycewang-stanford/AER-skills) |
 | **51** | [CausalPy](skills/51-pymc-labs-CausalPy/) | Bayesian quasi-experiments (PyMC Labs) | Causal | 3 | [pymc-labs/CausalPy](https://github.com/pymc-labs/CausalPy) |
@@ -182,7 +182,7 @@ AERS is two things at once: (1) a small set of **first-party flagship skills** t
 - [Browse the landscape](#browse-the-landscape)
   - [By research stage](#by-research-stage)
   - [Comprehensive skill suites](#comprehensive-skill-suites)
-  - [Anti-AIGC detection & de-AI academic writing](#anti-aigc-detection--de-ai-academic-writing)
+  - [De-AI academic writing](#de-ai-academic-writing)
   - [Tools catalog (tools/)](#tools-catalog-tools--automated-empirical--causal-inference-tools)
   - [Multi-agent systems · MCP servers · platforms · learning](#multi-agent-systems--mcp-servers--platforms--learning)
 - [Security](#security)
@@ -267,7 +267,7 @@ AERS is two things at once: (1) a small set of **first-party flagship skills** t
 | [`45` · deslop](skills/45-stephenturner-skill-deslop/) | Remove AI writing patterns (5-dim scoring) | 1 |
 | [`46` · stop-slop](skills/46-hardikpandya-stop-slop/) | 3-layer AI-tell detection & rewrite | 1 |
 | [`47` · avoid-ai-writing](skills/47-conorbronsdon-avoid-ai-writing/) | Audit → rewrite → re-audit AI-isms (paper trail) | 1 |
-| **[`48` · de-AIGC-skills](skills/48-de-AIGC-skills/)** † | Bilingual (EN+ZH) academic de-AIGC + provenance / de-watermark layer for Turnitin AI / GPTZero / CNKI / Wanfang (invisible Unicode, C2PA, docx metadata) | 1 |
+| **[`48` · de-AIGC-skills](skills/48-de-AIGC-skills/)** † | Bilingual (EN+ZH) revision of AI-tone writing in empirical papers, with a fidelity check on numbers and citations and a file-provenance check (invisible Unicode, C2PA, docx metadata) | 1 |
 | [`70` · ssci-polish](skills/70-ssci-polish/) | SSCI/SCI English academic-paper language polishing | 1 |
 | [`49` · humanize-chinese](skills/49-voidborne-d-humanize-chinese/) | Detect & humanize AI-generated Chinese text | 1 |
 | [`56` · econ-writing-skill](skills/56-hanlulong-econ-writing-skill/) | Econ writing synthesizing 50+ top guides | 1 |
@@ -355,7 +355,7 @@ A pipeline passes only if it **surfaces the trap, refuses to headline the mislea
 |---|---|---|
 | **Academic lineage** | **[Stanford REAP / SCCEI](https://sccei.fsi.stanford.edu/reap)** — Stanford Center on China's Economy and Institutions | A research center with a sustained publication record in empirical-economics methodology and a deep tradition in applied causal inference. |
 | **Engineering delivery** | **[CoPaper.AI](https://copaper.ai)** — empirical-research AI assistant | Ships **20 econometric-methodology skills** (DID / IV / RDD / PSM / DML, …) behind a Supervisor + 4-sub-agent architecture, one-sentence triggers, automatic publication-ready output. |
-| **Open-source engine** | **[StatsPAI](https://github.com/brycewang-stanford/StatsPAI)** — the causal-inference engine | **1,600+ functions · one `import statspai as sp` · published in JOSS · MIT.** Every DID / IV / RD / SCM estimate CoPaper.AI produces is driven by StatsPAI, and this catalog is part of that ecosystem. |
+| **Open-source engine** | **[StatsPAI](https://github.com/brycewang-stanford/StatsPAI)** — the causal-inference engine | **2,000+ functions · one `import statspai as sp` · published in JOSS · MIT.** Every DID / IV / RD / SCM estimate CoPaper.AI produces is driven by StatsPAI, and this catalog is part of that ecosystem. |
 
 ---
 
@@ -365,13 +365,13 @@ Four parallel implementations of the **same 8-step empirical loop** — *data cl
 
 | Skill | Stack | Best for |
 |---|---|---|
-| **[StatsPAI](skills/00-Full-empirical-analysis-skill_StatsPAI/SKILL.md)** | Agent-native Python **DSL** — one `sp.causal(...)` runs the loop; 1,600+ functions, self-describing API, unified `CausalResult` | Whole-pipeline automation in one agent call when you trust the DSL |
+| **[StatsPAI](skills/00-Full-empirical-analysis-skill_StatsPAI/SKILL.md)** | Agent-native Python **DSL** — one `sp.causal(...)` runs the loop; 2,000+ functions, self-describing API, unified `CausalResult` | An agent runs the whole pipeline; a study protocol (`statspai protocol`) records every estimate so you can check what it did |
 | **[Full Empirical Analysis — Python](skills/00.1-Full-empirical-analysis-skill_Python/SKILL.md)** | **Explicit** stack: `pandas` · `statsmodels` · `linearmodels` · `pyfixest` · `rdrobust` · `econml` · `causalml` | Teaching, referee-level line-by-line audit, strict replication needing full control |
 | **[Full Empirical Analysis — Stata](skills/00.2-Full-empirical-analysis-skill_Stata/SKILL.md)** | Community standard: `reghdfe` · `ivreg2` · `csdid` · `did_imputation` · `sdid` · `rdrobust` · `synth` · `psmatch2` · `boottest` · `esttab` | When a referee or co-author insists on a Stata replication pack (AER/QJE/JPE/ReStud style) |
 | **[Full Empirical Analysis — R](skills/00.3-Full-empirical-analysis-skill_R/SKILL.md)** | Modern tidyverse: `fixest` · `did` · `synthdid` · `HonestDiD` · `rdrobust` · `grf` · `DoubleML` · `marginaleffects` · **Quarto** | Single-`.qmd` reproducibility reports rendered to PDF/HTML/Word in one command |
 | **[AER-Skills](skills/50-brycewang-aer-skills/)** | 9 skills: topic routing → identification audit → robustness → intro → tables → replication → submission → R&R → orchestrator | Top-5 economics (AER / AER:Insights / AEJ) submission: *identification-first* — fragile design, no prose saves it |
-| **[de-aigc-skills](skills/48-de-AIGC-skills/SKILL.md)** | Bilingual pattern libraries (30 EN + 28 ZH, revised 2026-10 against the top-10 humanizer skills), a deterministic audit + fidelity script, six-step intake→audit→claim-evidence→rewrite→score→recheck loop, plus a 2026 provenance layer (CJK-safe invisible-character and docx / figure metadata cleaning; the statistical watermark is reported as unknown, never as removed) | Lowering AI-writing signal for Turnitin AI / GPTZero and CNKI / Wanfang / VIP submissions, and cleaning the submission package |
-| **[Paper-WorkFlow](skills/69-Paper-WorkFlow/README.md)** | **Meta-orchestrator** chaining Stage 0–9 — topic → design → data → estimation → tables/figures → draft → polish → de-AIGC → mock review → submission — by dispatching existing skills and parallel subagents with a resumable `workflow_state.json` | Auto-running a full empirical social-science paper end to end |
+| **[de-aigc-skills](skills/48-de-AIGC-skills/SKILL.md)** | Bilingual pattern libraries (30 EN + 28 ZH, revised 2026-10 against the top-10 humanizer skills), a deterministic audit + fidelity script, six-step intake→audit→claim-evidence→rewrite→score→recheck loop, plus a 2026 provenance layer (CJK-safe invisible-character and docx / figure metadata cleaning; the statistical watermark is reported as unknown, never as removed) | Revising AI-tone prose in an empirical draft without losing a number or citation, and checking the files for hidden characters and metadata. For better writing, not for hiding AI use: disclose AI assistance as your school or journal requires. |
+| **[Paper-WorkFlow](https://github.com/brycewang-stanford/Paper-WorkFlow)** | **Meta-orchestrator** chaining Stage 0–9 — topic → design → data → estimation → tables/figures → draft → polish → de-AIGC → mock review → submission — by dispatching existing skills and parallel subagents with a resumable `workflow_state.json` | Auto-running a full empirical social-science paper end to end |
 
 > **Why a DSL *and* explicit ports?** Reach for StatsPAI when you trust the one-shot DSL; reach for 00.1/00.2/00.3 when you are teaching, auditing, or must swap every diagnostic by hand. AER-skills then takes a correct analysis to acceptance threshold — these solve *different* problems and compose.
 
@@ -397,7 +397,7 @@ These three figures come straight from the committed [Card returns-to-schooling 
 | Audit a top-5 identification strategy first | [`aer-identification`](skills/50-brycewang-aer-skills/skills/aer-identification/SKILL.md) |
 | Prepare an AER / AEJ submission | [`aer-workflow`](skills/50-brycewang-aer-skills/skills/aer-workflow/SKILL.md) |
 | Build an AEA-ready replication package | [`aer-replication`](skills/50-brycewang-aer-skills/skills/aer-replication/SKILL.md) |
-| Lower the AI-writing signal of an empirical draft (EN or ZH) and clean provenance marks from the submission package | [`de-aigc-skills`](skills/48-de-AIGC-skills/SKILL.md) |
+| Revise AI-tone prose in an empirical draft (EN or ZH) and check the submission files for hidden characters and metadata | [`de-aigc-skills`](skills/48-de-AIGC-skills/SKILL.md) |
 
 **Further entry points:**
 
@@ -517,13 +517,13 @@ The first-party flagships ([StatsPAI](skills/00-Full-empirical-analysis-skill_St
 
 </details>
 
-### Anti-AIGC detection & de-AI academic writing
+### De-AI academic writing
 
-> Manuscripts flagged by AIGC detectors (Turnitin, GPTZero, CNKI) may be rejected outright. The skills below are the most complete open-source options; all are MIT-licensed and archived locally (`skills/44-48`).
+> The skills below revise AI-tone prose (stock phrases, stacked hedges, translationese) without changing a number or a citation. For better writing, not for hiding AI use: disclose AI assistance as your school or journal requires. All are archived locally (`skills/44-48`).
 
 | Suite | Key features | Best for | Local |
 |-------|-------------|----------|-------|
-| **de-AIGC-skills** | **Original** bilingual academic de-AIGC by CoPaper.AI; 30 English + 28 Chinese patterns, six-step loop with a claim–evidence audit in three modes (audit-only / edit / author-voiced), per-section strategies and edit caps, 5-dim scoring — built for empirical papers in econ / management / social science; **2026-09: provenance layer** — CJK-safe invisible-Unicode + docx / PNG / JPG / SVG / PDF metadata hygiene, an author ownership pass for statistical watermarks, never claims "watermark-free"; **2026-10: upgraded against the ten most-starred humanizer skills** — new `aigc_audit.py` (deterministic rule scan + fidelity gate for numbers / citations / verb strength + draft retention), look-alike / whitespace / zip / embedded-figure provenance checks, evidence-backed corrections to rhythm and no-invention rules | Turnitin AI / GPTZero / CNKI / Wanfang / VIP · invisible Unicode / C2PA / docx metadata | [`48`](skills/48-de-AIGC-skills/) |
+| **de-AIGC-skills** | **Original** bilingual revision of AI-tone academic writing by CoPaper.AI; 30 English + 28 Chinese patterns, six-step loop with a claim–evidence audit in three modes (audit-only / edit / author-voiced), per-section strategies and edit caps, 5-dim scoring — built for empirical papers in econ / management / social science; **2026-09: provenance layer** — CJK-safe invisible-Unicode + docx / PNG / JPG / SVG / PDF metadata hygiene, an author ownership pass for statistical watermarks, never claims "watermark-free"; **2026-10: upgraded against the ten most-starred humanizer skills** — new `aigc_audit.py` (deterministic rule scan + fidelity gate for numbers / citations / verb strength + draft retention), look-alike / whitespace / zip / embedded-figure provenance checks, evidence-backed corrections to rhythm and no-invention rules | Empirical papers in econ / management / social science · invisible Unicode / C2PA / docx metadata | [`48`](skills/48-de-AIGC-skills/) |
 | [matsuikentaro1/humanizer_academic](https://github.com/matsuikentaro1/humanizer_academic) | Academic-specific; 34 AI-writing patterns; preserves legitimate academic transitions | Medical, life-science, natural-science papers | [`44`](skills/44-matsuikentaro1-humanizer_academic/) |
 | [stephenturner/skill-deslop](https://github.com/stephenturner/skill-deslop) | Distinguishes legitimate discipline conventions from AI tells; 5-dimension scoring | Scientific papers, technical blogs | [`45`](skills/45-stephenturner-skill-deslop/) |
 | [hardikpandya/stop-slop](https://github.com/hardikpandya/stop-slop) | 3-layer detection + 5-dim scoring; banned phrases, structural clichés, sentence rules | General prose, blogs, reports | [`46`](skills/46-hardikpandya-stop-slop/) |
@@ -667,7 +667,7 @@ AI amplifies rather than replaces the researcher: it handles time-consuming rout
   </tr>
 </table>
 
-CoPaper.AI provides 20 built-in methodology skills that turn data into a reproducible empirical draft; its computational engine is <a href="https://github.com/brycewang-stanford/StatsPAI">StatsPAI</a> (1,600+ functions, MIT)
+CoPaper.AI provides 20 built-in methodology skills that turn data into a reproducible empirical draft; its computational engine is <a href="https://github.com/brycewang-stanford/StatsPAI">StatsPAI</a> (2,000+ functions, MIT)
 
 <br/>
 
@@ -680,7 +680,7 @@ Maintained by <a href="https://copaper.ai"><strong>CoPaper.AI</strong></a>, incu
 ## StatsPAI ecosystem
 
 - **Library.** [StatsPAI](https://github.com/brycewang-stanford/StatsPAI) (causal inference and econometrics in Python, checked against R and Stata)
-- **Tools and evidence.** [stata-code](https://github.com/brycewang-stanford/stata-code) (lets coding agents, Jupyter and VS Code drive Stata) · [statspai-book](https://github.com/brycewang-stanford/statspai-book) (Causal Inference with AI Agents, an online book in progress) · [awesome-econometric-books-with-code](https://github.com/brycewang-stanford/awesome-econometric-books-with-code) (econometrics textbooks redone in Python and checked against Stata, number by number) · [p-hacking-lab](https://github.com/brycewang-stanford/p-hacking-lab) (measures specification search by coding agents)
+- **Tools and evidence.** [stata-code](https://github.com/brycewang-stanford/stata-code) (lets coding agents, Jupyter and VS Code drive Stata) · [statspai-book](https://github.com/brycewang-stanford/statspai-book) (Causal Inference with AI Agents, a free online book in English and Chinese) · [awesome-econometric-books-with-code](https://github.com/brycewang-stanford/awesome-econometric-books-with-code) (econometrics textbooks redone in Python and checked against Stata, number by number) · [p-hacking-lab](https://github.com/brycewang-stanford/p-hacking-lab) (measures specification search by coding agents)
 - **Skills and workflows.** [Auto-Empirical-Research-Skills](https://github.com/brycewang-stanford/Auto-Empirical-Research-Skills) (agent skills for empirical research) · [Awesome-Journal-Skills](https://github.com/brycewang-stanford/Awesome-Journal-Skills) (journal-specific skill packs) · [Free-Research-Crew](https://github.com/brycewang-stanford/Free-Research-Crew) (a crew of RA agents, you stay the PI) · [Paper-WorkFlow](https://github.com/brycewang-stanford/Paper-WorkFlow) (staged workflow from idea to draft)
 
 <!-- END statspai-ecosystem -->

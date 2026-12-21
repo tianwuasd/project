@@ -4,12 +4,15 @@
 > catalog、marketplace、install 或 routing surface。下方 Gemini 指令只保留為歷史
 > 證據。目前 machine-readable 狀態是 catalog v4 與選配 `agent-collab-harness`。
 
-**目前 catalog 同步：** 2026-08-31，對應 catalog 1.7.0 文件。
+**目前 catalog 同步：** 2026-12-20，對應 catalog 1.10.0 文件。
 機器可讀狀態以 [`catalog/skills.yml`](../catalog/skills.yml) 為準：
-5 個 plugin、17 個 active skills；`research-workspace` 有 12 個 skills，
-包含 `research-workflow-orchestrator`；15 個 skill 是 T1，
-`research-workflow-orchestrator` 與 `antigravity-delegate` 是 T2。這次 2026-08-30 文件同步沒有重跑
-live external-service tests。
+5 個 plugin、18 個 active skills 另登記 2 個選配伴隨技能（`technical-visual-explainer`
+`v1.2.0`、`research-talk-coach` `v1.0.0`）；`research-workspace` 有 13 個 skills，
+包含 `research-workflow-orchestrator` 與 `research-analysis-verifier`；16 個 skill 是 T1，
+`research-workflow-orchestrator` 與 `antigravity-delegate` 是 T2。這次 2026-12-20 同步納入
+Phase 2 閉環接線：`research-hub` / `research-workspace`（`v1.15.0` / `0.5.67`，`009c2803`，PR #367）、
+`academic-writing-skills`（`v2.5.0`，`c9ea3309`，PR #73）、`technical-visual-explainer`
+（`v1.2.0`，`3b887762`，PR #7），以及跨倉合約冒煙腳本（`scripts/check_cross_repo_smoke.py`）。
 
 下方保留 point-in-time 歷史稽核證據，包含 2026-05-09 archived
 `gemini-delegate` checks。
@@ -21,6 +24,96 @@ live external-service tests。
 完整逐項命令、預期、實際輸出與證據路徑見英文版 [verification.md](verification.md)。本檔提供中文使用者的快速摘要與本次 pass 變更紀錄。
 
 [`catalog/skills.yml`](../catalog/skills.yml) 的 `verified_on` 欄位是機器可讀的真實來源。
+
+## 2026-12-20 — v1.10.0 Phase 2 閉環接線與跨倉冒煙守衛（T1）
+
+- **`research-hub` / `research-workspace`（`v1.15.0` / `0.5.67`，commit `009c2803`，PR #367，PyPI `research-hub-pipeline==1.15.0`）：** 保留 `schema_version = "analysis_verifier.v1"` 並新增快照溯源欄位（`project_id`、`project_scopes`、1 MiB 流式 SHA-256 + `size` 之 `inputs_manifest`、`inputs_digest`、`discovery`），強化 `FIGURES.HASH_MISMATCH` 與缺失／越界引用 fail-closed、同步雙份 schema、提供相容 AWS `<2.5.0` 與 `>=2.5.0` 的 `WritingAdapter.manuscript_check` 及 `workspace manuscript check` 審計參數（`31/31` 跨平台 CI + Greptile Review 全綠）。
+- **`academic-writing-skills`（`v2.5.0`，commit `c9ea3309`，PR #73）：** 新增純標準函式庫 `audit_analysis_report.py`（`ANALYSIS001`–`ANALYSIS006`）並接入三語系位元組一致的 `manuscript_check.py` 與平鋪 shim（`install_flat_host_shims.py`），嚴格阻斷空審計／SKIP／空快照、支援逐碼 `--analysis-accept-warn`、要求顯式 `--project-root` 與有效 `project_scopes`（`192` 檔 adapter、`64` 語系檢查、Greptile `4/5`）。
+- **`technical-visual-explainer`（`v1.2.0`，commit `3b887762`，PR #7）：** 新增只讀 `audit_figures_manifest.py`，支援缺 PyYAML exit 2、不安全路徑／Windows junction 拒絕、流式 SHA-256 核驗、全內嵌／不支援副檔名 `NO_CHECKS` exit 1 與顯式 `palette` 色盲檢測（`PAL001`，`12/12` 單元 + `55/55` evals）。
+- **目錄驗證：** 新增 `scripts/check_cross_repo_smoke.py`、`tests/fixtures/unsafe_paths_vectors.json` 與 `tests/test_cross_repo_smoke.py`；通過 10 場景 Phase 2 E2E（`10/10 PASS`）與 CloudCoFable Round 2 **`GO`**。
+
+## 2026-12-19 — v1.9.15 生態系發佈同步、伴隨技能登記、工具分工總表與 Frontmatter 守衛（T1）
+
+- **`research-hub` / `research-workspace`（`v1.14.0` / `0.5.66`，merge commit `8ca7099c`，PR #365，PyPI `research-hub-pipeline==1.14.0`）：** 同步 plugin manifest observation、`.claude-plugin/marketplace.json`、`catalog/skills.yml` 與 5 語系 README 預覽連結至 40 位 merge commit SHA（`8ca7099cd84c934c7e5512d0fde9a4fe80308ddf`）。納入 ClaimReview 工作台、預覽式 3 檔匯入、熱快取 `Workspace.snapshot()`、極速 `--inputs-only`、精簡 MCP `view="summary"` 與 **BREAKING** `sync-citations` 顯式 `--apply` / `apply=True` + `--approve-candidates` 寫入閘門（預設 dry-run）。
+- **伴隨技能與 Schema 登記：** 於 `schema/skills.schema.json` 新增可選 `companions:`（`$defs.companion`，`scripts/catalog_v3_view.py` 自動相容忽略），於 `catalog/skills.yml` 登記 `technical-visual-explainer`（`v1.1.2`，`854b3f8`，修正 PR #6 YAML `description: >-` 並加測）與 `research-talk-coach`（`v1.0.0`，`aae018f7`），並紀錄 `agent-collab-skills` PR #13（`bce24870`）。
+- **工具分工與 Stage 5–6 對齊：** 更新 `docs/pipeline{,.zh-TW}.md` 之 Stage 5–6 技能對應，並在 `docs/skill-directory{,.zh-TW}.md` 嵌入 7 大場景工具分工總表（5 語系 README 皆補上入口連結），明確區分畫圖 4 分流、多 Agent 5 分流、`--apply`／`--human-approvals` 邊界與外部選配工具。
+- **漂移守衛：** 於 `scripts/check_skill_drift.py` 新增 `check_installed_frontmatter`（以 `yaml.safe_load` 檢查 `~/.agents/skills` 與 `~/.codex/skills` 下核心與伴隨技能之 `SKILL.md`）並補齊 `tests/test_skill_health.py` 單元測試。
+
+## 2026-12-18 — v1.9.14 Catalog 同步與生態系文件／伴隨技能發佈對齊（T1)
+
+- **全 5 個市集外掛上游文件與發佈同步（manifest blob 不變）：**
+  - `academic-writing-skills`（`2.3.0`，`main` commit `4ef6aea5`，PR #70/#71）：精簡封面 README、於 `docs/USER_GUIDE{,.zh-TW,.zh-CN}.md` 補齊三語章節指南連結表並統一 `Meta Muse Code` 標記（`78 passed`、`64/64` 語系檢查）。
+  - `research-hub` / `research-workspace`（`0.5.65`，`master` commit `cdc9b017`，PR #364）：README 新增 CI 徽章與 `Cursor` 主機、對齊 `notebooklm-py` `0.8.6` 文件版號、將 Writing 介接說明鎖定至 CI 實測 `2.0.1`（`1.8.0` 截圖基線），並補充 `v1.13.0` 引文查證與同步入口。
+  - `zotero-skills`（`0.4.0`，`master` commit `f86213a6`，PR #12，GitHub Release `v0.4.0`）：補齊 Antigravity 主機列、`CHANGELOG.md` 標註 `[0.4.0] - 2026-12-18` 並發布 `v0.4.0` Release（`129 passed, 1 skipped`）。
+  - `codex-delegate`（`0.1.7`，`master` commit `70fe6b18`，PR #19）與 `antigravity-delegate`（`0.1.7`，`master` commit `3c4753b6`，PR #9）：補齊 CI／MIT 徽章、精簡主機表、修正 PowerShell `-BriefPath` 文件與 `v0.1.7` 相容性標頭。
+- **伴隨技能發佈對齊：** `technical-visual-explainer`（`v1.1.1`，commit `810616ae`，PR #5；新增 `CHANGELOG.md`、`v1.1.1` 徽章、`research-hub` 連結、多主機安裝並移除過時範例圖，`4/4` tests）與 `research-talk-coach`（`v1.0.0`，commit `aae018f7`，PR #2，首發 GitHub Release `v1.0.0`；新增 `CHANGELOG.md`、`v1.0.0` 徽章、精簡封面與跨技能連結，`7/7` tests）。
+- **Manifest observation 與目錄同步：** 更新 `test-corpus/integration/manifest-observations.json`、`tests/test_academic_manifest_observation.py`、`tests/test_hub_source_acceptance.py`、`.claude-plugin/marketplace.json`（`1.9.14`）、`catalog/skills.yml` 與 `docs/skill-directory{,.zh-TW}.md`（新增伴隨技能索引區）。
+
+## 2026-12-18 — v1.9.13 Catalog 同步與 4 環境互動式引文查證／Zotero-Obsidian 潔淨同步驗證（T1）
+
+- **`paper-memory-builder` 與 `research-hub`（`v1.13.0` / plugin `0.5.65`，commit `a5c24172`，PR #363，PyPI `research-hub-pipeline==1.13.0`）：** 新增互動式 4 環境手稿引文拆解（`.md`、`.txt`、`.tex`+`.bib` 及具備 zip-bomb/XXE 防護且略過 `<w:del>` 刪除痕跡的 `.docx`）、6 類引用角色與 `cited_aspect`（「被引用來說明哪一部分」）、本地原文引句防幻覺核對、寫入外部資料庫前的 Fail-Closed DOI/arXiv 驗真閘門，以及可冪等重跑與 `--clean` 清除的 4 模式同步引擎（純本地 `.paper/`、純 Obsidian、純 Zotero、Zotero + Obsidian 全套；CLI 未傳 `--project` 時預設當前目錄避免誤寫全域 vault；含 `context verify-citations`/`sync-citations` 與 MCP `manuscript_slug` 契約驗證）。通過完整跨平台 CI（Ubuntu/macOS/Windows × Python 3.10–3.14 共 `31/31` 項 + Greptile Review）、`244` 項發佈前 targeted 測試、`5/5` 4 環境端到端實測、第二輪內部 Swarm `APPROVE`，以及 PyPI `1.13.0` 隔離 CLI 實測 `PASS`（`RESEARCH_HUB_NO_ZOTERO=1` ＋ 獨立 Obsidian vault）。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.65`，commit `a5c24172`）於 `test-corpus/integration/manifest-observations.json`、`tests/test_hub_source_acceptance.py`、`tests/test_install_contract.py` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-18 — v1.9.12 Catalog 同步與跨平台路徑字串／顯示字面值結案驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.10` / plugin `0.5.64`，commit `f0563fd2`，PR #362，PyPI `research-hub-pipeline==1.12.10`；承接 `v1.12.9` / PR #361..`v1.12.0` / PR #352）：** 透過 `_is_ast_platform_path_str` 與 `path_str_vars` 追蹤依賴作業系統的路徑字串運算（`str(Path)`、`f"{Path}"`、`os.path.join`、`os.fspath`），保留跨平台分支避免在 Windows 被誤裁而漏保（關閉 `P1-R2-01`）；並透過 `_visit_display_arg` 排除純顯示用的 `print()`/`logging.*`/`warnings.warn()` 字面值路徑誤判同時保留巢狀真實 I/O（關閉 `P2-R2-01`）。通過 Python 3.10–3.14 完整 CI（`31/31` 項非略過檢查通過）及 PyPI 隔離環境使用者 E2E `PASS`（12 個受保護路徑阻擋覆寫、7 個誘餌／稽核輸出路徑可寫）。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.64`，commit `f0563fd2`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+- **生態夥伴發佈驗證（`technical-visual-explainer` `v1.1.1`，commit `1442453c`，PR #3）：** 驗證確定性 Mode 2 SVG 與同步 `.drawio` 生成器（`flowchart_kit.py`）、`audit_paper_figure.py` 之 `FIG011` SVG preflight 檢查及精簡中英文 README（`24/24` eval、`4/4` 單元測試、CI 通過與本機 `19/19` SHA-256 一致）。
+
+## 2026-12-17 — v1.9.11 Catalog 同步（`academic-writing-skills` `2.3.0` 與伴隨 skill `technical-visual-explainer` `1.1.0`）（T1）
+
+- **`academic-writing-skills`（`2.3.0`，commit `c1118e59`，PR #69）：** 將 `publication_figure_template.py` 預設子圖標籤調整為括號小寫 `(a)` / `(b)` / `(c)`，並明訂 `nature`（`a`/`b`）與 `science-cell`（`A`/`B`）領域切換鍵；於 `audit_figure_style.py` 新增 `FIG010`（PDF `/Type3` 點陣字體與損毀 PDF 阻斷）及 `>= 11 pt` PDF `FIG008` 微小文字檢查（含上下標幾何豁免）與 O(N) 負數科學記號 mathtext `FIG003` 豁免；升級三語 `Table 1.` / `表 1.` 分層表頭範例，並將複雜跨領域圖表、4 步混合概念／架構圖與簡報視覺圖組統一路由至伴隨 skill `WenyuChiou/technical-visual-explainer`（`v1.1.0`）；上游通過 `64` 項語系檢查、`186` 檔 adapter bundle 驗證、`43/43` 迴歸測試、`169 passed, 2 skipped` targeted pytest 與 Ubuntu CI 檢查（`pytest`、`skill-version-guard`、`Greptile Review` PASS）。
+- **伴隨 skill 與五語 README 同步：** 更新 5 份語系 README（`README.md`、`README.zh-TW.md`、`README.zh-CN.md`、`README.ja.md`、`README.ko.md`）中 `technical-visual-explainer`（`v1.1.0`，PR #2）說明，並於 `test-corpus/integration/manifest-observations.json`、`tests/test_academic_manifest_observation.py` 與 `.claude-plugin/marketplace.json` 同步 `academic-writing-skills`（`2.3.0`，commit `c1118e59`）。
+
+## 2026-12-17 — v1.9.10 Catalog 同步與迴圈流程／寬度／Token 邊界結案驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.9` / plugin `0.5.63`，commit `93e7c9ec`，PR #361，PyPI `research-hub-pipeline==1.12.9`；承接 `v1.12.8` / PR #360..`v1.12.0` / PR #352）：** 於 `_resolve_formatted_value` 剝除前導零後再做整數上限檢查以支援長零補寬度（`0*4400 + 2d`）；新增靜態布林求值（`_resolve_ast_bool`）、迴圈 `break`/`continue`/`maybe_exit` 控制流與不確定退出時跨疊代清除變異變數及 `Path` 純量分離（`path_vars`）；支援數值 `ast.Div` / `/=` 浮點除法並保留 `Path / str` 路徑拼接；將 `=` 旗標與位置參數子命令遞迴同步限制於 `allow_subcmd_flags and not after_double_dash` 並改善 Pass-1 單引號區段跳過（保留 `cmd_root_apostrophes`）；避免未建立 POSIX `\` 跳脫鏈提早切出前綴殘片同時保留既有結尾反斜線目錄。通過 Python 3.10–3.14 完整 CI 與 PyPI 隔離環境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.63`，commit `93e7c9ec`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-17 — v1.9.9 Catalog 同步與邊界案例 P1-05..P1-09 結案驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.8` / plugin `0.5.62`，commit `6da163f3`，PR #360，PyPI `research-hub-pipeline==1.12.8`；承接 `v1.12.7` / PR #359..`v1.12.0` / PR #352）：** 關閉 `v1.12.7` 所列 5 項邊界缺口：於多個 `Rscript -e`/`--expr` 間保留 `rscript` 模式至 `--args`/腳本/`--` 為止；於 AST 靜態解析支援 f-string `format_spec`、純量指派與有限小迴圈展開，並補齊 `OverflowError`/`ValueError`/`ZeroDivisionError` 與突變清除防護（相容 Python 3.10+ AST）；支援組合短旗標單引號（`-uc'...'`/`-lc'...'`）；將 wrapper `--`（`uv run --`、`env --`、`timeout 5 --`）重設為 `init` 以續析子直譯器，同時保留腳本後 `--` 為 `user_args`；遞迴解析未加引號之 `cmd /c` / `powershell -Command` 多 token 指令尾。通過 Python 3.10–3.14 完整 CI 與 PyPI 隔離環境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.62`，commit `6da163f3`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-17 — v1.9.8 Catalog 同步與靜態 Python `-c` 內嵌產物／P2 誘餌 `--write-report` 防護驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.7` / plugin `0.5.61`，commit `39ac73cf`，PR #359，PyPI `research-hub-pipeline==1.12.7`；承接 `v1.12.6` / PR #358、`v1.12.5` / PR #357、`v1.12.4` / PR #356、`v1.12.3` / PR #355、`v1.12.2` / PR #354、`v1.12.1` / PR #353 與 `v1.12.0` / PR #352）：** 透過 `_SubcmdTracker.step_ex` 派送純靜態 AST Python `-c`（`_extract_python_inline_candidates` 含 `_resolve_ast_path_expr` 支援常數、區域指派、f-string、`Path /`、`os.path.join`、`Path(...).mkdir()`/`open()` 與 `subprocess.*`）及 `SyntaxError`／`Rscript -e` 字串回退擷取（`_extract_quoted_string_candidates`），保護 `results/` 之外既存與未來產物（如 `outputs/inline_out.csv`、`outputs/mk_dir/`、`outputs/noext`）且不沾附尾端逗號或 `_IO_MODE_STRINGS`（`w`、`r`、`c`）誤擋無關誘餌；於 `=` 連接之 `--command=`/`--cmd=` 套用 `allow_subcmd_flags` 保護未建立參數免遭誤拆，並防堵 Pass-1 未建立 POSIX `\` 跳脫空白路徑鏈誤擋根目錄誘餌（同時保留 Windows 結尾反斜線目錄與接續旗標保護），通過 Python 3.10–3.14 完整 CI 與 PyPI 隔離環境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.61`，commit `39ac73cf`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-17 — v1.9.7 Catalog 同步（`academic-writing-skills` `2.2.0`）（T1）
+
+- **`academic-writing-skills`（`2.2.0`，commit `3a6e40af`，PR #68）：** 新增純淨 MIT 版 `publication_clean.mplstyle` 與 `publication_figure_template.py`（三語鏡像並納入 `adapter.json` 186 檔與全部 7 個 flat host shims）、於 `audit_figure_style.py` 增設 `FIG008`（`< 11 pt` 微小文字）與 `FIG009`（`.bar_label()` 雜訊）AST 檢查、新增確定性產生器 `scripts/generate_example_figures.py` 並重繪 18 張 Before/After 量化範例圖；上游通過 `42/42` 迴歸測試、`575` 項本地端 pytest 及 Ubuntu CI 中英實測渲染。
+- **Manifest observation 同步：** 在 `test-corpus/integration/manifest-observations.json`、`tests/test_academic_manifest_observation.py` 與 `.claude-plugin/marketplace.json` 同步 `academic-writing-skills`（`2.2.0`，commit `3a6e40af`）。
+
+## 2026-12-17 — v1.9.6 Catalog 同步與腳本 `-c` 參數／Windows 混合分隔結尾反斜線 `--write-report` 防護驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.6` / plugin `0.5.60`，commit `c4e1cdd4`，PR #358，PyPI `research-hub-pipeline==1.12.6`；承接 `v1.12.5` / PR #357、`v1.12.4` / PR #356、`v1.12.3` / PR #355、`v1.12.2` / PR #354、`v1.12.1` / PR #353 與 `v1.12.0` / PR #352）：** 以具狀態之命令位置分類器（`_SubcmdTracker`、`_classify_executable_token` 與 `_extract_single_argv_token` 路徑優先解析）取代無差別子命令旗標比對，讓使用者腳本 `-c`／`--command`／`--cmd` 參數（如 `python scripts/train.py -c "configs/my cfg.yml"`、`["python", "scripts/train.py", "-c", "configs/run -v2.yml"]`、`bash scripts/run.sh -c ...`）維持完整路徑而不誤拆為誘餌，同時保留真正巢狀子命令遞迴解析（`srun -u bash -ce`、`uv run --with pyyaml bash -lc`、`cmd /c`、`powershell -Command`）；並限定 Pass-1 POSIX 反斜線跳脫合併與單引號區間處理，確保混合分隔符之 Windows 結尾反斜線（`outputs/win_trail\`）接續旗標（`--config=configs/train.yml`）與含撇號 Windows 檔名均受 `--write-report` 保護；上游通過 `pytest tests/test_analysis_verifier.py` 與 PyPI 隔離環境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.60`，commit `c4e1cdd4`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-16 — v1.9.5 Catalog 同步與結構化 `list[str]` argv／Windows 特殊字元檔名 `--write-report` 防護驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.5` / plugin `0.5.59`，commit `abc21ff3`，PR #357，PyPI `research-hub-pipeline==1.12.5`；承接 `v1.12.4` / PR #356、`v1.12.3` / PR #355、`v1.12.2` / PR #354、`v1.12.1` / PR #353 與 `v1.12.0` / PR #352）：** 於 `_collect_protected_write_targets` 保留結構化 `list[str]` / `argv` 元素邊界（`_extract_structured_argv_candidates` 與 `_extract_single_argv_token`），完整保護含連字號或分號之旗標值（`--config=configs/run -v2.yml`、`--config=configs/run;final.yml`），並於 `_extract_command_candidates` 導入 Microsoft `CommandLineToArgvW` + POSIX shell 雙路解析（`_tokenize_windows_argv` + `_tokenize_posix_shell`），確保未加引號之 `&`、`;`、`'` 或結尾反斜線 Windows 路徑（`scripts/fit&eval.py`、`scripts/o'neill_fit.py`、`outputs\win_trail\`）受 `--write-report` 保護，且不誤擋根目錄無關誘餌檔案；上游通過 `pytest tests/test_analysis_verifier.py` 與 PyPI 隔離環境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.59`，commit `abc21ff3`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-16 — v1.9.4 Catalog 同步與整段 Windows/POSIX 命令引號 `--write-report` 防護驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.4` / plugin `0.5.58`，commit `8acb991d`，PR #356，PyPI `research-hub-pipeline==1.12.4`；承接 `v1.12.3` / PR #355、`v1.12.2` / PR #354、`v1.12.1` / PR #353 與 `v1.12.0` / PR #352）：** 以具狀態之混合 POSIX/Windows argv 解析器（`_tokenize_hybrid_argv`、`_looks_like_subcommand` 與獨立 `list[str]` `--flag=value` 處理）取代 `_extract_command_candidates()` 單純 regex 斷詞，確保整段加引號旗標（`"--config=configs/my cfg.yml"`、`'--config=configs/single quoted.yml'`、`subprocess.list2cmdline(...)`）、Windows 雙引號反斜線跳脫、`list[str]` argv 參數值與巢狀 `bash -lc` 命令均受 `--write-report` 保護，同時保留無旗標檔名內的 `=`；上游通過 `pytest tests/test_analysis_verifier.py` 與 PyPI 隔離環境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.58`，commit `8acb991d`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-16 — v1.9.3 Catalog 同步與方括號字面路徑／引號含空白命令／未來 glob `--write-report` 防護驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.3` / plugin `0.5.57`，commit `d2e25e9e`，PR #355，PyPI `research-hub-pipeline==1.12.3`；承接 `v1.12.2` / PR #354、`v1.12.1` / PR #353 與 `v1.12.0` / PR #352）：** 封鎖含方括號字面檔名（`checkpoints/model[1].bin`、`outputs/fold[1]/`）、引號含空白腳本與設定路徑（`_extract_command_candidates`），以及 `./` 前綴或根目錄未來 glob（`_compile_workspace_glob_regexes`）；上游通過 `pytest tests/test_analysis_verifier.py` 與負向情境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 更新 `research-hub`（`0.5.57`，commit `d2e25e9e`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`。
+
+## 2026-12-16 — v1.9.2 Catalog 同步與完整證據清單 `--write-report` 防護驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.2` / plugin `0.5.56`，commit `c12212ba`，PR #354，PyPI `research-hub-pipeline==1.12.2`；承接 `v1.12.1` / PR #353 與 `v1.12.0` / PR #352）：** 將 `--write-report` 防護擴大至整個工作區宣告與執行證據清單，不因 `--data` / `--results` 篩選或狀態而略過（涵蓋 `data/`、`results/`、`data_dictionary.yml`、`experiment_matrix.yml`、`project_manifest.yml`、run receipt `inputs`/`outputs`/`execution`、`.research/workflow_state.yml`、萬用字元與未建立結尾斜線目錄）；上游通過 `pytest tests/test_analysis_verifier.py` 與負向情境使用者 E2E `PASS`。
+- **Manifest observation 與圖片校驗同步：** 更新 `research-hub`（`0.5.56`）於 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json`，將 `docs/img/image-2-assets.sha256` 擴展為 15 張已審查 PNG 完整清單並對齊 `docs/img/image-2-generation.md`。
+
+## 2026-12-16 — v1.9.1 Catalog 同步與強化版 `research-analysis-verifier` 驗證（T1）
+
+- **`research-analysis-verifier`（`research-hub` `v1.12.1` / plugin `0.5.55`，commit `b494d187`，PR #353，PyPI `research-hub-pipeline==1.12.1`；承接 `v1.12.0` / PR #352）：** 強化 `--write-report` 證據保護、嚴格 `RUNS` 溯源驗證、分案別 `FIGURES` claim 檢查與 `--project` 唯讀零寫入派送；上游通過 `pytest tests/test_analysis_verifier.py`（27/27）與負向情境使用者 E2E `PASS`。
+- **Manifest observation 同步：** 在 `test-corpus/integration/manifest-observations.json` 與 `.claude-plugin/marketplace.json` 同步 `research-hub`（`0.5.55`）、`academic-writing-skills`（`2.1.2`，commit `95f3295a`，PR #67）與 `antigravity-delegate`（`0.1.7`，commit `26d53802`，PR #8）。
 
 本次 pass 涵蓋 2026-05-09 當時 catalog 內的 14 支 skill。
 `gap-to-topic`（2026-05-21 在 catalog v1.5.6 新增）已於 2026-05-21 單獨做過

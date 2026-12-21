@@ -11,7 +11,7 @@ fastest packaged install path, but the same `SKILL.md` files can also be
 loaded by Codex CLI, Cursor, Gemini CLI, Hermes, OpenClaw, Windsurf, or a
 generic API client.
 
-Prerequisite: at least one AI host that can read Markdown context. Claude
+To use skills, choose an AI host that can read Markdown context. Claude
 Code users get marketplace install and auto-triggering; other hosts need to
 point the model at the relevant `SKILL.md` explicitly.
 
@@ -62,12 +62,33 @@ before interpreting an installed plugin as an executable capability.
 [codex-delegate]: https://github.com/WenyuChiou/codex-delegate/blob/master/skills/codex-delegate/SKILL.md
 [antigravity-delegate]: https://github.com/WenyuChiou/antigravity-delegate/blob/master/skills/antigravity-delegate/SKILL.md
 
+## Try the offline Research Hub workspace
+
+You can skip skills and accounts for this demo. [Activate a Python 3.10+ virtual environment](setup-guide.md#hub-venv),
+then run `python -m pip install -U research-hub-pipeline`. Downloading the package needs internet access.
+Check `research-hub open --help` for `--demo` and `--root`. If either is missing,
+check that your terminal is using the Python environment you just upgraded.
+Start in a writable directory and choose a new folder for the samples.
+
+```bash
+research-hub open --demo --root ./research-hub-demo
+```
+
+In the browser, choose the project ending in **reading and review outline**.
+Under **Evidence**, find the claim linked to two sources. It remains unverified
+because the example provides bibliographic records without the passages.
+Stop the server with `Ctrl+C` in the terminal. To return, run
+`research-hub open --root ./research-hub-demo` from the same directory.
+
+You can stop here. Use `research-hub setup` only when you want to configure skills
+or integrations such as Zotero, Obsidian or NotebookLM.
+
 ## Choose an install path
 
 | If you use... | Use this path | Verify with... |
 |---|---|---|
 | Claude Code | `claude plugin marketplace add` + `claude plugin install` | `claude plugin list` |
-| Claude Code plus literature-pipeline automation | Marketplace install plus `pip install research-hub-pipeline` and `research-hub setup` | `claude plugin list` and a `research-hub auto ... --no-nlm` smoke test |
+| Claude Code plus literature-pipeline automation | Marketplace install plus [virtual environment](setup-guide.md#hub-venv) → `python -m pip install research-hub-pipeline` and `research-hub setup` | `claude plugin list` and `research-hub doctor` |
 | Codex CLI / Cursor / Windsurf | Clone the canonical skill repo and load `SKILL.md` into the host's skills/rules directory, or inline it into the prompt | The host's own skill/rules discovery, or an explicit prompt smoke test |
 | Gemini CLI / generic API client | Inline `SKILL.md` as prompt or system context | A prompt smoke test |
 | Hermes | `hermes skills install <raw-SKILL.md-url>` | `hermes skills list`; only `literature-triage-matrix` is verified here on Hermes 0.13.0 |
@@ -105,18 +126,44 @@ The plan needs no Claude binary and writes nothing; repeated output is stable.
 This does not prove real-host install idempotence. Actual installation stops on
 the first CLI failure; scope can be user, project, or local.
 
+### Cross-platform 1-click deployment (`deploy.sh` / `deploy.ps1`)
+
+With `auto`, the scripts select every host with a CLI on the path or a matching settings directory. If none are detected, they stop before fetching or installing anything. Choose one explicitly with `--platform codex` or `-Platform codex`. Use `all` only to target all five hosts.
+
+In the read-only check, `installed` means a receipt or origin marker was found without a source comparison. For `up-to-date`, provide local clones with `--source-root` or `-SourceRoot`. This checks the files supplied by that local copy, including references, scripts and the Zotero helper. `update-available` can indicate a missing or changed file. The check cannot establish the latest upstream version or whether a host loaded the skill.
+
+For teams working across **Claude Code**, **Codex**, **Gemini CLI**, **Antigravity**, and **Cursor**, the deploy wrappers check prerequisites (`git`, `python`, AI hosts, optional `:23119` Zotero port) and copy all 18 leaf skills (plus `zotero-skills` helper scripts and `config.example.json`):
+
+```bash
+# Inspect environment readiness & preview destinations without modifying files
+bash scripts/deploy.sh --platform auto --scope user --check
+bash scripts/deploy.sh --platform auto --scope user --dry-run
+
+# Deploy to project scope, add companion skills, or run workstation setup
+bash scripts/deploy.sh --platform codex --scope project
+bash scripts/deploy.sh --platform auto --with-companions --with-workstation
+```
+
+```powershell
+# Windows PowerShell equivalents
+powershell -ExecutionPolicy Bypass -File .\scripts\deploy.ps1 -Platform auto -Check
+powershell -ExecutionPolicy Bypass -File .\scripts\deploy.ps1 -Platform codex -Scope project -WithCompanions
+```
+
+- **Supported flags:** `--platform auto|claude-code|codex|gemini|antigravity|cursor|all`, `--scope user|project|local`, `--source-root <dir>` (offline local clone directory), `--check` (read-only status table), `--with-companions` (`research-talk-coach` + `technical-visual-explainer`), `--with-workstation` (installs `research-hub-pipeline` and runs `research-hub doctor`), `--force`, and `--dry-run`.
+- **Safe updates & overwrite protection:** Automatically skips targets backed by `.git` clones or marked with `.personal-override` / customized `references/` or edited receipt hashes unless `--force` is passed. Copy-based updates stage into `.staging-*`, write `.ai-research-skills-receipt.json`, verify `SKILL.md` and `zotero_client.py`, and move existing folders into `<dest>/.backups/<timestamp>-<pid>/` before swapping.
+
 ## 1. research-hub
 
 Use this if your workflow includes Zotero, Obsidian, NotebookLM, or any useful
 two-tool subset.
 
-**Recommended (fresh install):**
+[Activate a Python 3.10+ virtual environment](setup-guide.md#hub-venv) before installing the CLI.
 
 ```bash
-pip install research-hub-pipeline
+python -m pip install research-hub-pipeline
 research-hub setup --persona researcher   # or: analyst | humanities | internal
 research-hub doctor
-research-hub auto "agent-based modeling" --max-papers 3 --no-nlm
 ```
 
 `setup` is one interactive command that runs `init` + `install`, prompts for
@@ -170,12 +217,13 @@ OpenClaw and generic API clients should use the raw `SKILL.md` loading
 path in [Using these skills outside Claude Code](#using-these-skills-outside-claude-code)
 until this repo adds release-grade OpenClaw verification.
 
-On the Claude Code default path, a fresh setup writes 12 skills under
+On the Claude Code default path, a fresh setup writes 13 skills under
 `~/.claude/skills/`: `research-hub`, `research-design-helper`,
 `research-context-compressor`, `research-project-orienter`,
 `research-hub-multi-ai`, `literature-triage-matrix`,
 `paper-memory-builder`, `paper-summarize`, `notebooklm-brief-verifier`,
-`zotero-library-curator`, `gap-to-topic`, `research-workflow-orchestrator`.
+`zotero-library-curator`, `gap-to-topic`, `research-workflow-orchestrator`,
+`research-analysis-verifier`.
 
 *Note*: this Python-CLI path (`research-hub setup`) DOES extract skills
 into `~/.claude/skills/`. The Claude Code marketplace path
@@ -192,17 +240,16 @@ pip install "research-hub-pipeline[playwright]"
 research-hub notebooklm login --auto-detect
 ```
 
-First **live** smoke test without NotebookLM (only after the
-[live-run preflight](live-run-preflight.md) and authorization for its data/cost):
+**Separate live smoke (not installation)**
+
+You can stop after `research-hub doctor`. To try a live search, complete the
+[live-run preflight](live-run-preflight.md) and confirm authorization for
+data, cost and writes. `--no-nlm` disables NotebookLM only. It does not disable other network calls,
+models or writes.
 
 ```bash
 research-hub auto "agent-based modeling" --max-papers 3 --no-nlm
 ```
-
-Before asking an AI host to run the Hub literature pipeline, use this Hub runtime
-preflight: `research-hub describe --json`, `research-hub doctor`, then the
-small `auto ... --no-nlm` smoke test above. Installing this catalog or
-copying a `SKILL.md` file does not install the Python CLI.
 
 ### Already ran the bare `install` command?
 
@@ -263,7 +310,7 @@ claude plugin install zotero-skills@ai-research-skills
 ```
 
 Use this only if you need deep Zotero operations beyond research-hub's
-pipeline integration. The current research-workspace source contains 12
+pipeline integration. The current research-workspace source contains 13
 skills and does not include `zotero-skills`; the standalone plugin is
 canonical. The collision documented in [verification.md](verification.md)
 §2026-05-20 is historical. An old installed cache may still contain that copy;
@@ -366,10 +413,19 @@ git clone https://github.com/WenyuChiou/codex-delegate
 git clone https://github.com/WenyuChiou/antigravity-delegate
 ```
 
-Each repo's `SKILL.md` files live under `skills/<skill-name>/`. For
-`research-hub`, that includes 12 skills. `academic-writing-skills` has two
-skills; `zotero-skills`, `codex-delegate`, and `antigravity-delegate` have one
-skill each.
+For a manual install, copy the whole `skills/<skill-name>/` directory so
+references and delegate wrappers stay with `SKILL.md`. Copy any sibling skills
+it references alongside it, keeping relative paths intact. For example,
+`gap-to-topic` needs `skills/research-hub/` next to it so it can read
+`../research-hub/references/research-protocol.md` and
+`../research-hub/references/source-claim-audit.md`.
+
+For `zotero-skills`, also copy `scripts/` and `config.example.json` from the repository root into
+that skill folder. Check for `scripts/zotero_client.py` before using the helper.
+
+The 18 catalog entries include 13 Hub skills and two core writing skills.
+The upstream writing repository also ships four Chinese variants. Hub manuscript
+audits need the [complete trusted writing bundle](runtime-contract.md#local-workspace-and-writing-adapter).
 
 ### 2. Load per host
 

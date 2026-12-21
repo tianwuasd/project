@@ -3,9 +3,10 @@ import hashlib
 import json
 import re
 
+import pytest
 import yaml
 
-from scripts.run_harness_replay import run_replay
+from scripts.run_harness_replay import evaluate_case, run_replay
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,21 @@ def test_behavior_corpus_covers_required_failure_modes():
     assert all(result["passed"] for result in results)
     cancelled = next(result for result in results if result["id"] == "cancel-resume")
     assert cancelled["actual"] == {"status": "terminal", "reason": "cancelled"}
+
+
+@pytest.mark.parametrize("kind,data,status,reason", [
+    ("source_identity", {"observed_titles": []}, "unverified", "missing_title"),
+    ("source_identity", {"observed_titles": ["  "]}, "unverified", "missing_title"),
+    ("source_identity", {"observed_titles": ["Study", " study "]}, "verified", "identity_match"),
+    ("claim_support", {"support_flags": ["false"]}, "rejected", "invalid_support_flags"),
+    ("claim_support", {"support_flags": [1]}, "rejected", "invalid_support_flags"),
+    ("claim_support", {"support_flags": [False, True]}, "accepted", "supported"),
+    ("decision", {"decision": "pending"}, "pending", "acceptance_required"),
+    ("decision", {"decision": "revise"}, "pending", "acceptance_required"),
+    ("decision", {"decision": "accept"}, "running", "accepted"),
+])
+def test_replay_needs_evidence_and_explicit_acceptance(kind, data, status, reason):
+    assert evaluate_case({"kind": kind, "input": data}) == {"status": status, "reason": reason}
 
 
 def test_builder_docs_and_diagrams_have_bilingual_parity():
@@ -96,20 +112,23 @@ def test_round2_report_preserves_failure_evidence_and_measured_counts():
 
 def test_readme_first_screen_routes_why_what_and_how_in_both_locales():
     pairs = (
-        ROOT / "README.md",
-        ROOT / "README.zh-TW.md",
+        ("README.md", "docs/for-agent-harness-builders.md"),
+        ("README.zh-TW.md", "docs/for-agent-harness-builders.zh-TW.md"),
     )
     required = (
-        "Why", "What", "How", "pipeline-overview", "harness-architecture",
-        "hitl-state-machine", "17", "8", "Zotero", "Obsidian", "NotebookLM",
+        "readme-hero", "18", "Claude Code", "Codex", "Zotero", "Obsidian", "NotebookLM",
+        "research-hub setup",
         "claude plugin install research-workspace@ai-research-skills",
     )
-    for path in pairs:
-        text = path.read_text(encoding="utf-8")
-        first_screen = text[:7000]
+    for readme_rel, builder_rel in pairs:
+        text = (ROOT / readme_rel).read_text(encoding="utf-8")
+        first_screen = text[:3500]
         for term in required:
-            assert term in first_screen, f"{path.name}: first-screen route missing {term}"
-        assert first_screen.index("pipeline-overview") < first_screen.index("## Contents") if path.name == "README.md" else first_screen.index("pipeline-overview") < first_screen.index("## 目錄")
+            assert term in first_screen, f"{readme_rel}: first-screen route missing {term}"
+        assert "pipeline-overview" in text and builder_rel in text
+        builder_text = (ROOT / builder_rel).read_text(encoding="utf-8")
+        assert "harness-architecture" in builder_text
+        assert "hitl-state-machine" in builder_text
 
 
 def test_builder_docs_resolve_relative_markdown_links():
@@ -126,7 +145,7 @@ def test_optional_harness_does_not_change_core_skill_count():
     assert data["version"] == 4
     assert len(data["extensions"]) == 1
     assert data["extensions"][0]["required"] is False
-    assert sum(len(family["skills"]) for family in data["families"]) == 17
+    assert sum(len(family["skills"]) for family in data["families"]) == 18
 
 
 def test_release_version_matches_bilingual_glossaries():
@@ -158,17 +177,26 @@ def test_mermaid_sources_match_reviewed_export_hash_manifest():
 def test_image2_assets_match_reviewed_hash_manifest():
     manifest = ROOT / "docs/img/image-2-assets.sha256"
     entries = manifest.read_text(encoding="utf-8").splitlines()
-    assert len(entries) == 6
+    assert len(entries) == 15
     expected_paths = {
         "docs/img/pipeline-overview.png",
         "docs/img/pipeline-overview.zh-TW.png",
+        "docs/img/pipeline-overview.zh-CN.png",
+        "docs/img/pipeline-overview.ja.png",
+        "docs/img/pipeline-overview.ko.png",
         "docs/img/harness-architecture.png",
         "docs/img/harness-architecture.zh-TW.png",
         "docs/img/hitl-state-machine.png",
         "docs/img/hitl-state-machine.zh-TW.png",
+        "docs/img/social-preview.png",
+        "docs/img/readme-hero.en.png",
+        "docs/img/readme-hero.zh-TW.png",
+        "docs/img/readme-hero.zh-CN.png",
+        "docs/img/readme-hero.ja.png",
+        "docs/img/readme-hero.ko.png",
     }
     manifest_paths = [line.split(maxsplit=1)[1] for line in entries]
-    assert len(set(manifest_paths)) == 6
+    assert len(set(manifest_paths)) == 15
     assert set(manifest_paths) == expected_paths
     for line in entries:
         expected, relative = line.split(maxsplit=1)

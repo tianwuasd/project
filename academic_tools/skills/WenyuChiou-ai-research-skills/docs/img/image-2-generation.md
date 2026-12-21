@@ -1,16 +1,16 @@
-# Image 2.0 flowchart generation record
+# Diagram generation record (`image-generator` / Nano Banana + `diagram-design` v2.6.259)
 
-Checked on: **2026-08-31**
+Checked on: **2026-12-16**
 
-This record covers the six flowcharts rendered in the English and Traditional
-Chinese landing READMEs. It records an approved H3 external-generation run; it
-does not authorize unrelated API experiments, scholarly live dogfood, or writes
-to Zotero, Obsidian, or NotebookLM.
+This record covers:
+- **11 README & Social Preview PNGs** (`readme-hero.{en,zh-TW,zh-CN,ja,ko}.png` @ `1672×941`, `pipeline-overview{,.zh-TW,.zh-CN,.ja,.ko}.png` @ `@2x` QHD `2560×1440`, `social-preview.png` @ `1280×640`) in the authentic warm off-white (`#FAFBF9`), Deep Navy (`#0B2742`), Signature Teal (`#0F766E`) 2D monoline style with `github.com/WenyuChiou/ai-research-skills` stamps and audited via GPT-6.3-Astra multimodal verification. `pipeline-overview*` and the classic 2-column `social-preview.png` are rendered via Playwright Chromium combining `4×` SDF-smoothed authentic Teal monoline illustrations with DirectWrite vector typography (zero stage-card grid or deploy banner clutter on `social-preview.png`).
+- **9 Official Full-Color Vector SVG Logo Badges** under `docs/img/logos/` (`claude-code`, `codex`, `gemini`, `antigravity`, `cursor`, `zotero`, `obsidian`, `notebooklm`, `mit-license`).
+- **4 Builder Architecture & HITL PNGs + SVGs** (`harness-architecture*`, `hitl-state-machine*`) generated deterministically from HTML + inline SVG masters using `cathrynlavery/diagram-design` (`v2.6.259`, `scripts/self_check.py --offline`, `scripts/export_svg.py --system-fonts`).
 
 ## Visual system
 
-- OpenAI built-in Image 2.0 generation/editing path.
-- White and soft-blue canvas, navy `#0B2742`, teal `#2DA89C`.
+- `cathrynlavery/diagram-design` `v2.6.259` HTML + inline SVG masters (`--offline` / `--system-fonts`).
+- Opaque off-white/soft-blue canvas (`#F8FAFC` / `#FFFFFF` / `#EFF6FF`), navy `#0B2742`, teal `#2DA89C` / `#0F766E` / `#E8F7F5`.
 - Crisp vector-like lines, rounded cards, restrained shadows, high-contrast type.
 - Shared icon language and spacing across pipeline, architecture, and HITL views.
 - No warning palette, AI-brain imagery, watermark, or invented product claim.
@@ -21,11 +21,19 @@ to Zotero, Obsidian, or NotebookLM.
 
 ### Pipeline overview
 
-The previous reviewed pipeline image and
-[`pipeline-overview-prompt.md`](pipeline-overview-prompt.md) were supplied as the
-content contract. The generated output had to preserve all eight stages, every
-skill chip, the four cross-cutting tools, the `17 / 12 / 4` counts, and the repo
-URL. Stage 2 retained five chips and Stage 7 retained `paper-review`.
+The rendered 5-locale `@2x` QHD (`2560×1440`) workflow roadmaps (`pipeline-overview{,.zh-TW,.zh-CN,.ja,.ko}.png`) display all eight stages in a clean 4×2 horizontal card layout (`18 Core Skills`), with crisp monoline icons and DirectWrite typography:
+
+- **Stage 1:** `research-hub`, `paper-summarize`
+- **Stage 2:** 2 core chips (`literature-triage-matrix`, `gap-to-topic`)
+- **Stage 3:** `research-design-helper`
+- **Stage 4:** companion badge `technical-visual-explainer`
+- **Stage 5:** `codex-delegate`, `antigravity-delegate`
+- **Stage 6:** `research-analysis-verifier`, `research-hub open`
+- **Stage 7:** `paper-memory-builder`, `academic-writing-skills`
+- **Stage 8:** `paper-review`, companion badge `research-talk-coach`
+- **Bottom bands:** full-width **All-Stage Backbone (Stages 1–8): Memory, Routing & Automation** (`research-context-compressor`, `research-project-orienter`, `research-workflow-orchestrator`, `research-hub-multi-ai`) and **MCP Protocol Bridge** (`research-hub-mcp`, `zotero-skills`, `zotero-library-curator`, Obsidian, `notebooklm-brief-verifier`, WebMCP) with the repo stamp `github.com/WenyuChiou/ai-research-skills`.
+
+[`pipeline-overview-prompt.md`](pipeline-overview-prompt.md) is preserved alongside as the historical vertical Image 2.0 prompt reference.
 
 ### Harness architecture
 
@@ -82,23 +90,64 @@ is not acceptance evidence.
 
 | Asset | Dimensions | SHA-256 |
 |---|---:|---|
-| `pipeline-overview.png` | 917×1716 | `e8242b3b717ac1d8dc96ac7c0f90dbca126618385da45d53fa490e68fe8701d2` |
-| `pipeline-overview.zh-TW.png` | 917×1716 | `68f45b6c3cc4cb0be7fac35ba171d970ce30ff28adea9dc744410933a2eadf9c` |
-| `harness-architecture.png` | 913×1722 | `d2393d728352e6d18e5c06292d488d09903a69554acb30ca53209ca12055eae3` |
-| `harness-architecture.zh-TW.png` | 914×1721 | `c53415b4fa9fd7abfb836a19803642c4543df81c6ff113a3bdc6c507daf910c9` |
-| `hitl-state-machine.png` | 1536×1024 | `0006206f850bae11cbd98bb423fd21379c29ca517a4d45e7912946545e6d3322` |
-| `hitl-state-machine.zh-TW.png` | 1536×1024 | `58e2469ddabd02856409f08c23bcb95d52b7b4a8552221467654f4245d7f2281` |
+| `pipeline-overview.png` | 2560×1440 | `cbe417cf707e44af4142fa85ca69bf42d4c6f06d097bf6aea740efd8c5608731` |
+| `pipeline-overview.zh-TW.png` | 2560×1440 | `b8f06a06a461fdb95cef2cce549adbdd7765a6ee1f478c9bde997c34d863d85b` |
+| `harness-architecture.png` | 1840×2120 | `8324c2cd48d86edb0acd0ca53c3bb78dcc22d0e638a315d131b10a21859e02d0` |
+| `harness-architecture.zh-TW.png` | 1840×2120 | `be448bcffcdc9bd72701d31aca0c0aaa7db9114183980fa054cb69d29c01cb85` |
+| `hitl-state-machine.png` | 2560×1720 | `1034bb4a670357808cac677378bcb0ebb27af2a9a3427b5c6ad75e5ec25d8f24` |
+| `hitl-state-machine.zh-TW.png` | 2560×1720 | `ee9075da7f5b39c79ab1531120603fc9ccc42ba10fa61c860e6b9a67316c5903` |
+| `social-preview.png` | 1280×640 | `9dd1ebed9366c4d757f1b013a25919dae09fe839adbec353b95f025dbfc8d61f` |
+| `readme-hero.en.png` | 1672×941 | `4d6b0bc8c5dc4dfdf5bead260cc9652b7af90b1f055babcb1456c6118cc072f8` |
+| `readme-hero.zh-TW.png` | 1672×941 | `a4cc84d74133afa5443c71b28b0ccc4e014cabc802fb920f7f975f40ffd1a0eb` |
+| `readme-hero.zh-CN.png` | 1672×941 | `1136eb1b777917a04e8fd10a67f32f83805d98ca8d4098448083f1bc87cee590` |
+| `readme-hero.ja.png` | 1672×941 | `884b9ec2ecedf53e997ccee4e325cbcb22009fff84fa711614645b216ab00ceb` |
+| `readme-hero.ko.png` | 1672×941 | `6a31b691a7cb5279bf8db43e2d92fbc5201c82c9e2fb3846dac4dd00884e8c8c` |
+| `pipeline-overview.zh-CN.png` | 2560×1440 | `60feed92cf976af2925e544348983e268c6717bdb9345b47ef97eafdf831fa2f` |
+| `pipeline-overview.ja.png` | 2560×1440 | `5b4ccd019310a104a1ab2d7dc73ad449087ed8b2375b9c31b17967c581c3fbb5` |
+| `pipeline-overview.ko.png` | 2560×1440 | `4313a556eefba75ae78e9f88adef6ababa0e0a459959b1ce2283071a25bac9ec` |
 
-The machine-readable copy is [`image-2-assets.sha256`](image-2-assets.sha256).
+The machine-readable CI copy for all 15 reviewed PNGs (5 localized QHD roadmaps, 4 builder diagrams, `social-preview.png`, and 5 localized README hero posters) is [`image-2-assets.sha256`](image-2-assets.sha256).
+
+## Source HTML masters and reproduction commands
+
+All 4 builder HTML + inline SVG source masters live under [`masters/`](masters/) (`harness-architecture*`, `hitl-state-machine*`). The 5 Nano Banana Hero assets (`readme-hero.*.png`), 5 Playwright `@2x` QHD `pipeline-overview*` assets, and classic 2-column `social-preview.png` were validated directly via `read_file` and GPT-6.3-Astra multimodal critique.
+
+To validate, export standalone SVGs, and rasterize PNGs from these committed masters:
+
+```bash
+# 1. Verify all 4 builder HTML + inline SVG masters (requires cathrynlavery/diagram-design v2.6.259)
+python ~/.agents/skills/diagram-design/scripts/self_check.py --offline docs/img/masters/*.html
+
+# 2. Export standalone builder SVGs
+for stem in harness-architecture harness-architecture.zh-TW hitl-state-machine hitl-state-machine.zh-TW; do
+  python ~/.agents/skills/diagram-design/scripts/export_svg.py \
+    "docs/img/masters/${stem}.html" "docs/img/${stem}.svg" --system-fonts
+done
+
+# 3. Rasterize the root <svg> of each builder master with Playwright Chromium
+#    (@2x device_scale_factor for the 4 builder PNGs)
+python -c "
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+masters = Path('docs/img/masters')
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    for name, scale in [('harness-architecture',2),('harness-architecture.zh-TW',2),('hitl-state-machine',2),('hitl-state-machine.zh-TW',2)]:
+        page = b.new_page(viewport={'width':1440,'height':1800}, device_scale_factor=scale)
+        page.goto((masters / f'{name}.html').resolve().as_uri(), wait_until='load')
+        page.evaluate('document.fonts.ready')
+        page.locator('svg').first.screenshot(path=f'docs/img/{name}.png', omit_background=True)
+        page.close()
+    b.close()
+"
+```
 
 ## Regeneration checklist
 
-1. Revalidate the 17-skill catalog and stage mappings.
-2. Use the current English image as the style reference and the Mermaid/content
-   source as the topology reference.
-3. Generate English first; reject any missing label, node, count, or edge.
-4. Localize zh-TW from the accepted English composition. Reject Simplified
-   Chinese, English-prose leakage, or topology drift.
-5. View all six outputs at original resolution and at README width.
-6. Run the bilingual topology, local-link, and asset-hash tests.
-7. Update `image-2-assets.sha256` only after independent review.
+1. Revalidate the 18-skill catalog and stage mappings.
+2. Edit the corresponding HTML master(s) under `docs/img/masters/` while preserving the Mermaid `.mmd` / prompt contracts.
+3. Run `self_check.py --offline` and reject any width-budget overflow, missing label, node, count, or edge.
+4. Confirm Simplified Chinese absence (`软件`/`网络`/`数据`) and EN/zh-TW composition parity.
+5. Re-export SVGs (`--system-fonts`) and rasterize PNGs, then inspect all outputs via image viewer.
+6. Run `pytest tests/test_harness_contract.py` (and full `pytest -q`).
+7. Update `image-2-assets.sha256` after visual review.

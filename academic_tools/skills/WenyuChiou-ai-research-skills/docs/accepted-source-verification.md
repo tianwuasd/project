@@ -123,23 +123,35 @@ The offline validator binds recorded manifest bytes to their Git blob hash.
 Commit/tree IDs are recorded provenance: it does **not** independently prove
 commit-to-tree-to-path linkage or remote origin. A maintainer must verify that
 lineage from the canonical source before adding a real observation. The Zotero
-0.4.0 observation comes from commit `9313766a53f1335929e59520fd5c33adbae601b5`;
-that is an unpublished source candidate, not a published release (latest checked
-release v0.2.0). The earlier Hub 0.5.10 observation and accepted source reviews through 0.5.20
-are preserved in the Hub source history. The active Hub 0.5.52 record
-(`research-hub` `v1.10.0+`, source `research-hub-pipeline==1.10.0`) is a
-manifest-only observation at commit `f8f414d374230c994fdd4444524dc37534a4e19a`,
-with tree `5ae6e7002e48a34aaea1aa9b4908f358b9f9333a` and plugin manifest
-blob `07a12030e2dd3e70186cf4f8ace95ae02c13f43c`, not an accepted-source
+0.4.0 observation comes from commit `f86213a6e7c6070bd0fbb3abc0975f0c74f0ebe4`
+(tree `1dda31776b0a11e71f1bc14a2278fabef9eb14d7`, manifest blob
+`eaabcb7b42c437f8cf052b4079d44001f2228a60`; GitHub Release `v0.4.0` published on
+2026-12-18; historical accepted baseline remains `0.3.1`). The earlier Hub
+0.5.10 observation and accepted source reviews through 0.5.20 are preserved in
+the Hub source history. The active Hub 0.5.67 record (`research-hub` `v1.15.0`,
+PR #367, PyPI `research-hub-pipeline==1.15.0`) is a manifest-only
+observation at commit `009c280394965ef9655b4abbf09c7b2d2febecf3`, with tree
+`d5f825d63bf8d08ebc29eb019fc13028725c2bd5` and plugin manifest blob
+`02ec554210590db7249a9b17072c418bc6987ba4`, not a renewed accepted-source
 review. The accepted Hub baseline remains 0.5.20, and the floating installation
 ref remains `master`. No source-content or host-loading acceptance is renewed.
-The academic-writing-skills 2.1.0 cache observation is bound to commit
-`dda89236d43e40dbc47fb255a94cccee0b033e72`, tree
-`1585189832b12123473f9b8d867e5e5b25d99455` and plugin manifest blob
-`66ca09f4bd7f46d763f517bd31bbc5e2d28dbe69` (adapter provenance:
-`adapter_version` `1.0.0`, `verified_files` `180`, `manifest_sha256`
-`2315e0abb55014d081984a8498f2bd74b8a7e27cfebddef959269c1d563d4918`). The
-accepted academic snapshot remains 1.3.24. At that observed commit, the two
+
+The current academic-writing-skills 2.5.0 cache observation follows `main`
+at commit `c9ea3309848952de686d35ae8d4f27f178399932`, tree
+`fe741908a7710c80c1fe1a6c93624e806ca67703` and plugin manifest blob
+`b9975d9d7c3b6ca39d494eb6af345db507f78b89`. The accepted snapshot remains
+1.3.24. This refresh covers only the manifest.
+
+The previous academic-writing-skills 2.4.0 cache observation followed `main`
+at commit `b2252a859affb15ffb4bf3a86b6e077a2ebb82ef`, tree
+`d0ea5a46e4a14679891326ff23e50b8490a8b68f` and plugin manifest blob
+`5126babf9a95fee6523b2f4e76458abcc2dcb929`.
+
+The previous academic-writing-skills 2.3.0 cache observation was bound to commit
+`4ef6aea5486633ff0883f6116700d4df5ff0865a`, tree
+`0a56c16f7e84b1ab2dd3d96a2e011212c2b9cdc5` and plugin manifest blob
+`b4f7429489d3c1443c67a764c36e35224df86d5f` (the accepted academic snapshot
+remains 1.3.24). At that observed commit, the two
 cataloged English entrypoints remain `skills/academic-writing-skills/SKILL.md`
 and `skills/paper-review/SKILL.md`; upstream also contains four
 `-zh-tw`/`-zh-cn` companion entrypoints. This cache-only update neither adds
@@ -148,14 +160,14 @@ parity or host loading. The floating installation ref remains `main`; it is not
 a source pin.
 
 The codex-delegate 0.1.7 cache observation is bound to commit
-`5b3d10112237e64716a685ec07170cb951e26c2d`, tree
-`a93cb546d601a3054cd0179d644895e0976c2b17` and plugin manifest blob
+`70fe6b18a748bd183cc5f897f2c1f40fbdc1bcd3`, tree
+`ab635dac1af4461b1a33bf139eee796ed09e9d1c` and plugin manifest blob
 `fbbebe86f95ea742eff0a9ae235cda2b687efed4`; the accepted codex-delegate
 baseline remains 0.1.5 and the floating installation ref remains `master`. The
-antigravity-delegate 0.1.5 cache observation is bound to commit
-`8f48484a41768fed3b67cbe37b41f57757dd7349`, tree
-`cfb9a366c3c75776557047b5a3d222ccdb27f5e4` and plugin manifest blob
-`92c119c72852a3317dbbddce81fb4776404bede4`; the accepted antigravity-delegate
+antigravity-delegate 0.1.7 cache observation is bound to commit
+`3c4753b6e83b05289f67a84be91a33f327525b69`, tree
+`14c31d2d1e1cf95dab7b677131dcd70a6b9e4aeb` and plugin manifest blob
+`6381e00bd9865076aef7e3ae5ebc673b91c5a407`; the accepted antigravity-delegate
 baseline remains 0.1.3 and the floating installation ref remains `master`. No
 source-content or host-loading acceptance is renewed for either delegate.
 

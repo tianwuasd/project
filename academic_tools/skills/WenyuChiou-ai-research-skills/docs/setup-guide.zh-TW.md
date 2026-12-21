@@ -5,7 +5,7 @@
 安裝前先選路線。這份文件涵蓋原生 Stage 1 研究，以及可選的
 Claude Code/plugin 或 Research Hub CLI 安裝。
 已經選用 Claude Code 安裝路線的使用者，可直接看
-[install.zh-TW.md](install.zh-TW.md)（那篇只講 plugin install）。
+[install.zh-TW.md](install.zh-TW.md)（含外掛與工作台安裝方式）。
 
 ## 安裝前先選路線
 
@@ -20,14 +20,35 @@ Claude Code/plugin 或 Research Hub CLI 安裝。
 
 **可選安裝路線的時間預算：**
 
-- Phase A + B 單獨跑（~20 分鐘）→ 裝好 17 支裡的 12 支；research-workspace plugin 裡的 prompt-only 與 workspace-file skills 立刻能用，不需要 Zotero。
-- Phase A + B + C（~40 分鐘）→ 15 支 wired with Zotero 連接（B-extra 加 academic-writing-skills，Phase C 加 zotero-skills）。
+- Phase A + B 單獨跑（~20 分鐘）→ 裝好 18 支裡的 13 支；research-workspace plugin 裡的 prompt-only 與 workspace-file skills 立刻能用，不需要 Zotero。
+- Phase A + B + C（~40 分鐘）→ 16 支 wired with Zotero 連接（B-extra 加 academic-writing-skills，Phase C 加 zotero-skills）。
 - Phase A + B + C + D（~60 分鐘）→ research-workspace skills 接上 research-hub Python pipeline；codex / antigravity delegate 等 Phase E3。
 
 任何一個 phase 收手都可以、用裝好的就行。
 
 **約定**：每個步驟結尾有 `# verify` 區塊，跑那行命令確認沒爆才往下走。
 跑失敗的話看 [Phase F — 故障排除](#phase-f--故障排除)。
+
+---
+
+## 試用 Research Hub 離線工作台
+
+只想看工作台，可以跳過技能安裝與帳號設定。先[啟用 Python 3.10 以上的虛擬環境](#hub-venv)，
+再執行 `python -m pip install -U research-hub-pipeline`。下載套件需要網路。
+執行 `research-hub open --help`，若未列出 `--demo` 與 `--root`，
+請確認終端機使用的是剛更新的 Python 環境。第一次請在可寫入的目錄下，
+選一個全新的資料夾存放範例。
+
+```bash
+research-hub open --demo --root ./research-hub-demo
+```
+
+在瀏覽器選取標題結尾為 **reading and review outline** 的專案，
+到「證據」頁查看連結了兩筆來源的主張。
+範例只有書目資料，仍需要閱讀原文才能判斷證據是否支持主張。
+在終端機按 `Ctrl+C` 停止服務。下次在相同目錄執行 `research-hub open --root ./research-hub-demo` 即可重開。
+
+到這裡就能結束試用。需要設定技能或串接 Zotero、Obsidian 或 NotebookLM 時，才執行 `research-hub setup`。
 
 ---
 
@@ -60,16 +81,8 @@ claude --version
    這個 checkbox 是 #1 安裝失敗原因。
 4. macOS / Linux：預設即可。
 
-```bash
-# verify
-python --version
-# 預期：Python 3.10.x 或更新（3.10、3.11、3.12 都行）
-
-pip --version
-# 預期：pip 23.x 或更新
-```
-
-macOS / Linux 上指令可能是 `python3` 跟 `pip3`，兩種都行，下面其餘步驟相應替換。
+macOS 或 Linux 使用 `python3 --version`，Windows 使用 `py -3 --version`，
+確認版本為 Python 3.10 以上。建立[虛擬環境](#hub-venv)時會一併安裝 pip。
 
 ### A3. 安裝 Git
 
@@ -120,12 +133,12 @@ claude plugin list
 # 預期：research-workspace@ai-research-skills 出現、標 ✔ enabled。
 # （marketplace plugin 不會展到 ~/.claude/skills/;它們住在
 #  ~/.claude/plugins/cache/ai-research-skills/research-workspace/
-#  <version>/skills/<name>/ 底下。這個 plugin 帶 12 個 skill:
+#  <version>/skills/<name>/ 底下。這個 plugin 帶 13 個 skill:
 #  literature-triage-matrix、research-hub、research-design-helper、
 #  paper-memory-builder、paper-summarize、notebooklm-brief-verifier、
 #  research-context-compressor、research-project-orienter、
 #  research-hub-multi-ai、zotero-library-curator、gap-to-topic、
-#  research-workflow-orchestrator。)
+#  research-workflow-orchestrator、research-analysis-verifier。)
 ```
 
 ### B3. Smoke test：3 篇 paper 出表
@@ -154,7 +167,7 @@ Claude 回「我沒有這個 skill」或沒生表 → 看 [F2](#f2-claude-沒-tr
 
 ### Phase B checkpoint
 
-17 支裡的 12 支裝好（research-workspace plugin），有 working literature matrix，
+18 支裡的 13 支裝好（research-workspace plugin），有 working literature matrix，
 不需要 Zotero 或其他外部整合。
 原生 Stage 1 發現文獻不需要 Phase C / D / E；依照
 [原生文獻發現路線](pipeline.zh-TW.md#1-找文獻)，交接符合需求就可停下。
@@ -178,7 +191,7 @@ claude plugin list
 # (marketplace plugin 不展到 ~/.claude/skills/ —— 看 README 它們實際住哪。)
 ```
 
-裝完後進到 14/17 — banned-word audit、claim-evidence check、journal format、reviewer response，並包含 `paper-review`。
+裝完後進到 15/18 — banned-word audit、claim-evidence check、journal format、reviewer response，並包含 `paper-review`。
 只要做 lit triage / lit review 就跳過。
 
 ---
@@ -244,7 +257,7 @@ Claude 應該呼叫 Zotero local API、回真的 title。
 
 ### Phase C checkpoint
 
-17 支裡 15 支 wired up（research-workspace 12 支 + Phase B-extra 的 2 支 academic-writing-skills + zotero-skills），
+18 支裡 16 支 wired up（research-workspace 13 支 + Phase B-extra 的 2 支 academic-writing-skills + zotero-skills），
 zotero-library-curator 從 preview-only 升級成 apply-capable。剩下 2 支（`codex-delegate`、`antigravity-delegate`）
 等 Phase E3 裝完對應的 CLI binary 後加進來。Phase D 為所選 pipeline 動作加入可選的 Hub CLI 路線。
 原生文獻發現與 paper search 不需要 Zotero 或 Hub CLI；不用完成 Phase C 也可選擇 Phase D。
@@ -259,11 +272,11 @@ Obsidian / NotebookLM 整合、cluster 管理、curator skill 會 defer 給它�
 
 ### D1. 安裝 package
 
-```bash
-pip install research-hub-pipeline
-```
+安裝 CLI 前，請先[啟用 Python 3.10 以上的虛擬環境](#hub-venv)。
 
-出現 `Permission denied` 或想 isolation → 看 [F5](#f5-pip-install-permission-或-isolation)。
+```bash
+python -m pip install research-hub-pipeline
+```
 
 ```bash
 # verify
@@ -326,7 +339,7 @@ NotebookLM 只在另外選擇且授權後加入。
 
 ### Phase D checkpoint
 
-完成 Phase B-extra 與 Phase C 時，共 15/17 支 skill wired up。
+完成 Phase B-extra 與 Phase C 時，共 16/18 支 skill wired up。
 不使用 Zotero 時，只執行選定的 Hub 動作；未選用的整合不是原生研究的必要前提。
 Phase E3 再加兩個選用 delegation skills。
 
@@ -454,33 +467,32 @@ curl -v http://localhost:23119/api/users/0
 - 確認 library 不是空的 — Zotero 桌面版裡至少加一筆 item。
 - 用 Zotero Web API 替代 local API → 確認 API key 有設好，看 [zotero-skills README](https://github.com/WenyuChiou/zotero-skills#readme)。
 
-### F5. `pip install` permission 或 isolation
+<a id="hub-venv"></a>
 
-`pip install research-hub-pipeline` 出現 **`Permission denied`** 或 **`error: externally-managed-environment`**：
+### F5. 啟用 Python 虛擬環境
 
-**最好**（isolation、不需要 system pip）：
+請使用 Python 3.10 以上版本，依作業系統選一段指令。將 Hub 裝在虛擬環境中，
+可避開系統 Python 的 `externally-managed-environment` 限制。
+若 Debian 或 Ubuntu 缺少建立虛擬環境的工具，請先安裝對應的 `python3-venv` 套件。
 
-```bash
-pip install --user pipx
-python -m pipx ensurepath   # 把 pipx 的 bin 加到 PATH；裝完開新 terminal
-python -m pipx install research-hub-pipeline
-```
-
-`python -m pipx`（不是直接 `pipx`）規避剛 `pip install --user` 完
-user-scripts 資料夾還沒進 PATH 的情況。
-
-**替代**（venv）：
+**macOS / Linux**
 
 ```bash
-python -m venv ~/.venvs/research-hub
-source ~/.venvs/research-hub/bin/activate   # macOS / Linux
-# 或 Windows：
-~/.venvs/research-hub/Scripts/Activate.ps1
-pip install research-hub-pipeline
+python3 -m venv "$HOME/.venvs/research-hub"
+source "$HOME/.venvs/research-hub/bin/activate"
 ```
 
-裝完 `research-hub --version` 應該 work。用 venv 的話、每個要用 research-hub 的新 terminal 都要先 activate
-（或把 venv 的 `bin/` 永久加到 PATH）。
+**Windows PowerShell**
+
+```powershell
+py -3 -m venv "$HOME\.venvs\research-hub"
+& "$HOME\.venvs\research-hub\Scripts\Activate.ps1"
+```
+
+若 PowerShell 阻擋啟用指令，請改在命令提示字元中執行
+`"%USERPROFILE%\.venvs\research-hub\Scripts\activate.bat"`。
+
+請回到原本的安裝步驟，在同一個終端機繼續。日後開啟新終端機時，只需重跑第二行來啟用既有環境。
 
 ### F6. `research-hub doctor` 顯示紅色錯誤
 
@@ -493,7 +505,7 @@ pip install research-hub-pipeline
 ### F7. 非 Claude Code host 上的 skill 安裝
 
 要在 Codex CLI / Gemini CLI / Cursor / Hermes 等 agentskills.io 相容 host 上用這些 skill，
-看 [README → 相容性](../README.zh-TW.md#7-相容性-compatibility)
+看 [Runtime Contract → Host 相容性](runtime-contract.zh-TW.md#host-相容性)
 跟 [Hermes 相容性審計](../.research/hermes-compatibility-audit.md) 了解什麼經過驗證、什麼是 host-specific。
 
 ---
@@ -502,4 +514,4 @@ pip install research-hub-pipeline
 
 - Skill-by-skill 安裝參考：[install.zh-TW.md](install.zh-TW.md)
 - Workflow-by-workflow 指南：[researcher-workflow-checklist.zh-TW.md](researcher-workflow-checklist.zh-TW.md)
-- 17 支 skill 完整 catalog：[skill-directory.zh-TW.md](skill-directory.zh-TW.md)
+- 18 支 skill 完整 catalog：[skill-directory.zh-TW.md](skill-directory.zh-TW.md)

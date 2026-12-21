@@ -15,7 +15,195 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-20
+
+### Added
+
+- Added cross-repo closed-loop contract smoke checker (`scripts/check_cross_repo_smoke.py`), shared 14-vector unsafe path fixture (`tests/fixtures/unsafe_paths_vectors.json`), and unit suite (`tests/test_cross_repo_smoke.py`) supporting offline CI checks and `--installed` isolated temp-dir probes (`RESEARCH_HUB_NO_ZOTERO=1`).
+- Added a cross-OS `.gitattributes` (`* text=auto eol=lf`) SHA-256 reproducibility note in `docs/skill-directory{,.zh-TW}.md`.
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.10.0`), `catalog/skills.yml` (`research-hub-pipeline>=1.15.0`, updated `technical-visual-explainer` companion `1.2.0` @ `3b88776270f09665a0bf17198e3e69086bdc6714`), `test-corpus/integration/manifest-observations.json`, `tests/test_hub_source_acceptance.py`, `tests/test_install_contract.py`, `tests/test_academic_manifest_observation.py`, all 5 localized README preview links, `docs/accepted-source-verification.md`, `docs/skill-directory{,.zh-TW}.md`, `docs/glossary{,.zh-TW}.md`, and `docs/verification{,.zh-TW}.md` for the Phase 2 closed-loop releases:
+  - `research-hub` / `research-workspace` `v1.15.0` / `0.5.67` (`009c2803`, PR #367, PyPI `research-hub-pipeline==1.15.0`)
+  - `academic-writing-skills` `v2.5.0` (`c9ea3309`, PR #73)
+  - `technical-visual-explainer` `v1.2.0` (`3b887762`, PR #7)
+
+## [1.9.15] - 2026-12-19
+
+### Added
+
+- Registered optional `companions:` (`$defs.companion`) in `schema/skills.schema.json` and `catalog/skills.yml` for `technical-visual-explainer` (`v1.1.2`, commit `854b3f8`) and `research-talk-coach` (`v1.0.0`, commit `aae018f7`), omitting `companions` automatically in `scripts/catalog_v3_view.py`.
+- Embedded the calibrated 7-category Tool-Routing Decision Matrix in `docs/skill-directory{,.zh-TW}.md` (4-way figure split, 5-way multi-agent split, explicit `--apply` / `--human-approvals` rules, and external/optional labels), linked from all 5 localized READMEs.
+- Added `check_installed_frontmatter` (`yaml.safe_load` across deployed core + companion `SKILL.md` files) to `scripts/check_skill_drift.py` with unit coverage in `tests/test_skill_health.py`.
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.15`), `catalog/skills.yml` (`research-hub-pipeline>=1.14.0`), `test-corpus/integration/manifest-observations.json`, `tests/test_hub_source_acceptance.py`, `tests/test_install_contract.py`, `docs/accepted-source-verification.md`, `docs/glossary{,.zh-TW}.md`, `docs/verification{,.zh-TW}.md`, and all 5 localized README preview links to `research-hub` `v1.14.0` / plugin `0.5.66` (merge commit `8ca7099cd84c934c7e5512d0fde9a4fe80308ddf`, PR #365).
+- Updated Stage 5–6 crosswalk in `docs/pipeline{,.zh-TW}.md` to include `research-analysis-verifier`, `technical-visual-explainer`, and `academic-writing-skills`.
+- Recorded `technical-visual-explainer` `v1.1.2` (`854b3f8`, YAML frontmatter fix) and `agent-collab-skills` PR #13 (`bce24870`).
+
+## [1.9.14] - 2026-12-18
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.14`), `test-corpus/integration/manifest-observations.json`, `catalog/skills.yml`, `docs/skill-directory{,.zh-TW}.md`, `docs/glossary{,.zh-TW}.md`, `docs/verification{,.zh-TW}.md`, and manifest observation tests (`tests/test_academic_manifest_observation.py`, `tests/test_hub_source_acceptance.py`) across all 7 updated upstream repositories (manifest blobs and accepted-source baselines unchanged):
+  - `academic-writing-skills` (`2.3.0`, `main` `4ef6aea5`, PR #70/#71): streamlined READMEs, restored section-guide tables in `docs/USER_GUIDE{,.zh-TW,.zh-CN}.md`, and aligned `Meta Muse Code` labels.
+  - `research-hub` / `research-workspace` (`0.5.65`, `master` `cdc9b017`, PR #364): added CI badge & `Cursor` host, aligned `notebooklm-py` `0.8.6` docs, scoped Writing adapter claims to CI-tested `2.0.1` (`1.8.0` screenshot baseline), and noted `v1.13.0` citation verification/sync.
+  - `zotero-skills` (`0.4.0`, `master` `f86213a6`, PR #12, GitHub Release `v0.4.0`), `codex-delegate` (`0.1.7`, `master` `70fe6b18`, PR #19), and `antigravity-delegate` (`0.1.7`, `master` `3c4753b6`, PR #9): aligned README badges/host tables, PowerShell `-BriefPath` docs, and `v0.4.0` release notes.
+  - Companions: `technical-visual-explainer` (`v1.1.1`, `main` `810616ae`, PR #5) and `research-talk-coach` (`v1.0.0`, `main` `aae018f7`, PR #2, initial GitHub Release `v1.0.0`), now indexed in `docs/skill-directory{,.zh-TW}.md`.
+
+## [1.9.13] - 2026-12-18
+
+### Added
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.13`), `catalog/skills.yml` (`research-hub-pipeline>=1.13.0` on PyPI, `paper-memory-builder` citation audit outputs), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.65` (`research-hub` `v1.13.0`, commit `a5c24172`, PR #363): adds interactive 4-mode manuscript citation verification, deep-search enrichment, 6 usage categories + `cited_aspect`, bounded XXE-safe `.docx`/`.tex`/`.md`/`.bib` extraction, local quote anti-hallucination checks, fail-closed DOI/arXiv gating, and clean idempotent Zotero (`Manuscripts/<slug>`) & Obsidian (`manuscripts/<slug>/00_citation_map.md` + `citations.base`) sync with graceful Zotero-free / Obsidian-free fallback and `--clean` teardown.
+
+## [1.9.12] - 2026-12-18
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.12`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.10` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.64` (commit `f0563fd2`, PR #362), closing native-Windows `str(Path)` / `f"{Path}"` / `os.path.join` branch-pruning overwrite risks (`P1-R2-01`) and `print()`/`logging.*`/`warnings.warn()` display-only literal false positives (`P2-R2-01`).
+- Recorded companion ecosystem upgrade [`technical-visual-explainer`](https://github.com/WenyuChiou/technical-visual-explainer) `v1.1.1` (commit `1442453c`, PR #3; deterministic Mode 2 SVG + synchronized `.drawio` `flowchart_kit.py`, SVG `FIG011` preflight in `audit_paper_figure.py`, streamlined EN/`zh-TW` READMEs, `24/24` evals + `4/4` unit tests + CI green).
+
+## [1.9.11] - 2026-12-17
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.11`), `catalog/skills.yml` (`academic-writing-skills` `2.3.0`, commit `c1118e59`, PR #69), `test-corpus/integration/manifest-observations.json`, docs, and manifest-observation tests for `academic-writing-skills` `2.3.0` (`(a)`/`(b)` panel tag defaults with `nature`/`science-cell` overrides, `FIG010` `/Type3` PDF check, `>= 11 pt` `FIG008` PDF micro-text check, O(N) negative scientific mathtext `FIG003` exemptions, upgraded `Table 1.` spanner examples, and unified visual routing), and updated companion `WenyuChiou/technical-visual-explainer` `v1.1.0` descriptions across all 5 localized `README` files.
+
+## [1.9.10] - 2026-12-17
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.10`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.9` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.63` (commit `93e7c9ec`, PR #361), adding leading-zero width stripping in format specs, loop `break`/`continue`/`maybe_exit` and `Path` comparison handling, numeric `ast.Div` / `/=`, `user_args`/`--` `=`-flag & Pass-1 single-quote span gating, and P2B `\`-chain leaf refinement.
+
+## [1.9.9] - 2026-12-17
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.9`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.8` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.62` (commit `6da163f3`, PR #360), closing all five verifier boundary cases from `v1.12.7` (repeated `Rscript -e`, `format_spec` + bounded scalar/loop AST resolution with overflow/mutation guards, `-uc'...'`/`-lc'...'` attached combined short flags, wrapper `--` child-interpreter reset, and unquoted multi-token `cmd /c` / `powershell -Command` tails).
+
+## [1.9.8] - 2026-12-17
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.8`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.7` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.61` (commit `39ac73cf`, PR #359), which adds static AST Python `-c` / `Rscript -e` inline artifact extraction protecting existing and future outputs outside `results/` without decoy leaks (`w`, `r`, `c`), enforces `allow_subcmd_flags` on attached `--command=`/`--cmd=`, and eliminates uncreated POSIX backslash-escape decoy false positives.
+
+## [1.9.7] - 2026-12-17
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.7`), `catalog/skills.yml` (`academic-writing-skills` `2.2.0`, commit `3a6e40af`, PR #68), `test-corpus/integration/manifest-observations.json`, docs, and manifest-observation tests for `academic-writing-skills` `2.2.0`, which adds the clean-room MIT `publication_clean.mplstyle` and `publication_figure_template.py` Open L-axes plotting assets (`en`/`zh-TW`/`zh-CN`), `FIG008` (`< 11 pt`) and `FIG009` (`.bar_label()`) AST lints, deterministic `generate_example_figures.py`, and re-rendered 18-image Before/After showcase.
+
+## [1.9.6] - 2026-12-17
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.6`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.6` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.60` (commit `c4e1cdd4`, PR #358), which distinguishes user-script `-c`/`--command`/`--cmd` options from shell subcommand invocations (`_SubcmdTracker`) and protects mixed-separator Windows trailing backslashes plus apostrophe filename spans on `--write-report`.
+
+## [1.9.5] - 2026-12-16
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.5`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.5` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.59` (commit `abc21ff3`, PR #357), which preserves structured `list[str]` argv boundaries for hyphenated/semicolon flag values and adds dual Windows `CommandLineToArgvW` + POSIX shell tokenization so unquoted `&`/`;`/`'`/trailing-backslash Windows paths are protected on `--write-report`.
+
+## [1.9.4] - 2026-12-16
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.4`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.4` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.58` (commit `8acb991d`, PR #356), which replaces regex-only command splitting with hybrid POSIX/Windows argv tokenization (`_tokenize_hybrid_argv`) so whole-argument quoted `--flag=value` args, `subprocess.list2cmdline(...)`, Windows double-quote backslash escapes, and `list[str]` argv items are protected on `--write-report`.
+
+## [1.9.3] - 2026-12-16
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.3`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.3` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.57` (commit `d2e25e9e`, PR #355), which seals literal bracketed filenames, quoted space-containing script/config commands, and normalized `./`/root-level future output globs on `--write-report`.
+
+## [1.9.2] - 2026-12-16
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.2`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.2` on PyPI), `test-corpus/integration/manifest-observations.json`, docs, and contract tests for `research-workspace` `0.5.56` (commit `c12212ba`, PR #354), which protects the complete workspace evidence inventory on `--write-report`.
+- Expanded `docs/img/image-2-assets.sha256` and `tests/test_harness_contract.py` to verify SHA-256 digests across all 15 reviewed PNGs (`pipeline-overview*`, `harness-architecture*`, `hitl-state-machine*`, `social-preview.png`, and `readme-hero.*`), and aligned `docs/img/image-2-generation.md` with the 5-locale `@2x` QHD horizontal roadmap layout.
+
+## [1.9.1] - 2026-12-16
+
+### Changed
+
+- Updated all 5 localized QHD (`2560×1440`) workflow roadmaps (`docs/img/pipeline-overview*.png`), `docs/img/pipeline-overview-prompt.md`, `docs/img/image-2-assets.sha256`, and `docs/img/image-2-generation.md` from `17` to `18` Core Skills with `research-analysis-verifier` added in Stage 6.
+- Updated `scripts/deploy.sh` & `scripts/deploy.ps1` offline `--check` / `-Check` detection so targets carrying `.flat_shim_origin.json` report `installed` instead of false-positive `update-available`.
+- Synchronized `.claude-plugin/marketplace.json` (`1.9.1`), `catalog/skills.yml` (`research-hub-pipeline>=1.12.1` on PyPI), `test-corpus/integration/manifest-observations.json`, and tests for `research-workspace` `0.5.55` (commit `b494d187`, PR #353), `academic-writing-skills` `2.1.2` (commit `95f3295a`, PR #67), and `antigravity-delegate` `0.1.7` (commit `26d53802`, PR #8).
+
+## [1.9.0] - 2026-12-16
+
+### Added
+
+- Catalogued `research-analysis-verifier` (`skills/research-analysis-verifier`)
+  as the 13th `research-workspace` skill (18th core catalog skill, T1 pass)
+  from `research-hub` `v1.12.0` / plugin `0.5.54` (commit `efece0ff`, PR #352),
+  covering Stage 4–6 deterministic checks (`DATA`, `STATS`, `RUNS`, `FIGURES`)
+  across `catalog/skills.yml`, all 5 localized `README`s, `docs/pipeline*.md`,
+  `docs/skill-directory*.md`, `docs/setup-guide*.md`, `docs/glossary*.md`,
+  `docs/design-philosophy*.md`, `docs/verification*.md`, `CONTRIBUTING.md`,
+  and `.claude-plugin/README.md`.
+
+### Changed
+
+- Updated `.claude-plugin/marketplace.json` (`metadata.version` `"1.9.0"`)
+  and `test-corpus/integration/manifest-observations.json` to synchronize
+  `research-workspace` (`0.5.54`, commit `efece0ff`),
+  `academic-writing-skills` (`2.1.1`, commit `5b210ba`), and
+  `antigravity-delegate` (`0.1.6`, commit `df0b570`).
+- Updated all 5 localized `README`s to document `zotero.sqlite` + `storage/`
+  backup guidance before Zotero writes, mention `--check` / `-Check` and
+  `--with-companions` / `-WithCompanions` in Quick Start, and reflect 18 core
+  skills (`16` at T1, `2` at T2).
+
+## [1.8.0] - 2026-12-15
+
+### Added
+
+- Cross-platform 1-click deployment scripts (`scripts/deploy.sh` and
+  `scripts/deploy.ps1`) supporting `--platform auto|claude-code|codex|gemini|antigravity|cursor|all`,
+  `--scope user|project|local`, `--dry-run`, `--source-root`, `--with-workstation`,
+  atomic `.staging-*` validation with `.backups/` preservation, `zotero-skills`
+  repo-root helper bundling, and offline Bash/PowerShell contract tests
+  (`tests/test_deploy_script.py`, #139).
+- Five-language catalog landing pages adding Simplified Chinese
+  (`README.zh-CN.md`), Japanese (`README.ja.md`), and Korean (`README.ko.md`)
+  alongside English (`README.md`) and Traditional Chinese (`README.zh-TW.md`),
+  plus 9 local full-color HD vector SVG badges under `docs/img/logos/` (#139).
+
+### Changed
+
+- Streamlined all five flagship `README`s around an uncluttered `Quick Start`,
+  `Research Workflow`, unified 10-row `Skills by Task` catalog (covering all 17
+  catalogued skills and standalone `research-talk-coach` /
+  `technical-visual-explainer` companions), and structured `Documentation`
+  governance table, moving detailed CLI deployment options into
+  `docs/install.md` and `docs/install.zh-TW.md`.
+- Upgraded multilingual workflow overview diagrams
+  (`docs/img/pipeline-overview{,.zh-TW,.zh-CN,.ja,.ko}.png`) to `@2x` QHD
+  (`2560×1440`) alongside localized Version-A hero banners
+  (`docs/img/readme-hero.{en,zh-TW,zh-CN,ja,ko}.png`), refreshed
+  `docs/img/social-preview.png` (`1280×640`), and deterministic `diagram-design`
+  (`v2.6.259`) builder diagrams (`harness-architecture*`, `hitl-state-machine*`,
+  #138, #139).
+
 ### Fixed
+
+- Use `-LiteralPath` across concrete filesystem checks, copies, moves, and
+  cleanup in `scripts/deploy.ps1` so project or user paths containing square
+  brackets (`[` / `]`) deploy and back up reliably.
+- Isolate `XDG_*` and `DOTNET_CLI_HOME` directories in
+  `tests/test_deploy_script.py` for deterministic Ubuntu `pwsh` CI runs,
+  update `docs/pipeline*.md` README table anchors, and repair `CHANGELOG.md`
+  comparison links for untagged intermediate catalog versions `1.7.19`–`1.7.41`.
+
+### Historical notes carried forward from pre-v1.7.18 Unreleased
+
+#### Fixed
 
 - Qualify the historical May 22 topic dossier and its bilingual Word/YAML
   companions: bounded search evidence and neutral scores are not a current
@@ -34,7 +222,7 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   immediate native-failure propagation; PowerShell Core Linux checks are
   executable, while native Windows behavior remains separately unverified.
 
-### Added
+#### Added
 
 - Preserve optional harness 0.4.0/v1 and its normal registry install, adding an
   official checksum-bound release-wheel fallback for environment-specific
@@ -46,6 +234,24 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   already shown in the canonical graphic.
 - Staged upstream/dependent integration guidance with explicit structural,
   production-boundary, host-loading and research-quality verification limits.
+
+## [1.7.41] - 2026-12-14
+
+### Changed
+
+- Align the `research-workspace` observation and catalog documentation with
+  published `research-hub` `v1.11.0` (`0.5.52` manifest at tagged commit
+  `385672c2a021055e638db6c8651bab7e8a1251a7`, tree
+  `cf185158307a4226fb93d5b505def7679f2eaac4`, manifest blob
+  `07a12030e2dd3e70186cf4f8ace95ae02c13f43c`, PyPI
+  `research-hub-pipeline==1.11.0` wheel SHA-256
+  `8429d4e320cd0d101a2e352cf5e34f175cec2949d8330f3229641e2cc6696993`),
+  covering 18.5x `Workspace.snapshot()` speedup, dry-run-first
+  `research-hub workspace cleanup` storage hygiene (CLI/REST/MCP/UI), strict
+  task JSON `input_hash` verification, unified DOI/BibTeX quick-add, Windows
+  per-paper full-text file linking, `install --mcp --workspace-root`,
+  sequential OpenAlex-to-Crossref fallback bootstrap, Option A original-abstract
+  disclosure, and refreshed `v1.11.0` showcase visuals.
 
 ## [1.7.40] - 2026-12-13
 
@@ -2452,29 +2658,48 @@ Pinning `marketplace.json` plugin `ref` to `v0.1.0` is deferred — see
   matching, default-branch ↔ marketplace `ref` matching.
 - `LICENSE` — MIT.
 
-[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.40...HEAD
-[1.7.40]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.39...v1.7.40
-[1.7.39]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.38...v1.7.39
-[1.7.38]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.37...v1.7.38
-[1.7.37]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.36...v1.7.37
-[1.7.36]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.35...v1.7.36
-[1.7.35]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.34...v1.7.35
-[1.7.34]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.33...v1.7.34
-[1.7.33]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.32...v1.7.33
-[1.7.32]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.31...v1.7.32
-[1.7.31]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.30...v1.7.31
-[1.7.30]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.29...v1.7.30
-[1.7.29]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.28...v1.7.29
-[1.7.28]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.27...v1.7.28
-[1.7.27]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.26...v1.7.27
-[1.7.26]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.25...v1.7.26
-[1.7.25]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.24...v1.7.25
-[1.7.24]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.23...v1.7.24
-[1.7.23]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.22...v1.7.23
-[1.7.22]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.21...v1.7.22
-[1.7.21]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.20...v1.7.21
-[1.7.20]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.19...v1.7.20
-[1.7.19]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.18...v1.7.19
+[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.15...v1.10.0
+[1.9.15]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.14...v1.9.15
+[1.9.14]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.13...v1.9.14
+[1.9.13]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.12...v1.9.13
+[1.9.12]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.11...v1.9.12
+[1.9.11]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.10...v1.9.11
+[1.9.10]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.9...v1.9.10
+[1.9.9]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.8...v1.9.9
+[1.9.8]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.7...v1.9.8
+[1.9.7]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.6...v1.9.7
+[1.9.6]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.5...v1.9.6
+[1.9.5]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.4...v1.9.5
+[1.9.4]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.3...v1.9.4
+[1.9.3]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.2...v1.9.3
+[1.9.2]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.1...v1.9.2
+[1.9.1]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.0...v1.9.1
+[1.9.0]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.8.0...v1.9.0
+[1.8.0]: https://github.com/WenyuChiou/ai-research-skills/compare/aa2e33f49c0117187dda9f81ec1e7906c3ad1aa5...v1.8.0
+[1.7.41]: https://github.com/WenyuChiou/ai-research-skills/compare/5256c911dd65833faed23f1e0ac7109701e937b4...aa2e33f49c0117187dda9f81ec1e7906c3ad1aa5
+[1.7.40]: https://github.com/WenyuChiou/ai-research-skills/compare/aee64816ef263d040a9f67d44fc46242ced6803d...5256c911dd65833faed23f1e0ac7109701e937b4
+[1.7.39]: https://github.com/WenyuChiou/ai-research-skills/compare/c5edf70787625d518f72507ac69dffa65ac7ee4c...aee64816ef263d040a9f67d44fc46242ced6803d
+[1.7.38]: https://github.com/WenyuChiou/ai-research-skills/compare/5468115fc39f9ee7765f4179ba67bfbbab3056b1...c5edf70787625d518f72507ac69dffa65ac7ee4c
+[1.7.37]: https://github.com/WenyuChiou/ai-research-skills/compare/0f68e888acf82efe0d5547c4247b070abcc24d21...5468115fc39f9ee7765f4179ba67bfbbab3056b1
+[1.7.36]: https://github.com/WenyuChiou/ai-research-skills/compare/5e82d59247de665b322a4b5b9c9fc8e8d90c2c51...0f68e888acf82efe0d5547c4247b070abcc24d21
+[1.7.35]: https://github.com/WenyuChiou/ai-research-skills/compare/3fe4499e2a5b076b11eb342d7e14544f3e722e07...5e82d59247de665b322a4b5b9c9fc8e8d90c2c51
+[1.7.34]: https://github.com/WenyuChiou/ai-research-skills/compare/f08a922db0de53dce37bef0406c1d48d50dc864e...3fe4499e2a5b076b11eb342d7e14544f3e722e07
+[1.7.33]: https://github.com/WenyuChiou/ai-research-skills/compare/4ed4b743065d5e469a80995aa83fa91d7dc4ae21...f08a922db0de53dce37bef0406c1d48d50dc864e
+[1.7.32]: https://github.com/WenyuChiou/ai-research-skills/compare/33364def0ed8ba9a2b2e7d120b2a780a84b92ab5...4ed4b743065d5e469a80995aa83fa91d7dc4ae21
+[1.7.31]: https://github.com/WenyuChiou/ai-research-skills/compare/82d2af39418e880e77ded4730ba71a307fa0ba04...33364def0ed8ba9a2b2e7d120b2a780a84b92ab5
+[1.7.30]: https://github.com/WenyuChiou/ai-research-skills/compare/a1df7accfd5a958473a32d932aa596b0e01f9d16...82d2af39418e880e77ded4730ba71a307fa0ba04
+[1.7.29]: https://github.com/WenyuChiou/ai-research-skills/compare/5c4deb2a691ca77d1ff925a08a62c3e597936e3f...a1df7accfd5a958473a32d932aa596b0e01f9d16
+[1.7.28]: https://github.com/WenyuChiou/ai-research-skills/compare/c4078965f6aabe3fe84da5fa006d9b1df63d731e...5c4deb2a691ca77d1ff925a08a62c3e597936e3f
+[1.7.27]: https://github.com/WenyuChiou/ai-research-skills/compare/94801766cb24d16f7d87311ba1e5fcf0532111c5...c4078965f6aabe3fe84da5fa006d9b1df63d731e
+[1.7.26]: https://github.com/WenyuChiou/ai-research-skills/compare/d85483b065ab8da923426a258e741077da6d4631...94801766cb24d16f7d87311ba1e5fcf0532111c5
+[1.7.25]: https://github.com/WenyuChiou/ai-research-skills/compare/12095be33843e6a840971e6a1665ec628163c335...d85483b065ab8da923426a258e741077da6d4631
+[1.7.24]: https://github.com/WenyuChiou/ai-research-skills/compare/79393565f838599fa5d20ba0edce329f274c055d...12095be33843e6a840971e6a1665ec628163c335
+[1.7.23]: https://github.com/WenyuChiou/ai-research-skills/compare/35b8989ef56afd4d9a6311c1acb597987125151f...79393565f838599fa5d20ba0edce329f274c055d
+[1.7.22]: https://github.com/WenyuChiou/ai-research-skills/compare/8547d889612ca624d523f39d20d35a97dbd87802...35b8989ef56afd4d9a6311c1acb597987125151f
+[1.7.21]: https://github.com/WenyuChiou/ai-research-skills/compare/bbf159423fdea1a9be446e3152d043aac9e04dc2...8547d889612ca624d523f39d20d35a97dbd87802
+[1.7.20]: https://github.com/WenyuChiou/ai-research-skills/compare/99397bfd232739a090e642e99b5c55063eb751bb...bbf159423fdea1a9be446e3152d043aac9e04dc2
+[1.7.19]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.18...99397bfd232739a090e642e99b5c55063eb751bb
 [1.7.18]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.17...v1.7.18
 [1.7.17]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.16...v1.7.17
 [1.7.16]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.7.14...v1.7.16

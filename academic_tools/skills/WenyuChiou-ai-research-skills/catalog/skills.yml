@@ -1,5 +1,5 @@
 version: 4
-updated: "2026-12-13"
+updated: "2026-12-20"
 catalog_name: ai-research-skills
 description: Curated AI skills for research workflows, literature management, academic writing, and multi-agent delegation.
 
@@ -16,7 +16,7 @@ extensions:
       - policy-evaluation
       - checkpoint-validation
       - fail-closed-doctor
-    compatibility: Legacy v3 consumers can run `python scripts/catalog_v3_view.py`; the extension is omitted and all 17 core skills remain unchanged.
+    compatibility: Legacy v3 consumers can run `python scripts/catalog_v3_view.py`; the extension is omitted and all 18 core skills remain unchanged.
     verification:
       status: locally-verified
       evidence: v0.4.0 release artifact SHA-256 verified; actual hub workflow-runtime 22/22 checks pass with isolated 0.4.0 and 0.5.1 wheels. This checks the exercised legacy-v1 seam, not v2 migration or live-host behavior. Accepted source 4aa56e47011b15a416f128b5a1c395baae8d0581 adds declarative task-content evidence review with advisory mtime, not a runtime preset engine or a new wheel.
@@ -30,7 +30,7 @@ families:
     install:
       summary: Install all packaged research-hub skills through the research-hub CLI; `setup` is the recommended onboarding (init + install + persona + optional NotebookLM login in one command), and `open` (in `research-hub-pipeline>=1.3.0` or source install; check `research-hub open --help` first) launches the local SQLite visual workstation.
       commands:
-        - pip install -U "research-hub-pipeline>=1.10.0"
+        - pip install -U "research-hub-pipeline>=1.15.0"
         - research-hub setup --persona researcher  # or: analyst | humanities | internal
       optional_commands:
         - pip install "research-hub-pipeline[playwright]"
@@ -38,8 +38,9 @@ families:
         - research-hub open --help && research-hub open --demo  # requires >=1.3.0 or source install
         - research-hub install --platform claude-code  # bare install if you skipped setup
         - research-hub install --platform antigravity  # writes ~/.agents/skills
-        - research-hub install --mcp --platform claude-code  # also: claude-desktop | cursor | antigravity | codex
+        - research-hub install --mcp --platform claude-code --workspace-root /path/to/workspace  # also: claude-desktop | cursor | antigravity | codex
         - research-hub-mcp --root /path/to/workspace
+        - research-hub workspace cleanup --root /path/to/workspace --dry-run
     tools:
       - Zotero
       - Obsidian
@@ -92,6 +93,17 @@ families:
           SHA-256-verified local Writing adapter auto-discovery, One-Shot Topic
           Bootstrap (`POST /api/v1/projects/{id}/bootstrap` / MCP `bootstrap` / inline UI),
           and cross-host `research-hub install --mcp` + `antigravity` platform support.
+          Sync note (`research-hub` `v1.11.0` / `0.5.52`, 2026-12-14): PyPI
+          `research-hub-pipeline==1.11.0` (wheel SHA-256
+          `8429d4e320cd0d101a2e352cf5e34f175cec2949d8330f3229641e2cc6696993`, tag
+          `v1.11.0` at `master` commit `385672c`) adds strict `input_hash` task
+          JSON import guards, hash-only `relink` revision tracking,
+          18.5x `Workspace.snapshot()` speedup, CJK/DOI FTS5 search parity,
+          dry-run-first `workspace cleanup` storage hygiene (CLI/REST/MCP/UI),
+          zero-bloat `lookup-doi` & quick-paste drawer, Windows per-paper
+          full-text file linking, `--workspace-root` MCP auto-install,
+          collapsed Original Abstract Option A view, and refreshed `v1.11.0`
+          bilingual Hero & 2880x1800 workstation showcase captures.
           Sync note (`research-hub` `v1.10.0+` / `0.5.52`, 2026-12-13): source
           `research-hub-pipeline==1.10.0` at `master` commit `f8f414d` adds
           `zh-CN` UI localization, Moderate Calm & Distill UI + Reader/Inspector
@@ -102,6 +114,37 @@ families:
           `research-hub-mcp --root <path>`, and fast-path CLI commands
           (`research-hub project bootstrap`, `research-hub source curate-batch`,
           `research-hub source screen-batch`).
+          Sync note (`research-hub` `v1.13.0` / `0.5.65`, 2026-12-18): PyPI
+          `research-hub-pipeline==1.13.0` at `master` commit `a5c24172` (PR
+          #363) adds interactive 4-mode manuscript citation verification &
+          clean Zotero/Obsidian sync (`context verify-citations`, `context
+          sync-citations`, `research-hub-verify-citations` /
+          `research-hub-sync-citations`, MCP `verify_manuscript_citations` /
+          `sync_manuscript_citations` with `manuscript_slug` validation):
+          extracts `.md`/`.txt`/`.tex`/`.bib`/`.docx` (XXE/zip-bomb safe
+          skipping `<w:del>`), classifies 6 usage roles + `cited_aspect`, runs
+          deterministic local quote verification, enforces fail-closed DOI/arXiv
+          checks before external writes, and degrades cleanly across
+          Standalone `.paper/`, Obsidian-only, Zotero-only, and Zotero +
+          Obsidian modes (CLI defaults to `Path.cwd()` without `--project`),
+          building on `v1.12.10` (`f0563fd2`, PR #362) and `v1.12.9`
+          (`93e7c9ec`, PR #361)..`v1.12.1` (`b494d187`, PR #353).
+          Sync note (`research-hub` `v1.14.0` / `0.5.66`, 2026-12-19): PyPI
+          `research-hub-pipeline==1.14.0` at `master` merge commit `8ca7099c`
+          (PR #365) adds paragraph-bound ClaimReview desk, preview-first 3-file
+          paper import with local receipts, warm-cached `Workspace.snapshot()`,
+          fast `--inputs-only` verification, compact MCP `view="summary"`
+          output, and **BREAKING** `sync-citations` explicit `--apply` /
+          `apply=True` + `--approve-candidates` gating (dry-run by default).
+          Sync note (`research-hub` `v1.15.0` / `0.5.67`, 2026-12-20): PyPI
+          `research-hub-pipeline==1.15.0` at `master` commit `009c2803`
+          (PR #367) adds additive `analysis_verifier.v1` snapshot provenance
+          (`project_id`, `project_scopes`, streamed 1 MiB SHA-256 + size
+          `inputs_manifest`, `inputs_digest`, `discovery`), authoritative
+          `FIGURES.HASH_MISMATCH` / fail-closed missing or unsafe figure
+          references, synced dual schemas, version-aware
+          `WritingAdapter.manuscript_check` for AWS `<2.5.0` vs `>=2.5.0`, and
+          `workspace manuscript check` analysis-audit CLI flags.
         lifecycle_status: active
         workflow_stages: [discover, synthesize, cross-cutting]
         runtime_mode: hybrid
@@ -349,7 +392,8 @@ families:
         outputs:
           - .paper/claims.yml
           - .paper/figures.yml
-        verified_on: "2026-12-02"
+          - .paper/citation_audit.yml
+        verified_on: "2026-12-18"
         verification_status: pass
         verification_tier: T1
         verification_notes: |
@@ -392,6 +436,24 @@ families:
           unifies single `.paper/` authority resolution across `context_cli.py`
           and `core.py`, and adds `GET /api/v1/tasks/<id>/preview` + Stage 4
           writing freshness accuracy.
+          Sync note (`research-hub` `v1.13.0` / `0.5.65`, 2026-12-18): adds
+          `references/citation-verification-and-sync.md` and
+          `references/citation_audit.schema.json` documenting interactive
+          manuscript citation verification, deep-search enrichment (`ref_key` +
+          `manuscript_section`), deterministic quote anti-hallucination
+          verification, and idempotent 4-mode clean sync across `.paper/`,
+          Obsidian (`manuscripts/<slug>/00_citation_map.md`, `citations.base`,
+          `raw/` managed blocks + `dedup_index.json`), and Zotero
+          (`Manuscripts/<slug>`, `rh:*`, single replaceable
+          `research-hub:citation-audit:<slug>:v1` child note + `--clean`).
+          Sync note (`research-hub` `v1.14.0` / `0.5.66`, 2026-12-19): adds
+          `--inputs-only` fast check on `context verify-citations`, compact MCP
+          `view="summary"` default output, ClaimReview desk, preview-first
+          3-file paper import, and **BREAKING** explicit `--apply` /
+          `apply=True` + `--approve-candidates` gating for `sync-citations`.
+          Sync note (`research-hub` `v1.15.0` / `0.5.67`, 2026-12-20): adds
+          optional `print_width_in`, `min_print_pt`, and explicit `palette`
+          fields in `figures.schema.json` (synced with `skills_data/`).
         lifecycle_status: active
         workflow_stages: [synthesize, write]
         runtime_mode: instructions
@@ -649,13 +711,37 @@ families:
         mutation_class: mixed
         human_gates: [scope_commitment, external_write, experiment_authorization, semantic_revision, release_authorization]
         integrations: [research-hub, mcp, cli, zotero, obsidian, notebooklm, github]
+      - name: research-analysis-verifier
+        directory: skills/research-analysis-verifier
+        repo_url: https://github.com/WenyuChiou/research-hub
+        skill_url: https://github.com/WenyuChiou/research-hub/blob/master/skills/research-analysis-verifier/SKILL.md
+        purpose: Run deterministic Stage 4-6 empirical checks for data and split leakage, impossible statistics, run provenance, and figure-to-result consistency before manuscript drafting.
+        use_when:
+          - Verify datasets, train/val/test splits, and sample-size alignment before modeling or writing.
+          - Audit statistical bounds (p-values, AUC/R^2, confidence intervals, SD/SE) and experiment run receipts.
+          - Check `.paper/figures.yml` assets and `key_numbers` against empirical results before invoking `paper-memory-builder` or `academic-writing-skills`.
+        outputs:
+          - 1-screen verdict across 4 deterministic gates (`DATA`, `STATS`, `RUNS`, `FIGURES`) with failing paths and one next action
+          - Optional `.research/analysis_audit.json` report via `--write-report`
+        verified_on: "2026-12-20"
+        verification_status: pass
+        verification_tier: T1
+        verification_notes: |
+          2026-12-20 Stage 4-6 pass: `research-hub` `v1.15.0` / plugin `0.5.67` (commit `009c2803`, PR #367, PyPI `research-hub-pipeline==1.15.0`) keeps `schema_version = "analysis_verifier.v1"` and adds additive `project_id`, `project_scopes`, streamed 1 MiB SHA-256 + size `inputs_manifest` (including completed experiment inputs/outputs, supported empirical claims, and run receipt inputs/outputs/script/brief), `inputs_digest`, `discovery` (including declared `data_dictionary.yml` dirs and `projects/*` wildcards), authoritative `FIGURES.HASH_MISMATCH` / fail-closed missing or unsafe hashed figure references, and synced dual schemas (`31/31` cross-OS CI matrix + Greptile Review PASS, 10/10 Phase 2 E2E, CloudCoFable Round 2 GO).
+          2026-12-18 Stage 4-6 pass: `research-hub` `v1.12.10` / plugin `0.5.64` (commit `f0563fd2`, PR #362, PyPI `research-hub-pipeline==1.12.10`; closes `P1-R2-01` native-Windows `str(Path)` / `f"{Path}"` / `os.path.join` branch-pruning overwrite risks and `P2-R2-01` `print()`/`logging.*`/`warnings.warn()` display-only literal false positives while keeping nested real I/O protected, building on `v1.12.9` / PR #361..`v1.12.1` / PR #353) verified via `pytest` across Python 3.10-3.14 and isolated PyPI User E2E `PASS` (`research-hub context check-analysis` / `research-hub-check-analysis`).
+        lifecycle_status: active
+        workflow_stages: [design, execute, synthesize]
+        runtime_mode: hybrid
+        mutation_class: read-only
+        human_gates: []
+        integrations: [research-hub, filesystem]
 
   - id: academic-writing
     name: Academic writing
     canonical_repo: https://github.com/WenyuChiou/academic-writing-skills
     default_branch: main
     install:
-      summary: Install the two-skill academic-writing plugin from the marketplace.
+      summary: Install the academic-writing plugin from the marketplace. The catalog lists two core skills. The upstream bundle also includes their Chinese variants.
       commands:
         - claude plugin install academic-writing-skills@ai-research-skills
     tools:
@@ -699,7 +785,23 @@ families:
           provenance records `adapter_version: 1.0.0`, `verified_files: 165`
           (`manifest_sha256: 77ac2ec65f8da0ba26086c136ff6e31e6085c1b002cd9f551cf36275063e30f5`,
           `bundle_sha256: 8eb010039b48b34621693280f0c8102f5337e6b231d74322b414b61e1c097e7a`).
-          Historical accepted baseline `1.3.24` and `verified_on` remain unchanged.
+          2026-12-16 sync note (`2.1.2`, commit `95f3295a`, PR #67; builds on `2.1.1` PR #66):
+          blanks matched supplement display ranges (`Figures S1-3` / `S1-14`) before
+          single-token capture so supplement ranges no longer pull main figures, and keeps
+          target `.paper/` priority ranking with reserved quotas and adaptive trim. Historical
+          accepted baseline `1.3.24` and `verified_on` remain unchanged.
+          2026-12-17 sync note (`2.2.0`, commit `3a6e40af`, PR #68): adds clean-room MIT
+          `publication_clean.mplstyle` and `publication_figure_template.py` (mirrored across
+          EN/zh-TW/zh-CN) with Open L-axes, outward ticks, >= 13 pt typography, CI bands,
+          and white-haloed markers; adds AST `FIG008` (< 11 pt micro-text) and `FIG009`
+          (`.bar_label()` clutter) checks in `audit_figure_style.py`; and regenerates all
+          18 quantitative Before/After examples across EN/zh-TW/zh-CN (`42/42` regression
+          checks, `575` local tests, Ubuntu CI live CJK rendering, `adapter_version: 1.0.0`,
+          `verified_files: 186`). Historical accepted baseline `1.3.24` and `verified_on`
+          remain unchanged.
+          2026-12-17 sync note (`2.3.0`, commit `c1118e59`, PR #69): switches `publication_figure_template.py` default panel tags to `(a)`/`(b)`/`(c)` across domains with explicit `nature` (`a`/`b`) and `science-cell` (`A`/`B`) overrides, adds `FIG010` PDF `/Type3` bitmap font and corrupt-PDF checks plus `11 pt` `FIG008` PDF micro-text and O(N) negative scientific mathtext precision in `audit_figure_style.py`, upgrades `Table 1.` spanner examples across EN/zh-TW/zh-CN, and routes complex multi-domain plots/tables and 4-step hybrid diagrams to companion `WenyuChiou/technical-visual-explainer` (`v1.1.0`, superseded by `v1.1.1` commit `810616ae`) (`43/43` regression checks, `adapter_version: 1.0.0`, `verified_files: 186`).
+          2026-12-18 sync note (`2.3.0`, commit `4ef6aea5`, PR #70/#71): streamlines cover READMEs, restores localized section-guide link tables across `docs/USER_GUIDE{,.zh-TW,.zh-CN}.md`, and aligns `Meta Muse Code` labels without altering `skills/**`. Historical accepted baseline `1.3.24` and `verified_on` remain unchanged.
+          2026-12-20 sync note (`2.5.0`, commit `c9ea3309`, PR #73): adds pure-stdlib `audit_analysis_report.py` (`ANALYSIS001`–`ANALYSIS006`) wired into `manuscript_check.py` (mirrored byte-identically across EN/zh-TW/zh-CN) and bundled in flat delegate shims (`install_flat_host_shims.py`), enforcing strict empty/SKIP/empty-manifest rejection, per-code `--analysis-accept-warn` (including warning-only audits), explicit `--project-root` only, stateless `project_scopes` & placeholder ID blocking, streamed 1 MiB SHA-256 + size pre-checks, symlink/junction rejection, and `discovery` replay (`adapter_version: 1.0.0`, `verified_files: 192`). Historical accepted baseline `1.3.24` and `verified_on` remain unchanged.
         lifecycle_status: active
         workflow_stages: [write, release]
         runtime_mode: instructions
@@ -749,7 +851,7 @@ families:
     canonical_repo: https://github.com/WenyuChiou/zotero-skills
     default_branch: master
     install:
-      summary: Install the standalone Zotero plugin when you need deep library operations; portable hosts use the inner skills/zotero-skills directory.
+      summary: Use the standalone Zotero plugin for deep library operations. For a portable copy, copy skills/zotero-skills/ and add the repository-root scripts/ and config.example.json to the skill folder. Check for scripts/zotero_client.py.
       commands:
         - claude plugin install zotero-skills@ai-research-skills
     tools:
@@ -771,6 +873,7 @@ families:
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-18 sync note (`0.4.0`, commit `f86213a6`, GitHub Release `v0.4.0`): updates README client table (Antigravity) and dated `[0.4.0]` `CHANGELOG.md` alongside GitHub Release `v0.4.0` without altering `SKILL.md`.
           2026-12-02 Stage 1-8 pass: Live isolated Zotero sandbox CRUD via `ZoteroDualClient`/`get_client()`: created temporary `[Sandbox-Phase2-20261202]`, added/tagged item, deleted both completely (`remaining_cols: []`).
           Zotero local API returned real collection (key GH5CN2ZZ from library 我的文獻庫); add_literature.py and zotero_client.py present.
         lifecycle_status: active
@@ -812,6 +915,7 @@ families:
         verification_status: pass
         verification_tier: T1
         verification_notes: |
+          2026-12-18 sync note (`0.1.7`, commit `70fe6b18`, PR #19): updates `README.md`/`README_zh-TW.md` CI/MIT badges, host table, and `runtime-compatibility.md` `v0.1.7` header while keeping `SKILL.md` untouched.
           2026-12-02 Stage 1-8 pass: Live `scripts/run_codex.ps1 -Effort low -Timeout 180 -ScopeCheck -Allowed hello_sandbox.py` on `sandbox-repo` (`0.1.7`, exit 0, `scope_check.passed=true`, `compute_lift` diff verified).
           2026-12-01 sync note (0.1.6, manifest-only commit `727ef10`): adds
           opt-in `--stdin-prompt`/`-StdinPrompt`, `--timeout`/`-Timeout`
@@ -879,6 +983,12 @@ families:
         verification_status: pass
         verification_tier: T2
         verification_notes: |
+          2026-12-18 sync note (`0.1.7`, commit `3c4753b6`, PR #9): fixes PowerShell `-BriefPath` documentation, adds CI/MIT badges and host table across `README.md` / `README.zh-TW.md` while keeping `SKILL.md` untouched.
+          2026-12-16 sync note (`0.1.7`, commit `26d53802`, PR #8; builds on `0.1.6` PR #7):
+          replaces quadratic blank-line trailing trim in `run_agy.ps1` with O(n)
+          `TrimEnd()`, reformats `SKILL.md` wrapper summary into scannable bullets, and
+          rejects untouched or stale pre-existing `--verify-file` outputs. Historical
+          accepted baseline `0.1.3` and `verified_on` remain unchanged.
           2026-12-01 sync note (0.1.4, manifest-only commit `1cdc3b8`): hardens
           `run_agy.sh` (`cygpath -m` MSYS2 normalization, duplicate
           `--verify-sentinel` rejection, relative `--verify-file` resolution,
@@ -902,6 +1012,24 @@ families:
         mutation_class: local-reversible
         human_gates: [release_authorization]
         integrations: [agy-cli, git, filesystem]
+
+companions:
+  - name: technical-visual-explainer
+    repo_url: https://github.com/WenyuChiou/technical-visual-explainer
+    skill_url: https://github.com/WenyuChiou/technical-visual-explainer/blob/main/skills/technical-visual-explainer/SKILL.md
+    version: "1.2.0"
+    commit: "3b88776270f09665a0bf17198e3e69086bdc6714"
+    purpose: Progressive talk/README diagram sequences (Mode 1), 4-step hybrid concept/architecture diagrams in SVG + editable .drawio (Mode 2), domain-routed publication plots and tables (Mode 3), and read-only `.paper/figures.yml` batch visual & CVD preflight (`audit_figures_manifest.py`).
+    verified_on: "2026-12-20"
+    verification_status: pass
+  - name: research-talk-coach
+    repo_url: https://github.com/WenyuChiou/research-talk-coach
+    skill_url: https://github.com/WenyuChiou/research-talk-coach/blob/main/skills/research-talk-coach/SKILL.md
+    version: "1.0.0"
+    commit: "aae018f7"
+    purpose: Audience-appropriate research presentations, full speaking scripts, rehearsal diagnostics, and Q&A prep.
+    verified_on: "2026-12-18"
+    verification_status: pass
 
 boundaries:
   research-hub: Zotero, Obsidian, NotebookLM, local research workspace, .research, .paper handoff files.
