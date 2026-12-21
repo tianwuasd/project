@@ -470,8 +470,131 @@ def inspect_inputs():
           image_volume_free_bytes=shutil.disk_usage(image.parent).free)), flush=True)
 
 
+# 2026-12-17 先心代码助手1-2：只收集已完成的独立分片，保留各自运行记录。
+def collect():
+    import shutil
+    from pathlib import PureWindowsPath
+
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('--collect', action='store_true', required=True)
+    parser.add_argument('--check-pair', action='store_true')
+    for key in ('vendor', 'assets', 'inputs', 'image-root', 'output'):
+        parser.add_argument('--'+key, type=Path, required=True)
+    parser.add_argument('--inputs-sha256', required=True)
+    parser.add_argument('--part', type=Path, action='append', required=True)
+    args = parser.parse_args()
+    for key in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
+        os.environ[key] = '1'
+    import nibabel as nib
+    import numpy as np
+    source = install_source(args.vendor)
+    from chd_segmentation.artifacts.store import operation_lock, write_json
+
+    if sha256(args.inputs) != args.inputs_sha256 or sha256(args.assets/'run.json') != RUN_SHA256:
+        raise ValueError('清单或训练来源摘要不符')
+    inputs, run = read_json(args.inputs), read_json(args.assets/'run.json')
+    rows = {row['case_id']: row for row in inputs['cases']}
+    if len(rows) != 110 or len(inputs['cases']) != 110 or inputs['reader_domain'] != DOMAIN:
+        raise ValueError('需要原始110例清单')
+    expected = set(rows)
+    identity = dict(checkpoint_sha256=CHECKPOINT_SHA256, source_revision=REVISION,
+                    source_tree=TREE, plan_sha256=digest(run['prepared']['plan']),
+                    inference_precision='fp32', labels={v:i for i,v in enumerate(LABELS)},
+                    reader_domain=DOMAIN, applied_intensity_offset=0,
+                    spacing_evidence=inputs['spacing_evidence'],
+                    input_manifest_sha256=args.inputs_sha256, transform='image-only-v1')
+    images = args.image_root.resolve(strict=True)
+    target = args.output.resolve()
+    if target != args.output or any(p == target or p in target.parents or target in p.parents
+            for p in (images, args.vendor.resolve(), args.assets.resolve(), args.inputs.resolve(), *args.part)):
+        raise ValueError('汇总目录须独立且使用真实绝对路径')
+
+    def regular(path):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('缺少普通文件：'+str(path))
+        return path
+
+    def receipt(path):
+        record = read_json(regular(path))
+        if record['identity'] != identity or record['source_zip_sha256'] != source['sha256']:
+            raise ValueError('分片来源不符：'+str(path))
+        return record['cases']
+
+    cases, files, parts = {}, {}, {}
+    for part in args.part:
+        if part.resolve(strict=True) != part or str(part) in parts:
+            raise ValueError('分片路径重复或不规范')
+        path = part/'predictions.json'
+        parts[str(part)] = sha256(regular(path))
+        entries = receipt(path)
+        if not entries or not entries.keys() <= expected or entries.keys() & cases.keys():
+            raise ValueError('分片病例为空、重复或超出范围')
+        for name, item in entries.items():
+            row = dict(rows[name])
+            if not name.replace('_', '').isalnum() or item['file'] != name+'.nii.gz':
+                raise ValueError('标签文件名不符')
+            image = images/PureWindowsPath(row['image']).name
+            row['image'] = str(image)
+            label = regular(part/item['file'])
+            if (item['case_id'] != name or item['input_row_identity'] != digest(row)
+                    or item['input_image_sha256'] != row['image_sha256'] or sha256(regular(image)) != row['image_sha256']
+                    or item['bytes'] != label.stat().st_size or sha256(label) != item['sha256']
+                    or any(item[k] != row[k] for k in ('shape_xyz','affine','spacing_xyz'))):
+                raise ValueError('病例来源或标签摘要不符：'+name)
+            original, result = nib.load(image), nib.load(label)
+            if (list(original.shape) != row['shape_xyz'] or result.shape != original.shape
+                    or not np.array_equal(original.affine, row['affine'])
+                    or not np.array_equal(result.affine, original.affine) or result.get_data_dtype() != np.uint8
+                    or result.dataobj.slope != 1 or result.dataobj.inter != 0
+                    or np.max(np.asanyarray(result.dataobj)) >= len(LABELS)):
+                raise ValueError('标签几何、类型或类别不符：'+name)
+            cases[name], files[name] = item, label
+    if len(cases) != (2 if args.check_pair else len(expected)):
+        raise ValueError('分片未覆盖批准的全部病例')
+    lock = target/'.run.lock'
+    if lock.is_symlink() or (lock.exists() and (not lock.is_file() or lock.stat().st_nlink != 1)):
+        raise ValueError('汇总目录锁异常')
+    with operation_lock(target):
+        path = target/'predictions.json'
+        allowed = {p.name for p in files.values()} | {'.run.lock', path.name}
+        if any(p.name not in allowed or p.is_symlink() or not p.is_file() for p in target.iterdir()):
+            raise ValueError('汇总目录有未登记项')
+        previous = receipt(path) if path.exists() else {}
+        if not previous.keys() <= cases.keys():
+            raise ValueError('既有结果超出范围')
+        copy = []
+        for name, label in files.items():
+            dst = target/label.name
+            if name in previous and any(previous[name][k] != cases[name][k]
+                                        for k in ('file','input_row_identity','sha256')):
+                raise ValueError('既有收据冲突：'+name)
+            if dst.exists() or name in previous:
+                if sha256(regular(dst)) != cases[name]['sha256']:
+                    raise ValueError('既有标签冲突：'+name)
+            else:
+                copy.append(name)
+        if any(sha256(Path(p)/'predictions.json') != h for p,h in parts.items()):
+            raise ValueError('核验期间分片收据发生变化')
+        for name in copy:
+            label = files[name]
+            dst = target/label.name
+            with label.open('rb') as src, dst.open('xb') as out:
+                shutil.copyfileobj(src, out, 1024**2)
+                out.flush()
+                os.fsync(out.fileno())
+            if sha256(dst) != cases[name]['sha256']:
+                raise ValueError('写入标签校验失败：'+name)
+        write_json(path, dict(identity=identity, cases=cases, source_zip_sha256=source['sha256'],
+                              input_manifest_history=[args.inputs_sha256], parts=parts,
+                              date=datetime.now().astimezone().isoformat(), operator='STUNet CPU 分片汇总'))
+        print(json.dumps(dict(count=len(cases), copied=len(copy), reused=len(cases)-len(copy),
+                              bytes=sum(item['bytes'] for item in cases.values()), receipt_sha256=sha256(path))))
+
+
 if __name__ == '__main__':
-    if '--inspect' in sys.argv[1:]:
+    if '--collect' in sys.argv[1:]:
+        collect()
+    elif '--inspect' in sys.argv[1:]:
         inspect_inputs()
     else:
         main()
