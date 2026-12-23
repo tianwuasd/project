@@ -45,7 +45,7 @@ python -B run.py e3 --arm B2 "${args[@]}" --automatic "$AUTOMATIC" --output "$OU
 
 结果在 `groups.<编号>.test` 下。主口径 `full_any` 是 456 份，历史子集 `old_any` 是 435 份。Xu＋3 按 12 组评价，组存在分数达到 0.5 后，G3、G4 各取前两个亚型，其余取一个。同组多个真实诊断命中任意一个即得分，每组只计一次。AUC 衡量组是否存在，命中还要求选对亚型。查看整体与宏平均的敏感性、特异度、准确率、AUC、F1，以及 `xu_per_label`、`concepts`、`math_detail`、`medical_ranking` 和 `thresholds`。医学排序比较记录阳性与未记录位置，不能据此推断特异度。B1、B2 另有三态、未知方向和数学概念覆盖率统计。预测集曾用于开发选型，结果不能当作独立外部验证。
 
-历史 B1 沿用三态输入。A4、B2、B1 均可单独使用。已有 12 组对照（含已纳入主线的 B2）见 [消融目录](ablations/README.md)。保留该目录时可用 `--arm ALL --smoke` 检查原 14 个接口。D 系列使用独立的[首批 17 组入口](ablations_d/README.md)，可整体移除该子目录。
+历史 B1 沿用三态输入。A4、B2、B1 均可单独使用。已有 12 组对照（含已纳入主线的 B2）见 [消融目录](ablations/README.md)。保留该目录时可用 `--arm ALL --smoke` 检查原 14 个接口。D 系列使用独立的[消融入口](ablations_d/README.md)，可整体移除该子目录。
 
 另有 86 组较早的 E1、E3 对照，独立放在 [历史消融目录](ablations_legacy/README.md)。用 `python -B -m ablations_legacy --list` 查询原编号和参数。移除该目录不会影响 A4、B2、B1 或原有对照。
 

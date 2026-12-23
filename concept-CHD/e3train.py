@@ -31,7 +31,7 @@ def optimizers(net, pre):
     excluded = {id(p) for p in head + extra}
     base = [p for p in net.parameters() if id(p) not in excluded]
     if net.second:
-        net.direction_score.requires_grad_(not pre)
+        net.direction_score.requires_grad_(not pre and not getattr(net, "flip_schedule", False))
     for p in head:
         p.requires_grad_(not pre and net.profile.use_cy)
     if pre:
@@ -60,17 +60,18 @@ def _joint(net, train, b, out, anchor, baseline, ix, intervals, epoch, pre, smok
         y = disease(net, train, q)
         reg = reg + .001 * (net.relations["CY"].penalty() + net.relations["YY"].penalty())
         keys = ("CC", "CY", "YY")
-        whole["direction_evidence"] = {
-            k: anchor["direction_evidence"][k].index_copy(0, ix, v)
-            for k, v in out["direction_evidence"].items()}
-        aux = _uncertainty(net, whole, train)
-        if not smoke and net.cfg.get("compat", True):
-            evidence = whole["direction_evidence"]
+        if net.second:
+            whole["direction_evidence"] = {
+                k: anchor["direction_evidence"][k].index_copy(0, ix, v)
+                for k, v in out["direction_evidence"].items()}
+            aux = _uncertainty(net, whole, train)
+            if not smoke and net.cfg.get("compat", True):
+                evidence = whole["direction_evidence"]
         if net.profile.addon:
             extra = .1 * net.profile.addon.loss(net, out, b, epoch)[0]
     penalty = shrink(net, *keys)
     reg = reg + penalty
-    group, compat = population(whole["p"], intervals, evidence, second=True)
+    group, compat = population(whole["p"], intervals, evidence, second=net.second)
     value = cl + y + penalty + .1 * group + aux + .02 * compat
     # 全局正则只计一次。消融模块的辅助项已经在当前批内取平均。
     scale = len(train["v"]) / len(ix)
@@ -103,7 +104,8 @@ def validate(net, batch, epoch, pre):
                 cl = cl + .1 * net.profile.addon.loss(net, out, batch, epoch)[0]
     if not torch.isfinite(cl + y):
         raise ValueError("验证损失非有限")
-    return float(cl if pre else cl + y if net.second else y), float(cl), float(y)
+    include_concept = net.second != getattr(net, "flip_validation", False)
+    return float(cl if pre else cl + y if include_concept else y), float(cl), float(y)
 
 
 def fit(net, data, *, pre, smoke, epochs):
@@ -113,33 +115,38 @@ def fit(net, data, *, pre, smoke, epochs):
         validation = data["splits"][1]
     seed = net.seed + (1 if pre or net.second else 2)
     gen = torch.Generator().manual_seed(seed)
-    if not pre and not net.second:
+    joint = net.second != getattr(net, "flip_schedule", False)
+    if not pre and not joint:
         torch.manual_seed(seed)
         net.f_drop = 0.
     opt = optimizers(net, pre)
     selected = torch.arange(len(train["v"]))
     if not pre and not net.profile.full and not smoke:
         selected = selected[train["y_weight"].any(1)]
-    if len(selected) != (2 if smoke else 686 if pre or net.profile.full else 648):
+    expected = data.get("oof_train_n", 686)
+    if "oof_train_n" in data and (not net.second or not 1 < expected < 686 or len(data["splits"]) != 2):
+        raise ValueError("训练子折要求独立验证且不加载预测分组")
+    if len(selected) != (2 if smoke else expected if pre or net.profile.full else 648):
         raise ValueError("训练数量与配置不符")
-    row = dict(train_n=len(selected), updates=0, curve=[], learning_rates=[o.lr for o in opt])
+    row = dict(train_n=len(selected), updates=0, curve=[], learning_rates=[o.lr for o in opt],
+               phase="pretrain" if pre else "joint" if joint else "disease")
     net.refresh(train, net.profile.addon)
     best = None
     for epoch in range(1, 2 if smoke else epochs + 1):
         rate = .5 * (1 + math.cos(math.pi * (epoch - 1) / 200))
         net.eval()
         with torch.no_grad():
-            anchor = net(train) if pre or net.second else None
-            baseline = net.predict(anchor, train, net.profile.addon) if net.second and not pre else None
+            anchor = net(train) if pre or joint else None
+            baseline = net.predict(anchor, train, net.profile.addon) if joint and not pre else None
         net.train()
         order = selected[torch.randperm(len(selected), generator=gen)]
-        batches = [order] if smoke else order.tensor_split(8) if net.second and not pre else order.split(32)
+        batches = [order] if smoke else order.tensor_split(8) if joint and not pre else order.split(32)
         total = 0.
         for ix in batches:
             net.zero_grad(set_to_none=True)
             b = {k: v[ix] for k, v in train.items()}
             out = net(b)
-            if net.second:
+            if (net.second if pre else joint):
                 loss, value, y = _joint(net, train, b, out, anchor, baseline, ix,
                                         data["intervals"], epoch, pre, smoke)
             else:
