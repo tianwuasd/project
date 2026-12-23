@@ -6,6 +6,8 @@ from losses import _columns, stage1
 
 
 def shrink(net, *keys):
+    if hasattr(net, "relation_shrink"):
+        return net.relation_shrink(keys)
     # 保持原实验定义。支持度只减弱这一项的惩罚，非零初值另有独立约束。
     return sum(.01 * (layer.delta.square() / (1 + 9 * layer.strength)).mean()
                for layer in (net.relations[k] for k in keys))
@@ -70,6 +72,12 @@ def concept(net, batch, out):
 
 
 def disease(net, batch, q):
+    if hasattr(net, "study_disease"):
+        return net.study_disease(batch, q, disease_default)
+    return disease_default(net, batch, q)
+
+
+def disease_default(net, batch, q):
     terms = []
     for j, js in enumerate(net.group_js):
         truth = batch["y"][:, js]

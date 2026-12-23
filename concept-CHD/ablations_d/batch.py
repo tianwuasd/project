@@ -21,6 +21,9 @@ from e3data import load
 from e3model import profile, E3
 from e3score import calibrate
 from ablations_d.network import ARMS, VOLUMES, build
+from ablations_d import matrix
+
+MATRIX_ARMS = {f"D{family}-{i:02d}" for family in (1, 2) for i in range(7, 14)}
 
 
 def digest(p):
@@ -30,6 +33,8 @@ def digest(p):
 def construct(data, cfg, seed, cal, smoke):
     if cfg.name in ("A4", "B2"):
         return E3(data, cfg, seed, cal, smoke=smoke)
+    if cfg.name in MATRIX_ARMS:
+        return matrix.build(data, cfg, seed, cal, smoke)
     net = build(data, cfg.name, seed, cal, smoke)
     net.cfg.update(unc=cfg.name not in ("D2-14", "D2-16"), compat=cfg.name not in ("D2-15", "D2-16"))
     return net
@@ -52,6 +57,11 @@ def inspect_model(net, result, out, q, batch, data, smoke):
             allowed=p.numel(), initial=int(selected.sum()), flips=int((p * (p + d) < 0).sum()),
             known_change=float(d[selected].abs().mean()), open_change=float(d[~selected].abs().mean()),
             open_over_01=int((d[~selected].abs() >= .01).sum()))
+        if hasattr(layer, "study_sign"):
+            fixed = layer.study_sign
+            result["relations"][k].update(defined=int(fixed.sum()),
+                defined_flips=int((p[fixed] * (p + d)[fixed] < 0).sum()),
+                open_under_001=int((d[~selected].abs() < .001).sum()))
     if not torch.allclose(q, out["x"] @ net.relations["CY"]() + net.b_Y
                           + net.cfg["yy_scale"] * ((out["x"] @ net.relations["CY"]() + net.b_Y).sigmoid()
                                                    @ net.relations["YY"]())):
@@ -82,7 +92,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--lane", type=int, choices=range(4))
-    parser.add_argument("--arms", nargs="+", choices=sorted(ARMS), required=True)
+    parser.add_argument("--arms", nargs="+", choices=sorted(ARMS | MATRIX_ARMS), required=True)
     args = parser.parse_args()
     args.epochs = 200
     if len(set(args.arms)) != len(args.arms) or not 1 <= args.threads <= 4:
@@ -109,7 +119,7 @@ def main():
         hashes = {k: digest(p) for k, p in paths.items()}
         files = [ROOT / f for f in ("model.py", "e3.py", "e3data.py", "e3model.py", "e3loss.py",
                  "e3metrics.py", "e3score.py", "e3train.py", "data.py", "losses.py", "encoding_ct.py",
-                 "cohort.py", "ablations_d/network.py", "ablations_d/batch.py")]
+                 "cohort.py", "ablations_d/network.py", "ablations_d/batch.py", "ablations_d/matrix.py")]
         source = {p.relative_to(ROOT).as_posix(): digest(p) for p in files}
         data = load(args.labels, args.cache, args.automatic, args.plan, args.evidence, smoke=args.smoke)
         sizes = [len(b["v"]) for b in data["splits"]]
