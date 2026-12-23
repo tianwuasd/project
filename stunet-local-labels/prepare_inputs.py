@@ -8,6 +8,76 @@ from pathlib import Path
 
 # 2026-12-17｜STUNet本机工程代码助手：作者间距和原始reader域分别记录，不改CT。
 DOMAIN = 'nifti_reader_scaled_hu_plus_1024'
+NATIVE = 'stunet-native-hu-v1'
+HU = 'nifti_reader_scaled_hu'
+
+
+def native_rows(doc, root, selected):
+    """只按明确的 HU 来源转换。相对路径完整保留，输出名由独立的 case_id 决定。"""
+    from pathlib import PurePosixPath, PureWindowsPath
+    import re
+    if (doc['protocol'] != NATIVE or doc['input_dataset'] not in ('TAPVC', 'AAOCA')
+            or doc['reader_domain'] != HU or doc['previous_hu_correction'] is not False
+            or doc['applied_intensity_offset'] != 1024
+            or not isinstance(doc['source'], str) or not doc['source'].strip()
+            or not isinstance(doc['cases'], list) or not selected):
+        raise ValueError('需要明确的原始 NIfTI HU 来源，禁止对已偏移数据再次加 1024')
+    root = root.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError('原图根目录无效')
+    rows, paths, names = {}, set(), set()
+    for item in doc['cases']:
+        name, rel = item['case_id'], item['image']
+        path = PurePosixPath(rel)
+        if (not re.fullmatch(r'[A-Za-z0-9_]+', name) or name.casefold() in names
+                or rel.casefold() in paths or path.is_absolute() or PureWindowsPath(rel).drive
+                or str(path) != rel or '..' in path.parts or '\\' in rel or ':' in rel
+                or not rel.endswith(('.nii.gz', '.nii')) or item['geometry_policy'] != 'native_lps'
+                or not re.fullmatch('[0-9a-fA-F]{64}', item['image_sha256'])
+                or type(item['image_bytes']) is not int or item['image_bytes'] <= 0):
+            raise ValueError('原图相对路径、独立编号、几何策略或文件凭据无效')
+        names.add(name.casefold())
+        paths.add(rel.casefold())
+        if name not in selected:
+            continue
+        image = root / path
+        if (any(part.is_symlink() for part in (image, *image.parents) if part.is_relative_to(root))
+                or image.resolve(strict=True) != image or not image.is_file()
+                or image.stat().st_size != item['image_bytes']):
+            raise ValueError('影像越界、不是普通文件或大小不符')
+        rows[name] = dict(item, image=str(image), relative_image=rel,
+                          image_sha256=item['image_sha256'].lower())
+    if set(rows) != set(selected):
+        raise ValueError('缺少指定原图')
+    return rows
+
+
+def native_header(image, row):
+    """nibabel 仿射为 RAS 世界坐标。只接受体素轴 L/P/S，不翻转数据或重写原图。"""
+    import nibabel as nib
+    import numpy as np
+    a = image.affine
+    spacing = np.asarray(row['spacing_xyz'], dtype=float)
+    if (len(image.shape) != 3 or min(image.shape) < 1 or list(image.shape) != row['shape_xyz']
+            or not np.isfinite(a).all() or not np.array_equal(a, row['affine'])
+            or spacing.shape != (3,) or not np.isfinite(spacing).all() or not (spacing > 0).all()
+            or not np.allclose(spacing, image.header.get_zooms(), rtol=1e-5, atol=1e-6)
+            or not np.allclose(spacing, nib.affines.voxel_sizes(a), rtol=1e-5, atol=1e-6)
+            or nib.aff2axcodes(a) != ('L', 'P', 'S')
+            or list(image.header.get_xyzt_units()) != row['source_units']
+            or row['source_units'][0] != 'mm'
+            or image.dataobj.slope != row['reader_slope'] or image.dataobj.inter != row['reader_inter']
+            or not math.isfinite(image.dataobj.slope) or image.dataobj.slope <= 0
+            or not math.isfinite(image.dataobj.inter)
+            or image.get_data_dtype().kind not in 'iuf'):
+        raise ValueError('原图网格、间距、LPS 方向、reader 缩放或单位不符')
+    axes = a[:3, :3] / spacing
+    if not np.allclose(axes.T @ axes, np.eye(3), rtol=0, atol=1e-4):
+        raise ValueError('原图方向存在剪切，不能直接套用正交间距')
+    q, qc = image.get_qform(coded=True)
+    s, sc = image.get_sform(coded=True)
+    if not (qc or sc) or (qc and sc and not np.allclose(q, s, rtol=1e-5, atol=1e-3)):
+        raise ValueError('缺少方向依据或 qform 与 sform 不一致')
 
 
 def sha256(path):

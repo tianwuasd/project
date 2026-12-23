@@ -9,6 +9,7 @@ import torch
 from chd_segmentation.acceleration import ResourceDemand, ResourceSession, RuntimeRequest
 from chd_segmentation.acceleration.host import host_capacity
 from chd_segmentation.acceleration.legacy import SessionGuard
+from chd_segmentation.models.stunet.preprocess import StunetTransform
 from chd_segmentation.models.stunet.streaming import (
     BlockWorkspace, SourceReader, compute_new_shape, local_image, resample,
 )
@@ -56,6 +57,15 @@ def admitted(args, run, config):
         yield guard
 
 
+class NativeWhole(StunetTransform):
+    """仅供显式 --compare-image 使用，整图与分块都在非零裁剪前转换。"""
+    def read_case(self, row):
+        data, seg, image, spacing, roi, seconds = super().read_case(row)
+        if row['geometry_policy'] != 'native_lps' or seg is not None:
+            raise ValueError('原生 HU 整图对照仅允许无标签输入')
+        return np.asarray(data, dtype=np.float32) + 1024., seg, image, spacing, roi, seconds
+
+
 def prepare(prepared, row, config, guard, cleanup):
     began = perf_counter()
     ws = BlockWorkspace(Path(config['work_root'])/'image-work', config, guard, row['case_id'])
@@ -75,6 +85,7 @@ def prepare(prepared, row, config, guard, cleanup):
     data = ws.create('source', tuple(shape), np.float32)
     lower, upper = shape.copy(), np.zeros(3, dtype=int)
     lo, hi = np.inf, -np.inf
+    native_hu = row['geometry_policy'] == 'native_lps'
     # 填充内部孔洞不改变非零外接框；原CT标准化不使用孔洞掩膜。
     for part in ws.blocks(xyz, 40, label='read_decompress'):
         src = tuple(slice(s.start+a, s.stop+a) for s,(a,_) in zip(part, roi))
@@ -82,6 +93,9 @@ def prepare(prepared, row, config, guard, cleanup):
         if not np.isfinite(tile).all():
             raise ValueError('原图含非有限值')
         lo, hi = min(lo, float(tile.min())), max(hi, float(tile.max()))
+        if native_hu:
+            # NIfTI 代理已应用 slope/inter。仅补训练域偏置，不变更原始文件。
+            tile = tile + np.float32(1024.)
         target = tuple(part[::-1][i] for i in order)
         data[target] = tile
         for axis in range(3):
@@ -90,6 +104,8 @@ def prepare(prepared, row, config, guard, cleanup):
                 lower[axis] = min(lower[axis], target[axis].start+indexes[0])
                 upper[axis] = max(upper[axis], target[axis].start+indexes[-1]+1)
         del tile
+    if native_hu and lo >= 0:
+        raise ValueError('全图无负 HU，需复核是否已偏移，禁止自动重复转换')
     if lo == hi or np.any(lower >= upper):
         raise ValueError('原图无灰度变化或裁剪为空')
     ws.release_raw_pages()
@@ -123,5 +139,7 @@ def prepare(prepared, row, config, guard, cleanup):
     return dict(case_id=row['case_id'], image=values, label=None, unknown_classes=[], properties=properties,
                 source_shape_xyz=list(native.shape), source_affine=native.affine.tolist(),
                 source_units=native.header.get_xyzt_units()[0], working_affine=affine.tolist(),
-                spacing_xyz=spacing.tolist(), roi_xyz=roi, timing=dict(read_decompress_seconds=read_seconds,
+                spacing_xyz=spacing.tolist(), roi_xyz=roi,
+                **({'reader_min_max_hu': [lo, hi]} if native_hu else {}),
+                timing=dict(read_decompress_seconds=read_seconds,
                 deterministic_transform_seconds=perf_counter()-began-read_seconds))

@@ -14,7 +14,7 @@ from time import perf_counter
 from zipfile import ZipFile
 
 from build_vendor import REVISION, TREE
-from prepare_inputs import DOMAIN, sha256
+from prepare_inputs import DOMAIN, NATIVE, native_header, native_rows, sha256
 
 
 # 2026-12-17｜STUNet本机工程代码助手：调用固定公开模型、预处理、分块滑窗和原图恢复。
@@ -86,6 +86,10 @@ def checked_image(name, row):
     if sha256(image_path) != row['image_sha256']:
         raise ValueError('CT内容与输入合同不同：' + name)
     image = nib.load(image_path)
+    if row['geometry_policy'] == 'native_lps':
+        if image_path.stat().st_size != row['image_bytes']:
+            raise ValueError('影像大小发生变化')
+        native_header(image, row)
     if (list(image.shape) != row['shape_xyz'] or not np.array_equal(image.affine, row['affine']) or
             image.dataobj.slope != row['reader_slope'] or image.dataobj.inter != row['reader_inter']):
         raise ValueError('CT几何或reader缩放发生变化')
@@ -197,14 +201,21 @@ def main():
     if labels != {name: index for index, name in enumerate(LABELS)} or pointer['updates'] != 50000:
         raise ValueError('模型标签或训练进度不符')
     inputs = read_json(args.inputs)
-    if (inputs['protocol'] != 'stunet-imagechd-local-input-v1' or inputs['reader_domain'] != DOMAIN or
+    native = inputs['protocol'] == NATIVE
+    if native:
+        if (not args.registry or args.device != 'cpu' or args.preprocessed or args.prefetch
+                or sha256(args.inputs) != args.inputs_sha256):
+            raise ValueError('原生 HU 协议仅允许带资源登记及清单摘要的 CPU 路径')
+        inputs['cases'] = list(native_rows(inputs, args.image_root, args.case).values())
+    elif (inputs['protocol'] != 'stunet-imagechd-local-input-v1' or inputs['reader_domain'] != DOMAIN or
+            any(r.get('geometry_policy') == 'native_lps' for r in inputs['cases']) or
             inputs['applied_intensity_offset'] != 0 or inputs['previous_hu_correction'] is not False):
         raise ValueError('本机输入强度合同不符；拒绝自动偏移')
     if args.registry is None:
         for field in ('intensity_evidence', 'spacing_evidence'):
             if sha256(Path(inputs[field]['path'])) != inputs[field]['sha256']:
                 raise ValueError('输入来源记录发生变化')
-    else:
+    elif not native:
         from pathlib import PureWindowsPath
         root = args.image_root.resolve(strict=True)
         for row in inputs['cases']:
@@ -220,6 +231,8 @@ def main():
         raise ValueError('病例未包含在真实输入合同中')
     protected = [args.vendor.resolve(), args.assets.resolve(), args.inputs.resolve(),
                  *[Path(by_id[name]['image']).resolve() for name in args.case]]
+    if native:
+        protected.append(args.image_root.resolve())
     for target in (args.output.resolve(), args.work.resolve()):
         if any(target == path or target.is_relative_to(path) or path.is_relative_to(target) for path in protected):
             raise ValueError('输出与原始来源位置重叠')
@@ -253,8 +266,12 @@ def main():
                          logging=dict(heartbeat_seconds=15))
     identity = dict(checkpoint_sha256=CHECKPOINT_SHA256, source_revision=REVISION,
                     source_tree=TREE, plan_sha256=digest(plan),
-                    inference_precision='fp32', labels=labels, reader_domain=DOMAIN,
-                    applied_intensity_offset=0, spacing_evidence=inputs['spacing_evidence'])
+                    inference_precision='fp32', labels=labels, reader_domain=inputs['reader_domain'],
+                    applied_intensity_offset=inputs['applied_intensity_offset'],
+                    spacing_evidence='native_lps' if native else inputs['spacing_evidence'])
+    if native:
+        identity.update(protocol=NATIVE, input_dataset=inputs['input_dataset'],
+                        source=inputs['source'], model_domain=DOMAIN)
     receipt_path = args.output / 'predictions.json'
     with operation_lock(args.work), operation_lock(args.output), ExitStack() as cleanup:
         statistics = ResourceStats(psutil)
@@ -264,7 +281,8 @@ def main():
         if args.registry:
             from server_cpu import admitted, prepare
             guard = cleanup.enter_context(admitted(args, run, configuration))
-            identity.update(input_manifest_sha256=args.inputs_sha256, transform='image-only-v1')
+            identity.update(input_manifest_sha256=args.inputs_sha256,
+                            transform='native-hu-plus1024-v1' if native else 'image-only-v1')
         if device.type == 'cuda':
             if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
                 raise ValueError('预测需要恰好一张可见 CUDA 设备')
@@ -342,7 +360,11 @@ def main():
                     temporary = cleanup.enter_context(ExitStack())
                     entry = prepare(prepared, source_row, configuration, guard, temporary)
                 if args.compare_image:
-                    original = StunetTransform(prepared, reserve, with_label=False, log_dir=None)(source_row)
+                    transform_cls = StunetTransform
+                    if native:
+                        from server_cpu import NativeWhole
+                        transform_cls = NativeWhole
+                    original = transform_cls(prepared, reserve, with_label=False, log_dir=None)(source_row)
                     np.testing.assert_array_equal(entry['image'], original['image'])
                     for key in ('source_shape_xyz','source_affine','working_affine','spacing_xyz','roi_xyz'):
                         np.testing.assert_equal(entry[key], original[key])
@@ -384,6 +406,11 @@ def main():
                 output_image.header.set_xyzt_units(*image.header.get_xyzt_units())
                 nib.save(output_image, pending)
                 verified = nib.load(pending)
+                if native and (verified.header.get_xyzt_units() != image.header.get_xyzt_units()
+                               or nib.aff2axcodes(verified.affine) != ('L', 'P', 'S')
+                               or not np.allclose(verified.header.get_zooms(), image.header.get_zooms(),
+                                                  rtol=1e-5, atol=1e-6)):
+                    raise ValueError('标签单位、方向或间距与原网格不同')
                 if (verified.shape != image.shape or not np.allclose(verified.affine, image.affine, rtol=0, atol=1e-5) or
                         not np.array_equal(np.asanyarray(verified.dataobj), restored) or
                         not set(np.unique(restored)) <= set(range(11))):
@@ -393,16 +420,21 @@ def main():
             os.replace(pending, path)
             completed['cases'][name] = dict(case_id=name, file=path.name, sha256=sha256(path),
                 input_row_identity=digest(row), input_image_sha256=row['image_sha256'],
-                input_dataset='ImageCHD', model_dataset='CHD1282',
+                input_dataset=inputs['input_dataset'] if native else 'ImageCHD', model_dataset='CHD1282',
                 preprocessed_cache_reused=dataset is not None,
                 windows_working_set=working_set,
                 reference_label_equal_sha256=reference_sha,
-                reader_domain=DOMAIN, applied_intensity_offset=0, shape_xyz=row['shape_xyz'],
+                reader_domain=inputs['reader_domain'], applied_intensity_offset=inputs['applied_intensity_offset'],
+                shape_xyz=row['shape_xyz'],
                 affine=row['affine'], spacing_xyz=row['spacing_xyz'],
                 timing=dict(preprocessing_seconds=preprocess_seconds, prediction_seconds=prediction_seconds,
                             prefetch_wait_seconds=wait_for_input if queue is not None else None,
                             restore_seconds=restore_seconds,
                             total_seconds=perf_counter() - began), bytes=path.stat().st_size)
+            if native:
+                completed['cases'][name].update(image_bytes=row['image_bytes'], geometry_policy='native_lps',
+                                              source_units=row['source_units'], model_domain=DOMAIN,
+                                              reader_min_max_hu=entry['reader_min_max_hu'])
             completed.update(date=datetime.now().astimezone().isoformat(), operator='先心实验记录与审核助手E1',
                              source_zip_sha256=source['sha256'], total_seconds=perf_counter() - started,
                              resources=statistics.snapshot(torch, device))
@@ -440,8 +472,17 @@ def inspect_inputs():
     pointer = read_json(args.assets/'latest.json')
     if pointer['file'] != 'state-000050000-e1a9163f.pt' or pointer['updates'] != 50000:
         raise ValueError('检查点指针不匹配')
-    row, = (r for r in read_json(args.inputs)['cases'] if r['case_id'] == args.case)
-    filename = PureWindowsPath(row['image']).name
+    inputs = read_json(args.inputs)
+    native = inputs['protocol'] == NATIVE
+    if native:
+        if not args.image_root or sha256(args.inputs) != args.inputs_sha256:
+            raise ValueError('原生 HU 需原图根目录及已核清单')
+        row = native_rows(inputs, args.image_root, [args.case])[args.case]
+        image = Path(row['image'])
+        header, _ = checked_image(args.case, row)
+    else:
+        row, = (r for r in inputs['cases'] if r['case_id'] == args.case)
+        filename = PureWindowsPath(row['image']).name
     if args.prepared:
         manifest = read_json(args.prepared)['manifest']
         source, = (item for item in manifest['cases'] if item['case_id'] == args.case)
@@ -450,11 +491,12 @@ def inspect_inputs():
             image = Path(manifest['data_root'])/image
         if image.name != filename or not image.is_absolute():
             raise ValueError('原图路径与核定文件名不一致')
-    else:
+    elif not native:
         image = args.image_root.resolve(strict=True)/filename
-    if image.resolve(strict=True) != image or not image.name.endswith('.nii.gz'):
+    if image.resolve(strict=True) != image or not image.name.endswith(('.nii.gz','.nii') if native else '.nii.gz'):
         raise ValueError('影像路径异常')
-    header = nib.load(image)
+    if not native:
+        header = nib.load(image)
     if list(header.shape) != row['shape_xyz'] or not np.array_equal(header.affine, row['affine']):
         raise ValueError('原图头与输入记录不一致')
     plan = run['prepared']['plan']
@@ -463,7 +505,7 @@ def inspect_inputs():
     scale = np.asarray(row['spacing_xyz'],np.float32).astype(float)[::-1][order]/target
     shape = np.ceil(np.array(header.shape[::-1])[order]*scale).astype(int).tolist()
     padded = np.maximum(shape, run['scientific']['spec']['patch']).tolist()
-    print(json.dumps(dict(host=host_capacity(), image_root=str(image.parent),
+    print(json.dumps(dict(host=host_capacity(), image_root=str(args.image_root.resolve() if native else image.parent),
           source_shape_xyz=header.shape, spacing_xyz=row['spacing_xyz'],
           uncropped_upper_shape=shape, padded_logits_counts_bytes=48*math.prod(padded),
           checkpoint_bytes=(args.assets/pointer['file']).stat().st_size, image_bytes=image.stat().st_size,
