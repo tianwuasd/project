@@ -17,6 +17,9 @@ from engine import execute
 def parser():
     p = argparse.ArgumentParser(description='concept-CHD | 冻结编码、概念学习与疾病预测')
     commands = p.add_subparsers(dest='command', required=True)
+    # 2026-12-23 科研助手1-2。E3 研究入口与既有冻结训练使用独立参数。
+    from e3 import arguments
+    arguments(commands.add_parser('e3', help='A4、B1 与可移除的两轮 E3 对照'))
     for mode in ('audit','encode','train','evaluate'):
         c = commands.add_parser(mode)
         for name in ('labels','run'):
@@ -213,6 +216,8 @@ def encode(a, d, devices, threads, inputs):
 
 def options(argv=None):
     a = parser().parse_args(argv)
+    if a.command == 'e3':
+        return a
     if a.command=='encode' and a.resume_cache is not None:
         if a.experiment!='E1' or a.verify_pair or len(a.resume_cache)!=64 or len(bytes.fromhex(a.resume_cache))!=32:
             raise ValueError('续接须提供完整来源摘要，且不能与两例验证共用')
@@ -236,6 +241,10 @@ def options(argv=None):
 
 def main():
     a = options()
+    if a.command == 'e3':
+        from e3 import execute as run_e3
+        run_e3(a)
+        return
     if a.command == 'encode':
         if a.prefetch is None:
             a.prefetch = 2 if a.gpus and (a.auto or a.threads is not None) else 0

@@ -2,6 +2,8 @@ torch>=2.6
 numpy>=1.26
 openpyxl>=3.1
 scikit-learn>=1.4
+# 2026-12-23 科研助手1-2。E3 折外校准与分组评分。
+scipy>=1.11
 nibabel>=5.2
 psutil>=5.9
 threadpoolctl>=3
