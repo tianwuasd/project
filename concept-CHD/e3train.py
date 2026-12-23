@@ -42,7 +42,9 @@ def optimizers(net, pre):
 
 
 def _uncertainty(net, out, batch):
-    return net.direction_score.loss(out["direction_evidence"], batch, net.direction_support)[0]
+    term = net.direction_score.loss(out["direction_evidence"], batch, net.direction_support)[0]
+    # 可选消融同时作用于训练和验证。保持零梯度连接，兼容按参数检查的优化器。
+    return term if net.cfg.get("unc", True) else term * 0
 
 
 def _joint(net, train, b, out, anchor, baseline, ix, intervals, epoch, pre, smoke):
@@ -62,7 +64,7 @@ def _joint(net, train, b, out, anchor, baseline, ix, intervals, epoch, pre, smok
             k: anchor["direction_evidence"][k].index_copy(0, ix, v)
             for k, v in out["direction_evidence"].items()}
         aux = _uncertainty(net, whole, train)
-        if not smoke:
+        if not smoke and net.cfg.get("compat", True):
             evidence = whole["direction_evidence"]
         if net.profile.addon:
             extra = .1 * net.profile.addon.loss(net, out, b, epoch)[0]

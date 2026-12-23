@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def arguments(parser):
-    parser.add_argument("--arm", required=True, help="主线 A4、B1 或独立对照编号。ALL 仅用于短测")
+    parser.add_argument("--arm", required=True, help="主线 A4、B2，历史 B1 或独立对照编号。ALL 仅用于短测")
     for key in ("labels", "cache", "plan", "evidence"):
         parser.add_argument("--" + key, required=True, type=Path)
     parser.add_argument("--automatic", type=Path, help="预测集的自动分割测量工作簿")
@@ -16,7 +16,7 @@ def arguments(parser):
     parser.add_argument("--smoke", action="store_true", help="限两份训练样本，每阶段一步，不写文件")
 
 
-def _run(data, cfg, args):
+def _run(data, cfg, args, *, construct=None, calibrator=None, audit=None):
     import torch
     from e3metrics import common_math, math_risk, report
     from e3model import E3
@@ -25,14 +25,13 @@ def _run(data, cfg, args):
 
     train = data["splits"][0]
     start = time.monotonic()
-    calibrator = None
-    if cfg.second and not args.smoke:
+    if cfg.second and not args.smoke and calibrator is None:
         active = torch.tensor([k in data["plan"]["active"] for k in data["concepts"][134:]])
         calibrator = calibrate(train, active, args.seed)
     result = dict(arm=cfg.name, seed=args.seed, second=cfg.second, full_training=cfg.full,
                   allow_multiple=cfg.sets, neg=.4, back=.1, calibration=calibrator is not None,
                   calibration_seconds=time.monotonic() - start, effective_links=["CC", "CY", "YY"] if cfg.use_cy else ["CC"])
-    net = E3(data, cfg, args.seed, calibrator, smoke=args.smoke)
+    net = (E3 if construct is None else construct)(data, cfg, args.seed, calibrator, smoke=args.smoke)
     if cfg.warm:
         with torch.random.fork_rng(devices=[]):
             result["warm"] = fit(net, data, pre=True, smoke=args.smoke, epochs=args.epochs)
@@ -70,6 +69,8 @@ def _run(data, cfg, args):
         if risk:
             result["test"]["math_risk"] = math_risk(risk)
         result["mean_abs_delta"] = {k: float(layer.delta.abs().mean()) for k, layer in net.relations.items()}
+        if audit is not None:
+            audit(net, result, out, q, batch)
     result["seconds"] = time.monotonic() - start
     return result
 

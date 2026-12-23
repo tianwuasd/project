@@ -23,12 +23,13 @@ class Profile:
 
 A4 = Profile("A4", second=False, warm=True)
 B1 = Profile("B1", second=True, warm=False)
+B2 = Profile("B2", second=True, warm=False)
 
 
 def profile(name):
-    if name in ("A4", "B1"):
-        return A4 if name == "A4" else B1
-    if not name or name not in ("A1", "A2", "A3", "B2", "B3", "B4", "B5",
+    if name in ("A4", "B1", "B2"):
+        return {"A4": A4, "B1": B1, "B2": B2}[name]
+    if not name or name not in ("A1", "A2", "A3", "B3", "B4", "B5",
                                 "C1", "C2", "C3", "C4", "C5"):
         raise ValueError("未知的 E3 配置")
     from ablations import recipe
@@ -180,6 +181,9 @@ class E3(ConceptModel):
         out.update(direction_evidence=ev, state=torch.cat((ev["state"][:, :134], state), 1),
                    direction=torch.cat((ev["d"][:, :134] * unknown, (2 * p[:, 134:] - 1) * self.active), 1),
                    uncertainty=torch.cat((ev["u"][:, :134].detach(), uncertainty), 1))
+        # B2 同样记录三态及证据损失。训练统计和疾病预测都读取 CC 后的连续分数。
+        if self.profile.name == "B2":
+            return out["r"]
         return torch.cat((ev["x"][:, :134], scores), 1)
 
     @torch.no_grad()
