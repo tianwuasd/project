@@ -23,7 +23,7 @@ def _check(test, message):
 
 
 @torch.no_grad()
-def oof_thresholds(train, folds, support):
+def oof_thresholds(train, folds, support, *, same_direction=False):
     """仅传训练折。每折为 (拟合行号, 留出行号, 留出行的 direction_evidence['v'])。
 
     调用方须在每个拟合折内独立完成预处理、校准、模型训练及选轮。
@@ -62,13 +62,24 @@ def oof_thresholds(train, folds, support):
     mean = values.new_zeros(patients, 134, 2).index_add_(0, group, values) / count[:, None, None]
     recorded = values.new_zeros(patients, 134).index_add_(0, group, train["weak"].detach().cpu().double())
     positives = (recorded > 0).sum(0).double()[:, None]
-    quant = torch.quantile(mean, .9, dim=0)
+    # 21b 在患者聚合之后只考虑实际指向该方向的响应，保留原收缩和下限。
+    if same_direction:
+        counts = (mean > 0).sum(0)
+        _check((counts[axis] > 0).all(), "方向没有可用患者，不能拟合条件分位数")
+        quant = torch.zeros_like(mean[0])
+        for j in torch.where(axis)[0]:
+            for d in range(2):
+                x = mean[:, j, d]
+                quant[j, d] = torch.quantile(x[x > 0], .9)
+    else:
+        quant = torch.quantile(mean, .9, dim=0)
     pool = torch.quantile(quant[axis], .5, dim=0)
     t = ((positives * quant + 20 * pool) / (positives + 20)).clamp_min(.5)
     t[~axis] = 1.
     return dict(source="train_patient_oof", order=("positive", "negative"),
                 support=axis.tolist(), values=t.tolist(), patients=patients, folds=sizes,
-                pool=pool.tolist(), quantile=.9, shrinkage=20)
+                pool=pool.tolist(), quantile=.9, shrinkage=20,
+                conditional=same_direction, direction_counts=(mean > 0).sum(0).tolist())
 
 
 class UncertaintyE3(E3):

@@ -136,7 +136,7 @@ def main():
         for arm in args.arms:
             cfg = configuration(arm)
             if not args.smoke:
-                for suffix in further.SHARED if arm.endswith("22") else (arm[-2:],):
+                for suffix in further.SHARED if arm.endswith("22") else (arm[3:],):
                     path = args.output / (arm[:3] + suffix + ".json")
                     if path.exists():
                         raise FileExistsError(path)

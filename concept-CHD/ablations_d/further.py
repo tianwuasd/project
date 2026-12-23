@@ -1,5 +1,6 @@
 # 2026-12-23 科研助手1-2。D 系列的读出、判定和测量扩展。
 import json
+from dataclasses import replace
 
 import torch
 
@@ -8,11 +9,15 @@ from e3metrics import common_math, report
 from e3model import E3, A4, B2
 
 
-EXTRA = uncertainty.ARMS | {f"D{i}-{k}" for i in (1, 2) for k in (22, 26, 27, 28, 29, 30, 31, 32, 34, 35)}
+EXTRA = uncertainty.ARMS | {"D2-21b"} | {f"D{i}-{k}" for i in (1, 2) for k in (22, 26, 27, 28, 29, 30, 31, 32, 34, 35)}
 SHARED = ("22", "23", "24", "25", "33")
 
 
 def build(data, cfg, seed, cal, smoke):
+    if cfg.name == "D2-21b":
+        net = uncertainty.build(data, replace(cfg, name="D2-21"), seed, cal, smoke)
+        net.spec.update(arm=cfg.name, same_direction_quantile=True)
+        return net
     if cfg.name in uncertainty.ARMS:
         return uncertainty.build(data, cfg, seed, cal, smoke)
     if cfg.name.endswith(("34", "35")):
@@ -51,9 +56,24 @@ def prepare(data, arm, args, hashes):
             raise ValueError("原基线输入或种子不同")
         manual, check = measurements.manual_test(data, args.labels)
         return dict(reference=doc["group"], manual=manual, check=check)
-    if arm == "D2-21":
+    if arm in ("D2-21", "D2-21b"):
         from ablations_d.oof import prepare as train_folds
-        thresholds, records = train_folds(data, args.labels, args.seed)
+        conditional = arm == "D2-21b"
+        if conditional:
+            ref = json.loads((args.output / "D2-21.json").read_bytes())
+            if ref["seed"] != args.seed or ref["input_sha256"] != hashes:
+                raise ValueError("门槛对照的训练来源不同")
+        thresholds, records = train_folds(data, args.labels, args.seed, same_direction=conditional)
+        if conditional:
+            old = ref["group"]["oof"]
+            for x, y in zip(old["calibration_folds"]["folds"], records["folds"], strict=True):
+                if (any(x[k] != y[k] for k in ("best_epoch", "train_n", "held_n", "updates"))
+                        or abs(x["validation_loss"] - y["validation_loss"]) > 1.e-6):
+                    raise ValueError("动态门槛的折内模型与原组不一致")
+            if records["original_at_floor"] != 256 or not torch.allclose(
+                    torch.tensor(records["original_pool"]), torch.tensor(old["thresholds"]["pool"]), atol=1.e-6):
+                raise ValueError("原门槛的统计无法复现")
+            records["verified_reference"] = "D2-21"
         data["thresholds"] = thresholds
         return dict(calibration_folds=records, thresholds=thresholds)
     return {}
@@ -79,7 +99,7 @@ def _measure(net, batch, data, common):
 
 def evaluate(inspect, data, arm, smoke, prep, net, row, out, q, batch):
     inspect(net, row, out, q, batch, data, smoke)
-    if arm == "D2-21" and not smoke:
+    if arm in ("D2-21", "D2-21b") and not smoke:
         row["oof"] = prep
     if not arm.endswith("22"):
         return

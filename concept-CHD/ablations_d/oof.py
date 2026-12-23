@@ -148,7 +148,7 @@ def _calibrate(train, active, seed):
     return MathCalibrator(frozen)
 
 
-def prepare(data, labels, seed):
+def prepare(data, labels, seed, *, same_direction=False):
     """返回门槛与汇总，不向调用方返回患者行、模型、逐例响应或病例标识。"""
     start = time.monotonic()
     train, validation = data["splits"][:2]
@@ -199,11 +199,15 @@ def prepare(data, labels, seed):
                             best_epoch=history["best_epoch"], validation_loss=history["validation_loss"],
                             updates=history["updates"], seconds=time.monotonic() - begin))
         del net, out, history, calibrator
-    thresholds = oof_thresholds(train, folds, support)
+    thresholds = oof_thresholds(train, folds, support, same_direction=same_direction)
     aggregate = dict(seed=int(seed), source="train_patient_oof", model="D2-00",
                      selection="原128份独立验证折，最低B2验证总损失，耐心50",
                      partition_attempts=attempts, folds=details, fits=len(details),
                      calibrations=sum(d["calibrations"] for d in details),
                      epochs=sum(d["epochs"] for d in details), updates=sum(d["updates"] for d in details),
                      seconds=time.monotonic() - start)
+    if same_direction:
+        original = oof_thresholds(train, folds, support)
+        aggregate["original_pool"] = original["pool"]
+        aggregate["original_at_floor"] = int((torch.tensor(original["values"])[support] == .5).sum())
     return thresholds, aggregate
