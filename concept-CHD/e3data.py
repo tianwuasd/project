@@ -141,7 +141,8 @@ def _intervals(path, definitions, concepts, ids, cases, records, tr, smoke):
     return result
 
 
-def load(labels: Path, cache: Path, automatic: Path, plan: Path, evidence: Path, *, smoke=False):
+def load(labels: Path, cache: Path, automatic: Path, plan: Path, evidence: Path, *,
+         smoke=False, with_features=True):
     """短测仅读取训练偏移 2、1 的样本，按两人重算统计，不能用作全折结果。"""
     plan = _axes(plan)
     concepts = plan["concepts"]
@@ -170,10 +171,13 @@ def load(labels: Path, cache: Path, automatic: Path, plan: Path, evidence: Path,
     dictionary = labels / "feature_dictionary.xlsx"
     with closing(openpyxl.load_workbook(dictionary, read_only=True, data_only=True)) as book:
         features = [r[0] for r in book["Auxiliary features"].values
-                    if len(r) >= 6 and r[5] == "Auxiliary" and r[2] != "category"]
+                    if len(r) >= 6 and r[5] == "Auxiliary" and r[2] != "category"] if with_features else []
         defs = [r for r in book["Population evidence"].iter_rows(min_row=5, values_only=True)
                 if any(v is not None for v in r)]
-    _check(len(features) == len(set(features)) == 323 and "F257" not in features, "测量字段异常")
+    if with_features:
+        _check(len(features) == len(set(features)) == 323 and "F257" not in features, "测量字段异常")
+    elif automatic is not None:
+        raise ValueError("纯 CT 输入不接收自动分割测量")
     parent = _matrix(labels / "Q3_agent_02_CC.csv", concepts, concepts)
     _check(parent.count_nonzero() == 32 and (parent >= 0).all(), "父概念矩阵异常")
     index = _json(cache / "index.json")
@@ -193,7 +197,6 @@ def load(labels: Path, cache: Path, automatic: Path, plan: Path, evidence: Path,
     v = torch.stack([read(f"{position[k]}.pt") for k in ids])
     _check(v.shape == (len(ids), 512) and torch.allclose(v.norm(dim=1), torch.ones(len(ids)), atol=1e-4),
            "图像缓存异常")
-    f, fm = _features(labels, automatic, parts, cases, features, weights)
     weak = torch.zeros(len(ids), 134)
     m = torch.zeros(len(ids), 37)
     mm = torch.zeros_like(m)
@@ -229,7 +232,9 @@ def load(labels: Path, cache: Path, automatic: Path, plan: Path, evidence: Path,
                    "疾病状态或阴性权重异常")
             y[i, j] = float(present)
             yw[i, j] = 0. if key == "DAA" else weight
-    batch = dict(v=v, m=m, m_mask=mm, weak=weak, f=f, f_mask=fm, y=y, y_weight=yw, patient_weight=weights)
+    batch = dict(v=v, m=m, m_mask=mm, weak=weak, y=y, y_weight=yw, patient_weight=weights)
+    if with_features:
+        batch["f"], batch["f_mask"] = _features(labels, automatic, parts, cases, features, weights)
     splits = []
     start = 0
     for part in parts:

@@ -47,6 +47,8 @@ python -B run.py e3 --arm B1 "${args[@]}" --automatic "$AUTOMATIC" --output "$OU
 
 其余 12 组见 [消融目录](ablations/README.md)。A4 和 B1 不导入此目录。保留目录时可用 `--arm ALL --smoke` 检查全部接口。
 
+另有 86 组较早的 E1、E3 对照，独立放在 [历史消融目录](ablations_legacy/README.md)。用 `python -B -m ablations_legacy --list` 查询原编号和参数。移除该目录不会影响 A4、B1 或其余 12 组。
+
 ## 原有冻结编码与分阶段实验
 
 2026-12-18 · 先心代码助手1-2（设计、集成与评审）、3（数据）、4（模型与损失）

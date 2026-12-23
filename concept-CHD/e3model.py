@@ -77,7 +77,8 @@ def _weights(net, tr, smoke):
 class E3(ConceptModel):
     """疾病层仅在本类中接收梯度缩放后的概念，原始冻结训练不受影响。"""
 
-    def __init__(self, data, profile, seed, calibrator=None, smoke=False):
+    def __init__(self, data, profile, seed, calibrator=None, smoke=False, *,
+                 with_features=True, require_calibration=True):
         tr, plan = data["splits"][0], data["plan"]
         names, labels = list(data["concepts"]), list(data["diseases"])
         if list(plan["concepts"]) != names or list(plan["diseases"]) != labels:
@@ -85,7 +86,8 @@ class E3(ConceptModel):
         if len(set(names)) != 171 or set(labels) != {k for group in GROUPS for k in group} | {"DAA"}:
             raise ValueError("概念或疾病编号不匹配")
         torch.manual_seed(seed)
-        super().__init__(data["text"], data["temperature"], 323, plan["prior"], plan["allowed"])
+        width = 323 if with_features else 0
+        super().__init__(data["text"], data["temperature"], width, plan["prior"], plan["allowed"])
         self.requires_grad_(True)
         self.profile, self.second, self.seed = profile, profile.second, seed
         self.group_js = [[labels.index(k) for k in g] for g in GROUPS]
@@ -118,8 +120,10 @@ class E3(ConceptModel):
                     or layer.prior_edges.count_nonzero() != {"CC": 274, "CY": 84, "YY": 88}[key]):
                 raise ValueError("三表开放位置、初值或支持度异常 " + key)
             layer.register_buffer("strength", strength[layer.rows, layer.columns])
-        if self.P_v.in_features != 512 or tr["f"].shape[1] != 323:
-            raise ValueError("E3 需要 512 维编码与 323 项测量")
+        if self.P_v.in_features != 512 or (width and tr["f"].shape[1] != width):
+            raise ValueError("图像或测量输入维度不符")
+        if not width and ("f" in tr or "f_mask" in tr):
+            raise ValueError("纯 CT 分支不允许分割测量或有效性标记")
         w = tr["m_mask"] * tr["patient_weight"][:, None]
         rate = (tr["m"] * w).sum(0) / w.sum(0).clamp_min(1.e-12)
         rate = torch.where((rate > 0) & (rate < 1), rate, torch.full_like(rate, .5))
@@ -128,7 +132,7 @@ class E3(ConceptModel):
             self.register_buffer(key, torch.zeros(n))
         _weights(self, tr, smoke)
         if self.second:
-            if not smoke and calibrator is None:
+            if not smoke and require_calibration and calibrator is None:
                 raise ValueError("B1 正式运行需要训练折校准器")
             self.calibrator = calibrator
             self.direction_score = Score(3)
@@ -141,11 +145,14 @@ class E3(ConceptModel):
             self.register_buffer("dst", dst)
 
     def forward(self, batch):
-        values, mask = batch["f"], batch["f_mask"]
-        if self.training and self.f_drop:
-            retain = torch.rand_like(values) >= self.f_drop
-            values, mask = values * retain, mask * retain
-        out = self.concepts(batch["v"], values, mask)
+        if self.feature_count:
+            values, mask = batch["f"], batch["f_mask"]
+            if self.training and self.f_drop:
+                retain = torch.rand_like(values) >= self.f_drop
+                values, mask = values * retain, mask * retain
+            out = self.concepts(batch["v"], values, mask)
+        else:
+            out = self.concepts(batch["v"])
         s = out["s"]
         p0, cc = s.sigmoid(), self.relations["CC"]()
         if self.second:
