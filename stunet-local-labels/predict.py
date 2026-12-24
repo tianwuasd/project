@@ -13,12 +13,15 @@ import threading
 from time import perf_counter
 from zipfile import ZipFile
 
+if __name__ == '__main__' and sys.flags.safe_path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 from build_vendor import REVISION, TREE
 from prepare_inputs import (DOMAIN, NATIVE, NATIVE_XY, XY_TRANSFORM, native_header,
                             native_rows, original_labels, sha256, xy_affine)
 
 
-# 2026-12-17｜STUNet本机工程代码助手：调用固定公开模型、预处理、分块滑窗和原图恢复。
+# 调用固定公开模型、预处理、分块滑窗和原图恢复。
 CHECKPOINT_SHA256 = 'e0d15e8a6b71da370c11292840131d10b7b9132eb367efc193b16b795c38cb82'
 RUN_SHA256 = 'f9459a74020d49d7f449ef23458d77f3cde1778399f3e0390e8e8e5de7716312'
 LABELS = ['background', 'LV', 'RV', 'LA', 'RA', 'AO', 'PA', 'Myo', 'SVC', 'IVC', 'PV']
@@ -150,6 +153,104 @@ def prefetch_cases(names, rows, prepared, config, guard):
                     outstanding.cancel()
 
 
+def xy_inputs(path, images, manifests):
+    """正式队列只取清单中的相对路径，其他目录约定只含原始 HU CT。"""
+    from prepare_inputs import HU
+    datasets = ('TAPVC', 'AAOCA')
+    if path.is_file() and path.suffix.lower() == '.json':
+        doc = read_json(path)
+        if doc['protocol'] != NATIVE_XY or doc['input_dataset'] not in datasets:
+            raise ValueError('请选择原 XY 清单')
+        return doc, images / doc['input_dataset']
+    for dataset in datasets:
+        root = images / dataset
+        if not path.is_relative_to(root):
+            continue
+        rows = {}
+        for file in sorted(manifests.glob(dataset + '-[0-9][0-9].json')):
+            part = read_json(file)
+            if not isinstance(part, dict) or part.get('protocol') != NATIVE_XY or part.get('input_dataset') != dataset:
+                continue
+            if (part.get('orientation_transform') != XY_TRANSFORM or part['reader_domain'] != HU
+                    or part['previous_hu_correction'] is not False or part['applied_intensity_offset'] != 1024):
+                raise ValueError('分片强度域或方向不同')
+            for row in part['cases']:
+                image = root / row['image']
+                if image == path or image.is_relative_to(path):
+                    if rows.setdefault(row['case_id'], row) != row:
+                        raise ValueError('同一编号的分片记录不同')
+        if not rows:
+            raise ValueError('此路径未匹配原 XY 分片中的 CT')
+        break
+    else:
+        import nibabel as nib
+        if (path == images or any((images / d).is_relative_to(path) for d in datasets)
+                or any(part.upper() in datasets for part in path.parts)):
+            raise ValueError('请选择单个队列目录')
+        dataset = 'CT'
+        root = path.parent if path.is_file() else path
+        files = [path] if path.is_file() else sorted(root.rglob('*.nii*'))
+        rows = {}
+        for file in files:
+            if not file.name.endswith(('.nii', '.nii.gz')):
+                continue
+            if file.resolve(strict=True) != file:
+                raise ValueError('请直接使用原始 CT 文件')
+            image = nib.load(file)
+            key = sha256(file)
+            name = 'CT_' + key[:12]
+            if name in rows:
+                raise ValueError('纯 CT 输入内容重复')
+            rows[name] = dict(case_id=name, image=file.relative_to(root).as_posix(), image_sha256=key,
+                              image_bytes=file.stat().st_size, shape_xyz=list(image.shape), affine=image.affine.tolist(),
+                              spacing_xyz=list(map(float, image.header.get_zooms())),
+                              reader_slope=float(image.dataobj.slope), reader_inter=float(image.dataobj.inter),
+                              source_units=list(image.header.get_xyzt_units()), geometry_policy='native_lps')
+        if not rows:
+            raise ValueError('未发现 NIfTI CT')
+    return dict(protocol=NATIVE_XY, input_dataset=dataset, orientation_transform=XY_TRANSFORM,
+                reader_domain=HU, previous_hu_correction=False, applied_intensity_offset=1024,
+                source='explicit CT' if dataset == 'CT' else 'XY manifests',
+                cases=[rows[k] for k in sorted(rows)]), root
+
+
+def simple_options():
+    import yaml
+    command = argparse.ArgumentParser(allow_abbrev=False, description='STU-Net 十类分割')
+    command.add_argument('--input', type=Path, required=True, help='原始 HU CT、纯 CT 目录或 XY 清单')
+    command.add_argument('--output', type=Path, required=True, help='十类标签和收据目录')
+    command.add_argument('--config', type=Path, default=Path(__file__).with_suffix('.yaml'), help='默认读取 predict.yaml')
+    command.add_argument('--check', action='store_true', help='仅检查输入，不执行推理')
+    opt = command.parse_args()
+    config = opt.config.resolve(strict=True)
+    cfg = yaml.safe_load(config.read_text(encoding='utf-8-sig'))
+    def location(key):
+        return (config.parent / cfg[key]).resolve()
+    path, output = opt.input.resolve(strict=True), opt.output.resolve()
+    doc, root = xy_inputs(path, location('image_root'), location('manifest_root'))
+    names = [r['case_id'] for r in doc['cases']]
+    if doc['input_dataset'] == 'CT':
+        rows = {r['case_id']: dict(r, relative_image=r['image'], image=str(root/r['image']),
+                                   native_xy=True) for r in doc['cases']}
+    else:
+        rows = native_rows(doc, root, names)
+    if output == root or root.is_relative_to(output) or (path.is_dir() and output.is_relative_to(path)):
+        raise ValueError('请将标签目录与输入目录分开')
+    if opt.check:
+        for name, row in rows.items():
+            checked_image(name, row)
+        print(json.dumps(dict(check=True, dataset=doc['input_dataset'], cases=len(rows), transform=XY_TRANSFORM)))
+        return None
+    if cfg['device'] not in ('cpu', 'cuda'):
+        raise ValueError('device 需要 cpu 或 cuda')
+    return argparse.Namespace(vendor=location('vendor'), assets=location('assets'), registry=location('registry'),
+        inputs=path, inputs_sha256=digest(doc), xy_doc=doc, xy_rows=rows, image_root=root,
+        work=location('work_root') / digest(str(output))[:16], output=output, device=cfg['device'],
+        threads=int(cfg['threads']), ram_bytes=int(cfg['ram_gib'] * 2**30), block_bytes=int(cfg['block_mib'] * 2**20),
+        case=names, xy_resident=cfg['xy_resident'], xy_shard=True, prefetch=0, preprocessed=None,
+        compare_image=False, reference_label=None, trusted_server_checkpoint=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--vendor', type=Path, required=True)
@@ -176,8 +277,11 @@ def main():
                         help='单例 XY 分片在已登记主存中保留重采样图像和滑窗权重计数')
     parser.add_argument('--trusted-server-checkpoint', action='store_true', required=True,
                         help='明确允许加载固定SHA256的本服务器完整检查点及其NumPy训练状态')
-    args = parser.parse_args()
-    if args.xy_shard:
+    simple = sys.argv[1:] in (['-h'], ['--help']) or any(k == '--input' or k.startswith('--input=') for k in sys.argv[1:])
+    args = simple_options() if simple else parser.parse_args()
+    if args is None:
+        return
+    if args.xy_shard and not simple:
         if (not args.registry or sha256(args.inputs) != args.inputs_sha256 or
                 args.compare_image or args.reference_label):
             parser.error('整份 XY 清单须核实摘要并使用共享调度')
@@ -198,7 +302,7 @@ def main():
             os.environ['CUDA_VISIBLE_DEVICES'] = ''
         if (args.preprocessed or not args.image_root or not args.registry.is_dir()
                 or args.registry.name != 'resources' or not args.ram_bytes or args.ram_bytes < 2**31
-                or sha256(args.inputs) != args.inputs_sha256 or (args.compare_image and len(args.case) != 1)):
+                or (not simple and sha256(args.inputs) != args.inputs_sha256) or (args.compare_image and len(args.case) != 1)):
             raise ValueError('服务器需要原资源目录、主存额度、原图根目录及已核定清单摘要')
         for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS'):
             os.environ[key] = '1'
@@ -218,15 +322,15 @@ def main():
     labels = run['prepared']['dataset_json']['labels']
     if labels != {name: index for index, name in enumerate(LABELS)} or pointer['updates'] != 50000:
         raise ValueError('模型标签或训练进度不符')
-    inputs = read_json(args.inputs)
+    inputs = dict(args.xy_doc) if simple else read_json(args.inputs)
     xy = inputs['protocol'] == NATIVE_XY
     native = inputs['protocol'] in (NATIVE, NATIVE_XY)
     if native:
         if (not args.registry or (not xy and args.device != 'cpu') or args.preprocessed or args.prefetch
                 or (xy and args.compare_image)
-                or sha256(args.inputs) != args.inputs_sha256):
+                or (not simple and sha256(args.inputs) != args.inputs_sha256)):
             raise ValueError('原生 HU 需要登记和清单摘要，XY 使用逐例分块，旧版仅支持 CPU')
-        inputs['cases'] = list(native_rows(inputs, args.image_root, args.case).values())
+        inputs['cases'] = list((args.xy_rows if simple else native_rows(inputs, args.image_root, args.case)).values())
     elif (inputs['protocol'] != 'stunet-imagechd-local-input-v1' or inputs['reader_domain'] != DOMAIN or
             any(r.get('geometry_policy') == 'native_lps' for r in inputs['cases']) or
             inputs['applied_intensity_offset'] != 0 or inputs['previous_hu_correction'] is not False):
@@ -251,7 +355,7 @@ def main():
         raise ValueError('病例未包含在真实输入合同中')
     protected = [args.vendor.resolve(), args.assets.resolve(), args.inputs.resolve(),
                  *[Path(by_id[name]['image']).resolve() for name in args.case]]
-    if native:
+    if native and not simple:
         protected.append(args.image_root.resolve())
     for target in (args.output.resolve(), args.work.resolve()):
         if any(target == path or target.is_relative_to(path) or path.is_relative_to(target) for path in protected):
@@ -334,7 +438,11 @@ def main():
         completed = read_json(receipt_path) if receipt_path.exists() else dict(identity=identity, cases={})
         if completed['identity'] != identity:
             raise ValueError('已有结果的来源或输入合同不同')
-        input_hash = sha256(args.inputs)
+        input_hash = args.inputs_sha256 if simple else sha256(args.inputs)
+        if simple:
+            completed['xy_manifest'] = args.xy_doc
+            if inputs['input_dataset'] == 'CT':
+                completed['ct_root'] = str(args.image_root)
         completed.setdefault('input_manifest_history', [])
         if input_hash not in completed['input_manifest_history']:
             completed['input_manifest_history'].append(input_hash)
@@ -466,7 +574,7 @@ def main():
                 completed['cases'][name].update(geometry_policy='native_lps_xy_ras_inverse',
                     model_affine=entry['working_affine'], voxel_counts=counts, full_readback=True,
                     prepared_crop=entry['properties']['bbox_used_for_cropping'])
-            completed.update(date=datetime.now().astimezone().isoformat(), operator='先心实验记录与审核助手E1',
+            completed.update(date=datetime.now().astimezone().isoformat(), operator='predict.py',
                              source_zip_sha256=source['sha256'], total_seconds=perf_counter() - started,
                              resources=statistics.snapshot(torch, device))
             write_json(receipt_path, completed)
@@ -546,7 +654,7 @@ def inspect_inputs():
           image_volume_free_bytes=shutil.disk_usage(image.parent).free)), flush=True)
 
 
-# 2026-12-17 先心代码助手1-2：只收集已完成的独立分片，保留各自运行记录。
+# 只收集已完成的独立分片，保留各自运行记录。
 def collect():
     import shutil
     from pathlib import PureWindowsPath

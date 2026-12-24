@@ -1,4 +1,4 @@
-# 2026-12-17 先心代码助手1-2：已核原图上的椎骨推理及心脏优先合并。
+# 已核原图上的椎骨推理及心脏优先合并。
 import argparse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -24,26 +24,38 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-# 2026-12-24 科研助手1-2。用同一份私有清单和完整十类收据建立逐例配对。
+# 用同一份私有清单和完整十类收据建立逐例配对。
 def native_batch(args):
-    if sha(args.manifest) != args.manifest_sha256:
-        raise ValueError('清单摘要不同')
-    src = json.loads(args.manifest.read_bytes())
+    embedded = getattr(args, 'embedded', False)
     image_root = args.image_root.resolve(strict=True)
     heart_root = args.heart_root.resolve(strict=True)
-    dest = args.output_root.resolve()
-    if (image_root != args.image_root or heart_root != args.heart_root or dest != args.output_root
-            or any(dest == p or dest.is_relative_to(p) or p.is_relative_to(dest)
-                   for p in (image_root, heart_root, args.work.resolve()))):
+    dest = args.output_root.resolve() if args.output_root else None
+    if (image_root != args.image_root or heart_root != args.heart_root
+            or (dest and (dest != args.output_root or any(
+                dest.is_relative_to(p) or p.is_relative_to(dest)
+                for p in (heart_root, args.work.resolve()))))):
         raise ValueError('要求互相独立的原图、十类、十一类及工作目录')
     receipt = heart_root / 'predictions.json'
     if receipt.is_symlink():
         raise ValueError('十类收据不可为链接')
     prior = json.loads(receipt.read_bytes())
     identity, cases = prior['identity'], prior['cases']
+    if embedded:
+        src = prior['xy_manifest']
+        content = json.dumps(src, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+        if hashlib.sha256(content).hexdigest() != args.manifest_sha256:
+            raise ValueError('内嵌输入清单摘要不同')
+    else:
+        if sha(args.manifest) != args.manifest_sha256:
+            raise ValueError('清单摘要不同')
+        src = json.loads(args.manifest.read_bytes())
     names = [r['case_id'] for r in src['cases']]
     dataset = src['input_dataset']
-    if (dataset not in ('AAOCA','TAPVC') or image_root.name != dataset
+    standalone = embedded and dataset == 'CT'
+    if dest and (image_root.is_relative_to(dest) or
+                 (dest.is_relative_to(image_root) and not (standalone and len(names) == 1))):
+        raise ValueError('请将输出与原图目录分开')
+    if ((not standalone and (dataset not in ('AAOCA','TAPVC') or image_root.name != dataset))
             or src['protocol'] != 'stunet-native-hu-xy-v2'
             or src['orientation_transform'] != 'native-LPS-flip-XY-to-RAS-HU-plus1024-restore-XY-to-LPS-v1'
             or src['reader_domain'] != 'nifti_reader_scaled_hu' or src['previous_hu_correction'] is not False
@@ -60,7 +72,8 @@ def native_batch(args):
         row = cases[name]
         image = image_root / item['image']
         heart = heart_root / (name + '.nii.gz')
-        if (not re.fullmatch('[A-Za-z0-9_]+',name) or row['file'] != heart.name or row['case_id'] != name
+        if ((dest and image.is_relative_to(dest)) or Path(item['image']).is_absolute() or '..' in Path(item['image']).parts
+                or not re.fullmatch('[A-Za-z0-9_]+',name) or row['file'] != heart.name or row['case_id'] != name
                 or row['input_dataset'] != dataset or row['input_image_sha256'] != item['image_sha256']
                 or not image.is_relative_to(image_root) or image.resolve(strict=True) != image
                 or heart.resolve(strict=True) != heart or heart.stat().st_size != row['bytes']
@@ -69,13 +82,88 @@ def native_batch(args):
                 or any(row[k] != item[k] for k in ('shape_xyz','spacing_xyz','affine','source_units'))
                 or len(row['voxel_counts']) != 11 or sum(row['voxel_counts'][1:]) <= 0):
             raise ValueError('十类标签身份、几何或前景核验失败')
-        result.append(dict(image=str(image),heart=str(heart),output=str(dest / heart.name),
+        result.append(dict(image=str(image),heart=str(heart),output=str(dest / heart.name) if dest else None,
                            image_sha256=item['image_sha256'],heart_sha256=row['sha256'],
                            spacing_xyz=item['spacing_xyz']))
     args.xy_source = dict(dataset=dataset,manifest_sha256=args.manifest_sha256,
                           predictions_sha256=sha(receipt),transform=identity['transform'])
-    dest.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if not getattr(args, 'check', False):
+        dest.mkdir(mode=0o700,parents=True,exist_ok=True)
     return result
+
+
+def resolve_inputs(heart_root, image_root, manifest_root):
+    """读取十类收据并定位原始 CT 和清单，默认只读。"""
+    heart = Path(heart_root).resolve(strict=True)
+    receipt = heart / 'predictions.json'
+    prior = json.loads(receipt.read_bytes())
+    ident = prior['identity']
+    dataset, checksum = ident['input_dataset'], ident['input_manifest_sha256']
+    embedded = 'xy_manifest' in prior
+    if dataset not in ('TAPVC', 'AAOCA') and not (embedded and dataset == 'CT'):
+        raise ValueError('十类收据来源不受支持')
+    manifest = receipt
+    if not embedded:
+        files = Path(manifest_root).glob(dataset + '-[0-9][0-9].json')
+        manifest = next((p for p in sorted(files)
+                         if sha(p) == checksum), None)
+        if manifest is None:
+            raise ValueError('manifest_root 下没有与十类收据摘要相同的 XY 清单')
+    images = Path(prior['ct_root']) if dataset == 'CT' else Path(image_root)
+    if dataset != 'CT' and images.name != dataset:
+        images = images / dataset
+    return argparse.Namespace(heart_root=heart, image_root=images.resolve(strict=True),
+                              manifest=manifest, manifest_sha256=checksum, embedded=embedded,
+                              check=True, output_root=None)
+
+
+def simple_options(parser):
+    import yaml
+    command = argparse.ArgumentParser(allow_abbrev=False, description='在十类结果的背景中添加椎骨')
+    command.add_argument('--input', type=Path, required=True, help='含 predictions.json 的十类目录')
+    command.add_argument('--output', type=Path, required=True, help='十一类标签和收据目录')
+    command.add_argument('--config', type=Path, default=Path(__file__).with_suffix('.yaml'), help='默认读取 spine11.yaml')
+    command.add_argument('--check', action='store_true', help='只检查 CT 和标签配对')
+    opt = command.parse_args()
+    config = opt.config.resolve(strict=True)
+    cfg = yaml.safe_load(config.read_text(encoding='utf-8-sig'))
+    def location(key):
+        return (config.parent / cfg[key]).resolve()
+    src = resolve_inputs(opt.input, location('image_root'), location('manifest_root'))
+    work = location('work_root') / ('run-' + str(os.getpid()) + '-' + str(int(perf_counter()*1000)))
+    args = parser.parse_args([
+        '--geometry', 'native-lps-xy', '--reader-domain', 'hu', '--manifest', str(src.manifest),
+        '--manifest-sha256', src.manifest_sha256, '--image-root', str(src.image_root),
+        '--heart-root', str(src.heart_root), '--output-root', str(opt.output.resolve()),
+        '--device', cfg['device'], '--threads', str(cfg['threads']), '--cpu-offset', str(cfg['cpu_offset']),
+        '--ram-bytes', str(int(cfg['ram_gib'] * 2**30)), '--registry', str(location('registry')),
+        '--work', str(work), '--vendor', str(location('vendor')), '--weights', str(location('weights'))])
+    args.embedded, args.check = src.embedded, opt.check
+    return args
+
+
+def check_inputs(args):
+    import nibabel as nib
+    import numpy as np
+    rows = native_batch(args)
+    for row in rows:
+        image, heart = Path(row['image']), Path(row['heart'])
+        if sha(image) != row['image_sha256'] or sha(heart) != row['heart_sha256']:
+            raise ValueError('原图或十类标签摘要不符')
+        ct, label = nib.load(image), nib.load(heart)
+        if (len(ct.shape) != 3 or ct.shape != label.shape or nib.aff2axcodes(ct.affine) != ('L','P','S')
+                or not np.allclose(ct.affine, label.affine, atol=1e-5, rtol=0)
+                or not np.allclose(nib.affines.voxel_sizes(ct.affine), row['spacing_xyz'], atol=1e-5, rtol=0)
+                or ct.header.get_xyzt_units()[0] != 'mm'
+                or ct.header.get_xyzt_units() != label.header.get_xyzt_units()
+                or label.get_data_dtype() != np.uint8 or (label.dataobj.slope,label.dataobj.inter) != (1.,0.)):
+            raise ValueError('原图与十类标签网格或类型不符')
+    return dict(check=True, cases=len(rows), dataset=args.xy_source['dataset'],
+                source='embedded' if args.embedded else 'manifest_sha256')
+
+
+def check_pairing(heart_root, image_root, manifest_root):
+    return check_inputs(resolve_inputs(heart_root, image_root, manifest_root))
 
 
 def arguments():
@@ -104,7 +192,8 @@ def arguments():
     parser.add_argument('--cpu-offset', type=int, default=0, help='在获准 CPU 列表中的起始位置')
     parser.add_argument('--reference-label', type=Path, help='同例串行十一类标签')
     parser.add_argument('--reference-spine-sha256', help='同例串行合并前椎骨二值数组摘要')
-    args = parser.parse_args()
+    simple = sys.argv[1:] in (['-h'], ['--help']) or any(k == '--input' or k.startswith('--input=') for k in sys.argv[1:])
+    args = simple_options(parser) if simple else parser.parse_args()
     native_args = (args.manifest_sha256,args.image_root,args.heart_root,args.output_root)
     if args.geometry == 'native-lps-xy':
         if not all(native_args) or not args.manifest or args.reader_domain != 'hu':
@@ -152,6 +241,9 @@ def request(args):
 
 def main():
     args = arguments()
+    if getattr(args, 'check', False):
+        print(json.dumps(check_inputs(args)))
+        return
     if (args.threads < 1 or args.cpu_offset < 0 or
             (not args.manifest and (not args.output.name.endswith('.nii.gz') or os.path.lexists(args.output)))):
         raise ValueError('需合法 CPU 额度及全新 .nii.gz 目标')
@@ -181,7 +273,7 @@ def main():
         os.environ['TOTALSEG_WEIGHTS_PATH'] = str(args.weights.resolve(strict=True))
     os.environ['OMP_THREAD_LIMIT'] = str(args.threads)
     args.work = args.work.resolve()
-    args.work.mkdir(mode=0o700)
+    args.work.mkdir(mode=0o700, parents=hasattr(args, 'embedded'))
     os.environ['TOTALSEG_HOME_DIR'] = str(args.work)
     with request(args) as session:
         from chd_segmentation.acceleration.legacy import SessionGuard
@@ -280,7 +372,7 @@ def prepare(args):
     return started, cpu_start, reference, affine, read_label, heart, ct
 
 
-# 2026-12-20 先心代码助手1-2，区分模型未检出和心脏优先规则造成的全重叠。
+# 区分模型未检出和心脏优先规则造成的全重叠。
 def spine_status(added, overlap):
     if any(type(n) is not int or n < 0 for n in (added, overlap)):
         raise ValueError('椎骨体素计数无效')

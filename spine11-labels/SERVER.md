@@ -1,5 +1,15 @@
 # 服务器椎骨合并
 
+## 简化入口
+
+```bash
+python spine11.py --input "$HEART" --output "$SPINE"
+```
+
+输入为含 `predictions.json` 的十类输出目录。默认读取脚本旁的 `spine11.yaml`，可用 `--config 文件路径` 更换。配置内相对路径以 YAML 所在目录为准，输出目录与原图和十类目录分开。加 `--check` 只核配对、摘要和头部，不创建目录或申请资源。
+
+新收据直接使用内嵌清单，旧 XY 收据按摘要在 `manifest_root` 直属的同队列两位编号分片中匹配。原图来自 `image_root` 下对应队列，纯 CT 从收据记录的原路径读取。本地可直接调用 `check_pairing(heart_root, image_root, manifest_root)` 进行只读验收。
+
 ## 2026-12-24 科研助手1-2 · 原网格的 TAPVC、AAOCA 分片
 
 使用 `--geometry native-lps-xy --reader-domain hu --manifest MANIFEST --manifest-sha256 SHA --image-root CT_ROOT --heart-root LABEL10_ROOT --output-root LABEL11_ROOT`，并提供独立工作目录、共享资源登记、设备、线程、主存预算、固定归档和离线权重。使用十类预测时的同一份私有清单。仅在对应分片结束，且收据包含完整清单的全部十类结果时运行。

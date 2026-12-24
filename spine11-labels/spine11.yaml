@@ -1,0 +1,12 @@
+# 相对路径以本文件所在目录为起点。
+vendor: ../../course/chd-segmentation/stunet-cpu-check-20261217/vendor
+weights: ../../models/spine11-210
+registry: ../../course/chd-segmentation/resources
+work_root: ../../course/chd-segmentation/spine11-v2
+image_root: ../../data
+# 只有未内嵌清单的旧十类收据才需要查找原分片。
+manifest_root: ../../course/chd-segmentation/stu-xy-1070189b
+device: cpu
+threads: 16
+cpu_offset: 0
+ram_gib: 32

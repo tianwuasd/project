@@ -1,0 +1,14 @@
+version: 2
+# 相对路径以本文件所在目录为起点。模型结构和预处理方案从训练记录读取。
+vendor: ../../course/chd-segmentation/stunet-cpu-check-20261217/vendor
+assets: ../../course/chd-segmentation/runs/CHD1282-STUNet-20261202_203843
+registry: ../../course/chd-segmentation/resources
+work_root: ../../course/chd-segmentation/stunet-predict-v2
+image_root: ../../data
+# 直接存放 TAPVC-00.json、AAOCA-00.json 等正式分片的目录。
+manifest_root: ../../course/chd-segmentation/stu-xy-1070189b
+device: cpu
+threads: 16
+ram_gib: 32
+block_mib: 64
+xy_resident: false

@@ -1,5 +1,16 @@
 # STU-Net 服务器预测
 
+## 简化入口
+
+```bash
+python predict.py --input "$CT" --output "$HEART" --check
+python predict.py --input "$CT" --output "$HEART"
+```
+
+默认读取脚本旁的 `predict.yaml`，也可用 `--config 文件路径`。配置内的相对路径以 YAML 所在目录为准。训练记录决定模型和预处理参数。预检只核输入来源、摘要和影像头，不创建输出或申请计算资源。
+
+可传原 XY 清单，或 `image_root` 下 TAPVC、AAOCA 的单个文件或目录。正式队列只从 `manifest_root` 直属的同队列两位编号分片选 CT。其他目录只接受用户确认的纯原始 HU CT（LPS、毫米、NIfTI），不得包含分割标签或已加 1024 的图像。每批使用独立输出目录。新 `predictions.json` 内嵌输入清单，纯 CT 模式还记录原图根路径，收据随私有数据保管。
+
 ## 方向处理问题与验收方法
 
 2026-12-24 · 科研助手1-2
