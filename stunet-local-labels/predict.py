@@ -172,6 +172,8 @@ def main():
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument('--case', action='append')
     selection.add_argument('--xy-shard', action='store_true', help='处理指定 SHA256 的整份 XY 清单')
+    parser.add_argument('--xy-resident', action='store_true',
+                        help='单例 XY 分片在已登记主存中保留重采样图像和滑窗权重计数')
     parser.add_argument('--trusted-server-checkpoint', action='store_true', required=True,
                         help='明确允许加载固定SHA256的本服务器完整检查点及其NumPy训练状态')
     args = parser.parse_args()
@@ -183,6 +185,8 @@ def main():
         if shard['protocol'] != NATIVE_XY or not shard['cases']:
             parser.error('要求非空 XY 清单')
         args.case = [r['case_id'] for r in shard['cases']]
+    if args.xy_resident and (not args.xy_shard or len(args.case) != 1 or args.prefetch):
+        parser.error('常驻数组仅用于逐例处理的单份 XY 清单')
     if args.prefetch and (not args.registry or args.device != 'cuda'):
         raise ValueError('预取需要服务器单卡和共享资源登记')
     if args.reference_label and (not args.registry or len(args.case) != 1 or
@@ -301,6 +305,9 @@ def main():
                             transform='native-hu-plus1024-v1' if native else 'image-only-v1')
             if xy:
                 identity.update(transform=XY_TRANSFORM, label_ids_unchanged=True, device=args.device)
+                if args.xy_resident:
+                    configuration['xy_resident'] = True
+                    identity['xy_resident'] = True
         if device.type == 'cuda':
             if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
                 raise ValueError('预测需要恰好一张可见 CUDA 设备')

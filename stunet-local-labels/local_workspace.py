@@ -17,6 +17,7 @@ class LocalPredictionWorkspace(PredictionWorkspace):
     @contextmanager
     def buffers(self, shape, spec, native):
         self.in_memory = False
+        self.resident_counts = False
         if self.guard is None:
             yield
             return
@@ -25,6 +26,22 @@ class LocalPredictionWorkspace(PredictionWorkspace):
                         'counts': (padded, np.float32), 'native': (tuple(native), np.uint8)}
         size = int(sum(math.prod(dims)*np.dtype(dtype).itemsize for dims, dtype in self.layouts.values()))
         budget = self.guard.snapshot()['budget']
+        # 2026-12-24 科研助手1-2。大图仍使用原滑窗次序和浮点精度，计数单独申请主存。
+        if self.owner['identity'].get('xy_resident'):
+            count_bytes = int(4 * math.prod(padded))
+            if count_bytes + max(2**30, 4*self.block_bytes, 3*math.prod(native)) > budget['headroom_bytes']:
+                raise MemoryError('可用主存不足以保留计数和原图读回空间')
+            with self.guard.admit(count_bytes, label='xy_counts', wait=False) as ready:
+                if ready is None:
+                    raise MemoryError('未获得滑窗计数的主存额度')
+                self.resident_counts = True
+                self.count_bytes = count_bytes
+                self.window_check_bytes = count_bytes*(spec['num_classes']+1) + 4*math.prod(shape)
+                self.trim_statistics.update(storage='ram_image_counts', array_bytes=size,
+                                            count_bytes=count_bytes, image_bytes=int(4*math.prod(shape)))
+                with self.reserved_case():
+                    yield
+            return
         # 留出网络、插值和输出回读空间。大图仍使用原有磁盘分块。
         spare = 4*math.prod(shape) + max(2**30, 4*self.block_bytes, 3*math.prod(native))
         if size + spare <= budget['headroom_bytes']:
@@ -40,6 +57,11 @@ class LocalPredictionWorkspace(PredictionWorkspace):
 
     def check_disk(self, amount):
         if not self.in_memory:
+            if self.resident_counts and 'counts' in self.layouts:
+                # 只扣本次已获准的常驻计数。原图恢复阶段的磁盘检查保持原值。
+                if amount != self.window_check_bytes:
+                    raise ValueError('滑窗布局与固定版本不符')
+                amount -= self.count_bytes
             super().check_disk(amount)
 
     def progress(self, phase, completed, total, **fields):
@@ -50,7 +72,7 @@ class LocalPredictionWorkspace(PredictionWorkspace):
         super().progress(phase, completed, total, **fields)
 
     def create(self, name, shape, dtype, fortran=False):
-        if not self.in_memory:
+        if not self.in_memory and not (self.resident_counts and name == 'counts'):
             return super().create(name, shape, dtype, fortran)
         if self.layouts.pop(name) != (tuple(shape), dtype):
             raise ValueError('预测数组与已预留布局不符')

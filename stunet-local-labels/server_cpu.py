@@ -131,7 +131,17 @@ def prepare(prepared, row, config, guard, cleanup):
     ws.drop('source')
     current = spacing[::-1][order]
     target_shape = compute_new_shape(normalized.shape, current, cfg['spacing'])
-    values = ws.create('result-image', (1,*target_shape), np.float32)
+    if config.get('xy_resident'):
+        # 2026-12-24 科研助手1-2。重采样结果跨越预处理和预测，按病例持有主存额度。
+        if not xy or config['prefetch']:
+            raise ValueError('常驻图像需要单例 XY 输入')
+        size = 4 * int(np.prod(target_shape, dtype=np.int64))
+        ticket = cleanup.enter_context(guard.admit(size, label='xy_image', wait=False))
+        if ticket is None:
+            raise MemoryError('未获得重采样图像的主存额度')
+        values = np.empty((1,*target_shape), dtype=np.float32)
+    else:
+        values = ws.create('result-image', (1,*target_shape), np.float32)
     resample(normalized, values[0], current, cfg['spacing'], cfg['resampling_fn_data_kwargs'], False, ws)
     ws.drop('normalized')
     ws.execution.close()
