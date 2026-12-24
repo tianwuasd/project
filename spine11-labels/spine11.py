@@ -85,6 +85,11 @@ def native_batch(args):
         result.append(dict(image=str(image),heart=str(heart),output=str(dest / heart.name) if dest else None,
                            image_sha256=item['image_sha256'],heart_sha256=row['sha256'],
                            spacing_xyz=item['spacing_xyz']))
+        if not getattr(args, 'verify', True):
+            import nibabel as nib
+            ct = nib.load(image)
+            if (ct.dataobj.slope, ct.dataobj.inter) != (item['reader_slope'], item['reader_inter']):
+                raise ValueError('原图灰度缩放与清单不符')
     args.xy_source = dict(dataset=dataset,manifest_sha256=args.manifest_sha256,
                           predictions_sha256=sha(receipt),transform=identity['transform'])
     if not getattr(args, 'check', False):
@@ -114,7 +119,7 @@ def resolve_inputs(heart_root, image_root, manifest_root):
         images = images / dataset
     return argparse.Namespace(heart_root=heart, image_root=images.resolve(strict=True),
                               manifest=manifest, manifest_sha256=checksum, embedded=embedded,
-                              check=True, output_root=None)
+                              check=True, verify=True, output_root=None)
 
 
 def simple_options(parser):
@@ -124,6 +129,7 @@ def simple_options(parser):
     command.add_argument('--output', type=Path, required=True, help='十一类标签和收据目录')
     command.add_argument('--config', type=Path, default=Path(__file__).with_suffix('.yaml'), help='默认读取 spine11.yaml')
     command.add_argument('--check', action='store_true', help='只检查 CT 和标签配对')
+    command.add_argument('--verify', action='store_true', help='另核原始 CT 全文件摘要')
     opt = command.parse_args()
     config = opt.config.resolve(strict=True)
     cfg = yaml.safe_load(config.read_text(encoding='utf-8-sig'))
@@ -138,8 +144,13 @@ def simple_options(parser):
         '--device', cfg['device'], '--threads', str(cfg['threads']), '--cpu-offset', str(cfg['cpu_offset']),
         '--ram-bytes', str(int(cfg['ram_gib'] * 2**30)), '--registry', str(location('registry')),
         '--work', str(work), '--vendor', str(location('vendor')), '--weights', str(location('weights'))])
-    args.embedded, args.check = src.embedded, opt.check
+    args.embedded, args.check, args.verify = src.embedded, opt.check, opt.verify
     return args
+
+
+def check_pair(image, heart, row, verify):
+    if sha(heart) != row['heart_sha256'] or (verify and sha(image) != row['image_sha256']):
+        raise ValueError('原图或十类标签摘要不符')
 
 
 def check_inputs(args):
@@ -148,8 +159,7 @@ def check_inputs(args):
     rows = native_batch(args)
     for row in rows:
         image, heart = Path(row['image']), Path(row['heart'])
-        if sha(image) != row['image_sha256'] or sha(heart) != row['heart_sha256']:
-            raise ValueError('原图或十类标签摘要不符')
+        check_pair(image, heart, row, args.verify)
         ct, label = nib.load(image), nib.load(heart)
         if (len(ct.shape) != 3 or ct.shape != label.shape or nib.aff2axcodes(ct.affine) != ('L','P','S')
                 or not np.allclose(ct.affine, label.affine, atol=1e-5, rtol=0)
@@ -307,8 +317,7 @@ def main():
 
 def prepare(args):
     started, cpu_start = perf_counter(), process_time()
-    if sha(args.image) != args.image_sha256 or sha(args.heart) != args.heart_sha256:
-        raise ValueError('原图或十类标签与已核定的同例来源不同')
+    check_pair(args.image, args.heart, vars(args), getattr(args, 'verify', True))
     import numpy as np
     import nibabel as nib
     image = nib.load(args.image)
@@ -454,6 +463,7 @@ def predict(args, prepared, guard=None):
         np.testing.assert_array_equal(heart, read_label(args.heart, 10))
     record = dict(geometry=args.geometry, working_affine=affine.tolist(),
                           spine_status=status, detected_voxels=total, needs_review=not added,
+                          input_hash_source='verified' if getattr(args, 'verify', True) else 'manifest',
                           heart_priority_overlap=total-added, vertebrae_voxels=added,
                           spine_sha256=spine_sha, reference_equal=True if args.reference_label else None,
                           image_sha256=args.image_sha256, heart_sha256=args.heart_sha256,
@@ -513,6 +523,7 @@ def batch(args, guard):
             raise ValueError('重复病例路径或输入输出冲突')
         seen.update(keys)
         receipt = case.output.with_suffix('.receipt.json')
+        case.verify = getattr(args, 'verify', True) or receipt.exists()
         if receipt.is_symlink() or os.path.lexists(receipt) != os.path.lexists(case.output):
             raise ValueError('输出和收据不完整，保留现场')
         contract = dict(row=row, geometry=args.geometry, domain=args.reader_domain, model=model,

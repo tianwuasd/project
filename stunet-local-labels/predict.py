@@ -67,27 +67,30 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
 
 
-def install_source(directory):
+def install_source(directory, verify=True):
     record = read_json(directory / 'source.json')
     if record['file'] != 'cht-src.zip' or record['sha256'] != '6d6edce17776d2685ec46022b88526ddc8f0dc90c99784cd251a47de5669d509':
         raise ValueError('需要经过核验的固定 3272 源码归档')
     archive_path = directory / record['file']
     if record['revision'] != REVISION or record['source_tree'] != TREE or sha256(archive_path) != record['sha256']:
         raise ValueError('固定公开源码来源校验失败')
-    with ZipFile(archive_path) as archive:
-        members = {name: hashlib.sha256(archive.read(name)).hexdigest()
-                   for name in archive.namelist() if not name.endswith('/')}
-    if members != record['members'] or (directory / 'code_runtime.py').exists():
-        raise ValueError('源码成员或启动目录不符合独立工程合同')
+    if verify:
+        with ZipFile(archive_path) as archive:
+            members = {name: hashlib.sha256(archive.read(name)).hexdigest()
+                       for name in archive.namelist() if not name.endswith('/')}
+        if members != record['members']:
+            raise ValueError('源码成员校验失败')
+    if (directory / 'code_runtime.py').exists():
+        raise ValueError('启动目录含额外代码')
     sys.path.insert(0, str(archive_path.resolve()))
     return record
 
 
-def checked_image(name, row):
+def checked_image(name, row, verify=True):
     import nibabel as nib
     import numpy as np
     image_path = Path(row['image'])
-    if sha256(image_path) != row['image_sha256']:
+    if verify and sha256(image_path) != row['image_sha256']:
         raise ValueError('CT内容与输入合同不同：' + name)
     image = nib.load(image_path)
     if row['geometry_policy'] == 'native_lps':
@@ -221,6 +224,7 @@ def simple_options():
     command.add_argument('--output', type=Path, required=True, help='十类标签和收据目录')
     command.add_argument('--config', type=Path, default=Path(__file__).with_suffix('.yaml'), help='默认读取 predict.yaml')
     command.add_argument('--check', action='store_true', help='仅检查输入，不执行推理')
+    command.add_argument('--verify', action='store_true', help='复核原图内容摘要，推理时另核源码包内各文件')
     opt = command.parse_args()
     config = opt.config.resolve(strict=True)
     cfg = yaml.safe_load(config.read_text(encoding='utf-8-sig'))
@@ -238,7 +242,7 @@ def simple_options():
         raise ValueError('请将标签目录与输入目录分开')
     if opt.check:
         for name, row in rows.items():
-            checked_image(name, row)
+            checked_image(name, row, opt.verify)
         print(json.dumps(dict(check=True, dataset=doc['input_dataset'], cases=len(rows), transform=XY_TRANSFORM)))
         return None
     if cfg['device'] not in ('cpu', 'cuda'):
@@ -247,7 +251,7 @@ def simple_options():
         inputs=path, inputs_sha256=digest(doc), xy_doc=doc, xy_rows=rows, image_root=root,
         work=location('work_root') / digest(str(output))[:16], output=output, device=cfg['device'],
         threads=int(cfg['threads']), ram_bytes=int(cfg['ram_gib'] * 2**30), block_bytes=int(cfg['block_mib'] * 2**20),
-        case=names, xy_resident=cfg['xy_resident'], xy_shard=True, prefetch=0, preprocessed=None,
+        case=names, verify=opt.verify, xy_resident=cfg['xy_resident'], xy_shard=True, prefetch=0, preprocessed=None,
         compare_image=False, reference_label=None, trusted_server_checkpoint=True)
 
 
@@ -311,7 +315,8 @@ def main():
     started = perf_counter()
     if args.threads < 1 or args.block_bytes < 1024 ** 2 or len(set(args.case)) != len(args.case):
         raise ValueError('线程、块容量或病例名单无效')
-    source = install_source(args.vendor)
+    verify = not simple or args.verify
+    source = install_source(args.vendor, verify)
     if sha256(args.assets / 'run.json') != RUN_SHA256:
         raise ValueError('下载的完整训练记录摘要不一致')
     run = read_json(args.assets / 'run.json')
@@ -484,7 +489,7 @@ def main():
                 if current != name or entry['case_id'] != name:
                     raise RuntimeError('预取病例顺序不一致')
             else:
-                image, source_row = checked_image(name, row)
+                image, source_row = checked_image(name, row, verify)
             wait_for_input = perf_counter() - began
             reserve = max(1024 ** 3, int(psutil.virtual_memory().total * .05))
             if guard is not None:
@@ -555,6 +560,7 @@ def main():
             os.replace(pending, path)
             completed['cases'][name] = dict(case_id=name, file=path.name, sha256=sha256(path),
                 input_row_identity=digest(row), input_image_sha256=row['image_sha256'],
+                input_hash_source='verified' if verify else ('computed' if inputs['input_dataset']=='CT' else 'manifest'),
                 input_dataset=inputs['input_dataset'] if native else 'ImageCHD', model_dataset='CHD1282',
                 preprocessed_cache_reused=dataset is not None,
                 windows_working_set=working_set,
