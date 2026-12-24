@@ -101,6 +101,15 @@ class Visual42(nn.Module):
         self.paths = dict(spatial=layout["spatial"], temporal=layout["temporal"], projection="to_visual_latent")
         for module in scopes.values():
             module.requires_grad_(True)
+        self.unused = set()
+        for scope in ("spatial", "temporal"):
+            key = self.paths[scope] + ".1.context_norm"
+            norm = net.get_submodule(key)
+            norm.requires_grad_(False)
+            norm.register_forward_pre_hook(self._unexpected_context)
+            self.unused.update(key + "." + name for name, _ in norm.named_parameters())
+        self.vq_flow = {}
+        net.visual_transformer.vq.register_forward_hook(self._vq_bridge)
         self.layout = dict(layout)
         self.checkpoint_visual = checkpoint_visual
         self._initial_versions = {name: p._version for name, p in self.net.named_parameters() if p.requires_grad}
@@ -115,6 +124,29 @@ class Visual42(nn.Module):
         for path in self.paths.values():
             self.net.get_submodule(path).train(mode)
         return self
+
+    @staticmethod
+    def _unexpected_context(module, inputs):
+        raise RuntimeError("实际调用了外部上下文归一化，须复核解冻范围")
+
+    def _vq_bridge(self, module, inputs, output):
+        if not self.training:
+            return
+        x, q = inputs[0], output[0]
+        if module.training or not x.requires_grad or x.shape != q.shape or x.dtype != q.dtype:
+            raise RuntimeError("量化入口梯度、形状、精度或冻结状态异常")
+        flow = dict(input_grad=x.requires_grad, output_grad=q.requires_grad, ste=not q.requires_grad)
+        if self.vq_flow and self.vq_flow != flow:
+            raise RuntimeError("量化梯度状态变化")
+        if not self.vq_flow:
+            self.vq_flow = flow
+            print("VQ gradient path", flow, flush=True)
+        if not q.requires_grad:
+            # 冻结离散码本，前向严格保留码字，反向只向量化前的编码传梯度。
+            bridged = q + (x - x.detach())
+            if not torch.equal(bridged, q):
+                raise RuntimeError("直通估计改变码字")
+            return (bridged, *output[1:])
 
     def _tokens(self, image):
         return self.net.visual_transformer(image, return_encoded_tokens=True)
@@ -163,11 +195,15 @@ class Visual42(nn.Module):
                     cudnn_allow_tf32=bool(torch.backends.cudnn.allow_tf32))
 
     def gradient_report(self):
+        if not self.vq_flow:
+            raise RuntimeError("训练未经过量化检查")
         report = {}
         for scope, path in self.paths.items():
             rows, missing = [], []
             for name, p in self.net.named_parameters():
                 if name.startswith(path + "."):
+                    if name in self.unused:
+                        continue
                     if not p.requires_grad or p.grad is None:
                         missing.append(name)
                     else:

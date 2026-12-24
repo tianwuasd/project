@@ -120,7 +120,9 @@ def run(args):
     summary.update(frozen_checks=checks, cache_max_abs=max(c["cache_max_abs_diff"] for c in checks),
                    visual_paths=dict(model.paths), head_lr=[o.lr for o in opts])
     del images, image, vector
-    visual_groups = {k: list(model.net.get_submodule(path).parameters()) for k, path in model.paths.items()}
+    visual_groups = {k: [p for p in model.net.get_submodule(path).parameters() if p.requires_grad]
+                     for k, path in model.paths.items()}
+    summary.update(vq_flow=model.vq_flow, unused_context=sorted(model.unused))
     summary["visual_gradients"] = model.gradient_report()
     _require({id(p) for group in visual_groups.values() for p in group} == {id(p) for p in named.values()},
              "解冻参数范围不一致")
