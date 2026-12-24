@@ -86,10 +86,18 @@ def prepare(prepared, row, config, guard, cleanup):
     lower, upper = shape.copy(), np.zeros(3, dtype=int)
     lo, hi = np.inf, -np.inf
     native_hu = row['geometry_policy'] == 'native_lps'
+    xy = row.get('native_xy', False)
+    if xy:
+        from prepare_inputs import xy_block, xy_affine
+        if not native_hu or tuple(native.shape) != xyz or any(a != 0 for a, _ in roi):
+            raise ValueError('XY 推理要求完整原始 HU 网格')
     # 填充内部孔洞不改变非零外接框；原CT标准化不使用孔洞掩膜。
     for part in ws.blocks(xyz, 40, label='read_decompress'):
         src = tuple(slice(s.start+a, s.stop+a) for s,(a,_) in zip(part, roi))
-        tile = np.asarray(image.dataobj[src], dtype=np.float32).transpose(2,1,0).transpose(order)
+        tile = np.asarray(image.dataobj[src], dtype=np.float32)
+        if xy:
+            tile, part = xy_block(tile, part, xyz)
+        tile = tile.transpose(2,1,0).transpose(order)
         if not np.isfinite(tile).all():
             raise ValueError('原图含非有限值')
         lo, hi = min(lo, float(tile.min())), max(hi, float(tile.max()))
@@ -129,6 +137,8 @@ def prepare(prepared, row, config, guard, cleanup):
     ws.execution.close()
     ws.execution = None
     affine = native.affine.copy()
+    if xy:
+        affine = xy_affine(affine, xyz)
     if row['geometry_policy'] == 'shared_index_excel':
         affine = np.diag([*spacing,1.])
     else:

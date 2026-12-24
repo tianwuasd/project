@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from time import perf_counter, process_time
 
@@ -23,6 +24,60 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+# 2026-12-24 科研助手1-2。用同一份私有清单和完整十类收据建立逐例配对。
+def native_batch(args):
+    if sha(args.manifest) != args.manifest_sha256:
+        raise ValueError('清单摘要不同')
+    src = json.loads(args.manifest.read_bytes())
+    image_root = args.image_root.resolve(strict=True)
+    heart_root = args.heart_root.resolve(strict=True)
+    dest = args.output_root.resolve()
+    if (image_root != args.image_root or heart_root != args.heart_root or dest != args.output_root
+            or any(dest == p or dest.is_relative_to(p) or p.is_relative_to(dest)
+                   for p in (image_root, heart_root, args.work.resolve()))):
+        raise ValueError('要求互相独立的原图、十类、十一类及工作目录')
+    receipt = heart_root / 'predictions.json'
+    if receipt.is_symlink():
+        raise ValueError('十类收据不可为链接')
+    prior = json.loads(receipt.read_bytes())
+    identity, cases = prior['identity'], prior['cases']
+    names = [r['case_id'] for r in src['cases']]
+    dataset = src['input_dataset']
+    if (dataset not in ('AAOCA','TAPVC') or image_root.name != dataset
+            or src['protocol'] != 'stunet-native-hu-xy-v2'
+            or src['orientation_transform'] != 'native-LPS-flip-XY-to-RAS-HU-plus1024-restore-XY-to-LPS-v1'
+            or src['reader_domain'] != 'nifti_reader_scaled_hu' or src['previous_hu_correction'] is not False
+            or src['applied_intensity_offset'] != 1024 or not names or len(set(names)) != len(names)
+            or set(names) != set(cases) or identity['input_manifest_sha256'] != args.manifest_sha256
+            or identity['transform'] != src['orientation_transform'] or identity['label_ids_unchanged'] is not True
+            or identity['protocol'] != src['protocol'] or identity['input_dataset'] != dataset
+            or identity['checkpoint_sha256'] != 'e0d15e8a6b71da370c11292840131d10b7b9132eb367efc193b16b795c38cb82'
+            or identity['labels'] != dict(zip('background LV RV LA RA AO PA Myo SVC IVC PV'.split(),range(11)))):
+        raise ValueError('十类收据缺项或与 XY 清单不符')
+    result = []
+    for item in src['cases']:
+        name = item['case_id']
+        row = cases[name]
+        image = image_root / item['image']
+        heart = heart_root / (name + '.nii.gz')
+        if (not re.fullmatch('[A-Za-z0-9_]+',name) or row['file'] != heart.name or row['case_id'] != name
+                or row['input_dataset'] != dataset or row['input_image_sha256'] != item['image_sha256']
+                or not image.is_relative_to(image_root) or image.resolve(strict=True) != image
+                or heart.resolve(strict=True) != heart or heart.stat().st_size != row['bytes']
+                or image.stat().st_size != item['image_bytes'] or row['full_readback'] is not True
+                or row['geometry_policy'] != 'native_lps_xy_ras_inverse'
+                or any(row[k] != item[k] for k in ('shape_xyz','spacing_xyz','affine','source_units'))
+                or len(row['voxel_counts']) != 11 or sum(row['voxel_counts'][1:]) <= 0):
+            raise ValueError('十类标签身份、几何或前景核验失败')
+        result.append(dict(image=str(image),heart=str(heart),output=str(dest / heart.name),
+                           image_sha256=item['image_sha256'],heart_sha256=row['sha256'],
+                           spacing_xyz=item['spacing_xyz']))
+    args.xy_source = dict(dataset=dataset,manifest_sha256=args.manifest_sha256,
+                          predictions_sha256=sha(receipt),transform=identity['transform'])
+    dest.mkdir(mode=0o700,parents=True,exist_ok=True)
+    return result
+
+
 def arguments():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument('--manifest', type=Path)
@@ -33,7 +88,11 @@ def arguments():
     parser.add_argument('--image-sha256')
     parser.add_argument('--heart-sha256')
     parser.add_argument('--spacing-xyz', type=float, nargs=3)
-    parser.add_argument('--geometry', choices=('imagechd-author-lps','chd1282-native','chd1282-author-ras'), required=True)
+    parser.add_argument('--geometry', choices=('imagechd-author-lps','chd1282-native','chd1282-author-ras','native-lps-xy'), required=True)
+    parser.add_argument('--manifest-sha256')
+    parser.add_argument('--image-root', type=Path)
+    parser.add_argument('--heart-root', type=Path)
+    parser.add_argument('--output-root', type=Path)
     parser.add_argument('--reader-domain', choices=('hu','hu-plus-1024'), required=True)
     parser.add_argument('--threads', required=True, type=int)
     parser.add_argument('--binary-spine', type=Path, help='同例原网格椎骨二值标签，提供时不调用模型')
@@ -46,6 +105,12 @@ def arguments():
     parser.add_argument('--reference-label', type=Path, help='同例串行十一类标签')
     parser.add_argument('--reference-spine-sha256', help='同例串行合并前椎骨二值数组摘要')
     args = parser.parse_args()
+    native_args = (args.manifest_sha256,args.image_root,args.heart_root,args.output_root)
+    if args.geometry == 'native-lps-xy':
+        if not all(native_args) or not args.manifest or args.reader_domain != 'hu':
+            parser.error('XY 批次须指定原清单和摘要、原图与标签根目录，读取原 HU')
+    elif any(native_args):
+        parser.error('仅 XY 批次接受原清单和三个根目录')
     if args.geometry == 'chd1282-author-ras' and (not args.manifest or args.reader_domain != 'hu-plus-1024'):
         parser.error('作者间距模式要求已核清单和 HU 加 1024 的读取域')
     keys = ('image','heart','output','spacing_xyz','image_sha256','heart_sha256')
@@ -177,12 +242,18 @@ def prepare(args):
         affine = np.diag([*spacing, 1.])
     else:
         affine = image.affine.copy()
+        if args.geometry == 'native-lps-xy' and nib.aff2axcodes(affine) != ('L','P','S'):
+            raise ValueError('脊柱输入必须为原 LPS 网格')
         if (image.header.get_xyzt_units()[0] != 'mm' or not np.isfinite(affine).all()
                 or not np.allclose(nib.affines.voxel_sizes(affine), spacing, atol=1e-5, rtol=0)):
             raise ValueError('需核实 CHD1282 原头方向、毫米单位和实际间距')
 
     def read_label(path, maximum):
         label = nib.load(path)
+        if args.geometry == 'native-lps-xy' and (
+                label.header.get_xyzt_units() != reference.header.get_xyzt_units()
+                or label.get_data_dtype() != np.uint8 or (label.dataobj.slope,label.dataobj.inter) != (1.,0.)):
+            raise ValueError('要求原网格及无缩放的字节型标签')
         if label.shape != reference.shape or not np.allclose(label.affine, reference.affine, atol=1e-5, rtol=0):
             raise ValueError('标签尺寸或方向与原图不一致')
         a = np.asanyarray(label.dataobj)
@@ -195,6 +266,8 @@ def prepare(args):
         return a.astype(np.uint8, copy=False)
 
     heart = read_label(args.heart, 10)
+    if args.geometry == 'native-lps-xy' and not heart.any():
+        raise ValueError('十类前景为空')
     ct = None
     if not args.binary_spine and not (args.manifest and os.path.lexists(args.output)):
         hu = image.get_fdata(dtype=np.float32, caching='unchanged')
@@ -266,7 +339,7 @@ def predict(args, prepared, guard=None):
             heart = heart.copy()
         heart[spine] = 11
     del spine
-    if args.geometry == 'chd1282-author-ras':
+    if args.geometry in ('chd1282-author-ras','native-lps-xy'):
         np.testing.assert_array_equal(np.where(heart == 11, 0, heart), read_label(args.heart, 10))
     if args.reference_label:
         if spine_sha != args.reference_spine_sha256:
@@ -306,7 +379,8 @@ def batch(args, guard):
 
     if version('TotalSegmentator') != '2.10.0':
         raise ValueError('需要 TotalSegmentator 2.10.0')
-    rows = json.loads(args.manifest.read_text(encoding='utf8'))
+    rows = (native_batch(args) if args.geometry == 'native-lps-xy'
+            else json.loads(args.manifest.read_text(encoding='utf8')))
     if not isinstance(rows, list) or not rows:
         raise ValueError('清单须为非空数组')
     weights = sorted(p for p in args.weights.rglob('*') if p.is_file())
@@ -351,6 +425,8 @@ def batch(args, guard):
             raise ValueError('输出和收据不完整，保留现场')
         contract = dict(row=row, geometry=args.geometry, domain=args.reader_domain, model=model,
                         version='2.10.0', device=args.device, recipe='total-C1-S1-heart-first-v1')
+        if args.geometry == 'native-lps-xy':
+            contract['source'] = args.xy_source
         cases.append((case, receipt, contract))
 
     # 提前读取只使用本次分配的余量。队列不足时主线程直接处理当前病例。

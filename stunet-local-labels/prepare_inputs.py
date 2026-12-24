@@ -9,32 +9,77 @@ from pathlib import Path
 # 2026-12-17｜STUNet本机工程代码助手：作者间距和原始reader域分别记录，不改CT。
 DOMAIN = 'nifti_reader_scaled_hu_plus_1024'
 NATIVE = 'stunet-native-hu-v1'
+NATIVE_XY = 'stunet-native-hu-xy-v2'
+XY_TRANSFORM = 'native-LPS-flip-XY-to-RAS-HU-plus1024-restore-XY-to-LPS-v1'
 HU = 'nifti_reader_scaled_hu'
+
+
+# 2026-12-24 科研助手1-2。局部数据和它在整图上的位置同时翻转。
+def xy_block(tile, part, shape):
+    if len(shape) != 3 or len(part) != 3 or any(
+            p.step not in (None, 1) or not 0 <= p.start < p.stop <= n
+            for p, n in zip(part, shape)) or tile.shape != tuple(p.stop-p.start for p in part):
+        raise ValueError('分块范围与原图不符')
+    dest = tuple(slice(n-p.stop, n-p.start) for p, n in zip(part[:2], shape[:2]))
+    return tile[::-1, ::-1, :], (*dest, part[2])
+
+
+def xy_affine(affine, shape):
+    import nibabel as nib
+    import numpy as np
+    if nib.aff2axcodes(affine) != ('L', 'P', 'S'):
+        raise ValueError('要求原始 LPS 体素轴')
+    transform = np.diag([-1., -1., 1., 1.])
+    transform[:2, 3] = np.array(shape[:2]) - 1
+    result = affine @ transform
+    if nib.aff2axcodes(result) != ('R', 'A', 'S') or not np.allclose(
+            result @ transform, affine, rtol=0, atol=1e-7):
+        raise ValueError('XY 翻转未通过原网格复核')
+    return result
+
+
+def original_labels(labels, shape):
+    import numpy as np
+    if labels.shape != tuple(shape) or labels.dtype != np.uint8:
+        raise ValueError('尚未恢复完整网格或类别类型不符')
+    restored = labels[::-1, ::-1, :]
+    counts = np.zeros(11, dtype=np.int64)
+    for start in range(0, shape[2], 8):
+        part = restored[:, :, start:start+8]
+        if part.max() > 10:
+            raise ValueError('标签超出十类范围')
+        counts += np.bincount(part.ravel(), minlength=11)
+    if counts[1:].sum() == 0 or not counts[0]:
+        raise ValueError('原网格标签缺少背景或前景')
+    return restored, counts.tolist()
 
 
 def native_rows(doc, root, selected):
     """只按明确的 HU 来源转换。相对路径完整保留，输出名由独立的 case_id 决定。"""
     from pathlib import PurePosixPath, PureWindowsPath
     import re
-    if (doc['protocol'] != NATIVE or doc['input_dataset'] not in ('TAPVC', 'AAOCA')
+    xy = doc['protocol'] == NATIVE_XY
+    if (doc['protocol'] not in (NATIVE, NATIVE_XY) or doc['input_dataset'] not in ('TAPVC', 'AAOCA')
+            or doc.get('orientation_transform') != (XY_TRANSFORM if xy else None)
             or doc['reader_domain'] != HU or doc['previous_hu_correction'] is not False
             or doc['applied_intensity_offset'] != 1024
             or not isinstance(doc['source'], str) or not doc['source'].strip()
             or not isinstance(doc['cases'], list) or not selected):
         raise ValueError('需要明确的原始 NIfTI HU 来源，禁止对已偏移数据再次加 1024')
     root = root.resolve(strict=True)
-    if not root.is_dir():
+    if not root.is_dir() or (xy and root.name != doc['input_dataset']):
         raise ValueError('原图根目录无效')
     rows, paths, names = {}, set(), set()
     for item in doc['cases']:
         name, rel = item['case_id'], item['image']
         path = PurePosixPath(rel)
         if (not re.fullmatch(r'[A-Za-z0-9_]+', name) or name.casefold() in names
+                or (xy and name != doc['input_dataset']+'_'+item['image_sha256'][:12])
                 or rel.casefold() in paths or path.is_absolute() or PureWindowsPath(rel).drive
                 or str(path) != rel or '..' in path.parts or '\\' in rel or ':' in rel
                 or not rel.endswith(('.nii.gz', '.nii')) or item['geometry_policy'] != 'native_lps'
                 or not re.fullmatch('[0-9a-fA-F]{64}', item['image_sha256'])
-                or type(item['image_bytes']) is not int or item['image_bytes'] <= 0):
+                or 'native_xy' in item or type(item['image_bytes']) is not int or item['image_bytes'] <= 0):
             raise ValueError('原图相对路径、独立编号、几何策略或文件凭据无效')
         names.add(name.casefold())
         paths.add(rel.casefold())
@@ -47,6 +92,8 @@ def native_rows(doc, root, selected):
             raise ValueError('影像越界、不是普通文件或大小不符')
         rows[name] = dict(item, image=str(image), relative_image=rel,
                           image_sha256=item['image_sha256'].lower())
+        if xy:
+            rows[name]['native_xy'] = True
     if set(rows) != set(selected):
         raise ValueError('缺少指定原图')
     return rows

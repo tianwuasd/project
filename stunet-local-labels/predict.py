@@ -14,7 +14,8 @@ from time import perf_counter
 from zipfile import ZipFile
 
 from build_vendor import REVISION, TREE
-from prepare_inputs import DOMAIN, NATIVE, native_header, native_rows, sha256
+from prepare_inputs import (DOMAIN, NATIVE, NATIVE_XY, XY_TRANSFORM, native_header,
+                            native_rows, original_labels, sha256, xy_affine)
 
 
 # 2026-12-17｜STUNet本机工程代码助手：调用固定公开模型、预处理、分块滑窗和原图恢复。
@@ -95,6 +96,9 @@ def checked_image(name, row):
         raise ValueError('CT几何或reader缩放发生变化')
     source = dict(case_id=name, image=str(image_path), label=None,
                   spacing_xyz=row['spacing_xyz'], geometry_policy=row['geometry_policy'], unknown_classes=[])
+    if row['geometry_policy'] == 'native_lps' and row.get('native_xy'):
+        xy_affine(image.affine, image.shape)
+        source['native_xy'] = True
     return image, source
 
 
@@ -165,10 +169,20 @@ def main():
                         help='服务器单卡预测并行准备病例数，0 表示顺序处理')
     parser.add_argument('--block-bytes', type=int, default=64 * 1024 ** 2)
     parser.add_argument('--ram-bytes', type=int, help='已批准的本进程主存预算，用于Windows工作集回收触发')
-    parser.add_argument('--case', action='append', required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument('--case', action='append')
+    selection.add_argument('--xy-shard', action='store_true', help='处理指定 SHA256 的整份 XY 清单')
     parser.add_argument('--trusted-server-checkpoint', action='store_true', required=True,
                         help='明确允许加载固定SHA256的本服务器完整检查点及其NumPy训练状态')
     args = parser.parse_args()
+    if args.xy_shard:
+        if (not args.registry or sha256(args.inputs) != args.inputs_sha256 or
+                args.compare_image or args.reference_label):
+            parser.error('整份 XY 清单须核实摘要并使用共享调度')
+        shard = read_json(args.inputs)
+        if shard['protocol'] != NATIVE_XY or not shard['cases']:
+            parser.error('要求非空 XY 清单')
+        args.case = [r['case_id'] for r in shard['cases']]
     if args.prefetch and (not args.registry or args.device != 'cuda'):
         raise ValueError('预取需要服务器单卡和共享资源登记')
     if args.reference_label and (not args.registry or len(args.case) != 1 or
@@ -201,11 +215,13 @@ def main():
     if labels != {name: index for index, name in enumerate(LABELS)} or pointer['updates'] != 50000:
         raise ValueError('模型标签或训练进度不符')
     inputs = read_json(args.inputs)
-    native = inputs['protocol'] == NATIVE
+    xy = inputs['protocol'] == NATIVE_XY
+    native = inputs['protocol'] in (NATIVE, NATIVE_XY)
     if native:
-        if (not args.registry or args.device != 'cpu' or args.preprocessed or args.prefetch
+        if (not args.registry or (not xy and args.device != 'cpu') or args.preprocessed or args.prefetch
+                or (xy and args.compare_image)
                 or sha256(args.inputs) != args.inputs_sha256):
-            raise ValueError('原生 HU 协议仅允许带资源登记及清单摘要的 CPU 路径')
+            raise ValueError('原生 HU 需要登记和清单摘要，XY 使用逐例分块，旧版仅支持 CPU')
         inputs['cases'] = list(native_rows(inputs, args.image_root, args.case).values())
     elif (inputs['protocol'] != 'stunet-imagechd-local-input-v1' or inputs['reader_domain'] != DOMAIN or
             any(r.get('geometry_policy') == 'native_lps' for r in inputs['cases']) or
@@ -270,7 +286,7 @@ def main():
                     applied_intensity_offset=inputs['applied_intensity_offset'],
                     spacing_evidence='native_lps' if native else inputs['spacing_evidence'])
     if native:
-        identity.update(protocol=NATIVE, input_dataset=inputs['input_dataset'],
+        identity.update(protocol=inputs['protocol'], input_dataset=inputs['input_dataset'],
                         source=inputs['source'], model_domain=DOMAIN)
     receipt_path = args.output / 'predictions.json'
     with operation_lock(args.work), operation_lock(args.output), ExitStack() as cleanup:
@@ -283,6 +299,8 @@ def main():
             guard = cleanup.enter_context(admitted(args, run, configuration))
             identity.update(input_manifest_sha256=args.inputs_sha256,
                             transform='native-hu-plus1024-v1' if native else 'image-only-v1')
+            if xy:
+                identity.update(transform=XY_TRANSFORM, label_ids_unchanged=True, device=args.device)
         if device.type == 'cuda':
             if not torch.cuda.is_available() or torch.cuda.device_count() != 1:
                 raise ValueError('预测需要恰好一张可见 CUDA 设备')
@@ -390,6 +408,8 @@ def main():
                     prediction_seconds = perf_counter() - prediction_started
                     restore_started = perf_counter()
                     restored = restore_blocks(probabilities, entry, workspace)
+                    if xy:
+                        restored, counts = original_labels(restored, image.shape)
                     restore_seconds = perf_counter() - restore_started
                     del probabilities
                 reference_sha = None
@@ -435,6 +455,10 @@ def main():
                 completed['cases'][name].update(image_bytes=row['image_bytes'], geometry_policy='native_lps',
                                               source_units=row['source_units'], model_domain=DOMAIN,
                                               reader_min_max_hu=entry['reader_min_max_hu'])
+            if xy:
+                completed['cases'][name].update(geometry_policy='native_lps_xy_ras_inverse',
+                    model_affine=entry['working_affine'], voxel_counts=counts, full_readback=True,
+                    prepared_crop=entry['properties']['bbox_used_for_cropping'])
             completed.update(date=datetime.now().astimezone().isoformat(), operator='先心实验记录与审核助手E1',
                              source_zip_sha256=source['sha256'], total_seconds=perf_counter() - started,
                              resources=statistics.snapshot(torch, device))
@@ -473,7 +497,7 @@ def inspect_inputs():
     if pointer['file'] != 'state-000050000-e1a9163f.pt' or pointer['updates'] != 50000:
         raise ValueError('检查点指针不匹配')
     inputs = read_json(args.inputs)
-    native = inputs['protocol'] == NATIVE
+    native = inputs['protocol'] in (NATIVE, NATIVE_XY)
     if native:
         if not args.image_root or sha256(args.inputs) != args.inputs_sha256:
             raise ValueError('原生 HU 需原图根目录及已核清单')
@@ -483,6 +507,8 @@ def inspect_inputs():
     else:
         row, = (r for r in inputs['cases'] if r['case_id'] == args.case)
         filename = PureWindowsPath(row['image']).name
+    if native and args.prepared:
+        raise ValueError('原始 HU 影像不使用另一份准备清单')
     if args.prepared:
         manifest = read_json(args.prepared)['manifest']
         source, = (item for item in manifest['cases'] if item['case_id'] == args.case)
@@ -506,6 +532,7 @@ def inspect_inputs():
     shape = np.ceil(np.array(header.shape[::-1])[order]*scale).astype(int).tolist()
     padded = np.maximum(shape, run['scientific']['spec']['patch']).tolist()
     print(json.dumps(dict(host=host_capacity(), image_root=str(args.image_root.resolve() if native else image.parent),
+          manifest_volume_free_bytes=shutil.disk_usage(args.inputs.parent).free,
           source_shape_xyz=header.shape, spacing_xyz=row['spacing_xyz'],
           uncropped_upper_shape=shape, padded_logits_counts_bytes=48*math.prod(padded),
           checkpoint_bytes=(args.assets/pointer['file']).stat().st_size, image_bytes=image.stat().st_size,
