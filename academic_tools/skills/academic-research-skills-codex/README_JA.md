@@ -1,6 +1,6 @@
 # ARS-Codex
 
-[![Version](https://img.shields.io/badge/version-v3.24.6-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-v3.24.7-blue)](VERSION)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](https://creativecommons.org/licenses/by-nc/4.0/)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.20784820-blue)](https://doi.org/10.5281/zenodo.20784820)
 [![Sponsor](https://img.shields.io/badge/sponsor-Buy%20Me%20a%20Coffee-orange?logo=buy-me-a-coffee)](https://buymeacoffee.com/crucify020v)
@@ -38,25 +38,35 @@ Claude Code ネイティブのスキルレイアウト、Claude 固有の agent-
 
 ## バージョニング
 
-この ARS-Codex パッケージのバージョンは `3.24.6` です。リポジトリルートの `VERSION` ファイル、`skills/academic-research-suite/SKILL.md` のメタデータバージョン、および `skills/academic-research-suite/manifest.json` の `adapter_version` は、完全なパッケージバージョンを示します。`3.22.0` 以降、基本バージョンは上流に合わせ、Codex 固有の修正版には `+codex.N` を付けます。過去の `0.1.x` 番号は履歴として保持します。上流のバージョン、tag、完全な commit は `manifest.source_repositories[]` に記録します。
+この ARS-Codex パッケージのバージョンは `3.24.7` です。リポジトリルートの `VERSION` ファイル、`skills/academic-research-suite/SKILL.md` のメタデータバージョン、および `skills/academic-research-suite/manifest.json` の `adapter_version` は、完全なパッケージバージョンを示します。`3.22.0` 以降、基本バージョンは上流に合わせ、Codex 固有の修正版には `+codex.N` を付けます。過去の `0.1.x` 番号は履歴として保持します。上流のバージョン、tag、完全な commit は `manifest.source_repositories[]` に記録します。
 
 パッケージレベルの変更内容は [`CHANGELOG.md`](CHANGELOG.md) にまとめられています。
 
-ベンダリングした ARS は **v3.24.6**、`Imbad0202/academic-research-skills@b6452dd7294ca0c34eded07bc8e5fac723528359`。
-本版は GPT-6.3 Astra と Gemini 4 Neon の推奨を更新し、利用者が用意した DOI 一覧の
-任意の撤回チェック、割合の根拠確認、非ブロッキングの焦点・接続チェックを追加します。
-書式、文献照合、reviewer、ledger、来歴の修正も含みます。撤回照合は dry-run の表示後、
-利用者が実行に同意してから行います。従来の機能として、決定パッケージに加えて利用者の言語による
-著者宛てレターを出力し、合意基準に達しない roadmap の指摘も残します。中日文の Phase 1
-チェックと Zotero／Obsidian の入力検証を改善します。単独の citation-check と revision は
-指摘を報告し、原稿を書き換えません。full モードでは改訂ループで引用が変わった場合、
-Phase 7 の前に再検証します。変換時は報告済みの不整合を警告とともに保持し、対象書式を適用します。
-文献照合では空のタイトル、撤回通知の日付の曖昧さ、不正な HTTP 応答を扱います。
-主張の前提チェックは明示的な依頼時のみ行い、上流で記載された制約を保持します。
-`gpt-6.3-astra` は上流の暫定的なクロスモデル検証推奨であり、Codex のモデル方針とは別です。
-新しい workflow はありません。プロンプト変更の実際の Codex 実行への効果は未測定です。
-Windows 代替経路の隔離テストは Windows 上の実行検証ではありません。Claude hooks と監査は参考資料です。
-出力言語ペアは引き続き `zh-tw-en` のみです。
+ベンダリングした ARS は **v3.24.7**、`Imbad0202/academic-research-skills@8fe2f06ed7059b66aa07f40e0ecbfdfb4189dfbb`。
+
+**Python スクリプトを使う場合は、PyYAML をご自身で更新してください。**
+ARS-Codex の実行環境で Python 3.10 以上を使い、
+`python3 -m pip install --upgrade "PyYAML>=6.0.5"` を実行します。
+ARS-Codex を更新しても PyYAML は更新されず、スクリプトはインストール済みのバージョンを確認しません。
+この更新は細工された YAML による過剰な CPU 消費を防ぎます（CVE-2026-142207）。
+
+Codex のルーターは、自分の原稿の一部を直すよう明示的に依頼された場合に改訂モードを選びます。
+オプションの Python プランナーは従来の判定規則を使います。プランナーで部分的な修正を依頼する場合は、
+`ars-revision` の後に半角スペースを 1 つ入れてから、修正内容を入力してください。
+
+```text
+ars-revision 自分の論文の方法の段落を修正してください。
+```
+
+引用はスタイル別に照合し、
+確認できた出典の誤りと書式の誤りを分けて報告します。Zotero は Better BibTeX JSON に対応し、
+Obsidian はフロントマターが不正なノートを却下リストに記録します。文献選定では Covidence CSV
+の年を読み取れます。再取り込みで引用キーが変わる場合があるため、既存の原稿をご確認ください。
+
+上流の #1250 は Claude Code で同じ IEEE の例を 3 回試しただけです。
+実際の Codex セッションでの改訂モードの選択と引用検証、書誌サービスへの実接続、
+Windows ネイティブ環境での動作は未検証です。
+単一の入口、6 つのワークフロー、言語ペア `zh-tw-en` を維持し、Claude hooks は無効のままです。
 
 ## モデルと実行方式
 
@@ -107,7 +117,7 @@ Plugin ルートは `plugins/ars-codex/` です。`skills/` にはシンボリ�
 `academic-research-suite` の実体コピーが含まれるため、Windows の Codex Desktop
 plugin キャッシュでも bundled skill を正しく登録できます。
 
-インストール後は新しい Codex セッションを開き、`$academic-research-suite` を呼び出すか、
+インストール後は新しい Codex セッションを開き、`$ars-codex:academic-research-suite` を呼び出すか、
 同梱 workflow に該当する学術研究タスクを直接記述してください。
 
 ## Skill の直接インストールと更新
@@ -144,10 +154,10 @@ python "$HOME/.codex/skills/.system/skill-installer/scripts/install-skill-from-g
 
 ## 使い方
 
-`$academic-research-suite`（単数形）で明示的に呼び出し、研究タスクの説明とともにソースファイル、メモ、草稿テキスト、レビュアーコメント、または出力の制約条件を提供してください。
+プラグインとしてインストールした場合は `$ars-codex:academic-research-suite`、スキルを直接インストールした場合は `$academic-research-suite`（単数形）で明示的に呼び出します。以下の例ではプラグインの名前を使います。名前の直後にコロンを付けないでください。付けると Codex は名前を認識しません。呼び出すときは、研究タスクの説明とともにソースファイル、メモ、草稿テキスト、レビュアーコメント、または出力の制約条件を提供してください。
 
 ```text
-Use $academic-research-suite to help me plan a systematic literature review on
+Use $ars-codex:academic-research-suite to help me plan a systematic literature review on
 AI adoption in higher education quality assurance.
 ```
 
@@ -155,21 +165,21 @@ Codex アダプターはリクエストを以下の6つの ARS ワークフロ�
 
 | ワークフロー | 用途 | プロンプト例 |
 |---|---|---|
-| `deep-research` | 研究質問の精緻化、文献レビュー、システマティックレビュー、メタ分析、ファクトチェック | `Use $academic-research-suite to build a systematic review protocol for AI in higher education QA.` |
-| `academic-paper` | 論文のアウトライン、執筆、アブストラクト、リビジョン、引用フォーマット、AI 開示 | `Use $academic-research-suite to turn these notes into an IMRaD paper outline and drafting plan.` |
-| `academic-paper-reviewer` | 原稿レビュー、模擬ピアレビュー、編集判断、再レビュー | `Use $academic-research-suite to review this manuscript and produce a journal-style decision letter.` |
-| `academic-pipeline` | 整合性ゲート、レビュー、リビジョン、最終チェックを含むエンドツーエンドの研究→論文ワークフロー | `Use $academic-research-suite to run an end-to-end research-to-paper pipeline from topic to revised manuscript.` |
-| `sr-screener` | 明示的に要求した適格性ルール、タイトル／要旨・全文スクリーニング、裁定、監査、報告 | `Use $academic-research-suite: sr-screener ta-screen these records against my confirmed protocol.` |
-| `experiment-agent` | コード実験の計画、ヒューマンスタディプロトコル、統計的解釈、再現性検証 | `Use $academic-research-suite to plan a code experiment and define reproducibility checks.` |
+| `deep-research` | 研究質問の精緻化、文献レビュー、システマティックレビュー、メタ分析、ファクトチェック | `Use $ars-codex:academic-research-suite to build a systematic review protocol for AI in higher education QA.` |
+| `academic-paper` | 論文のアウトライン、執筆、アブストラクト、リビジョン、引用フォーマット、AI 開示 | `Use $ars-codex:academic-research-suite to turn these notes into an IMRaD paper outline and drafting plan.` |
+| `academic-paper-reviewer` | 原稿レビュー、模擬ピアレビュー、編集判断、再レビュー | `Use $ars-codex:academic-research-suite to review this manuscript and produce a journal-style decision letter.` |
+| `academic-pipeline` | 整合性ゲート、レビュー、リビジョン、最終チェックを含むエンドツーエンドの研究→論文ワークフロー | `Use $ars-codex:academic-research-suite to run an end-to-end research-to-paper pipeline from topic to revised manuscript.` |
+| `sr-screener` | 明示的に要求した適格性ルール、タイトル／要旨・全文スクリーニング、裁定、監査、報告 | `Use $ars-codex:academic-research-suite sr-screener ta-screen these records against my confirmed protocol.` |
+| `experiment-agent` | コード実験の計画、ヒューマンスタディプロトコル、統計的解釈、再現性検証 | `Use $ars-codex:academic-research-suite to plan a code experiment and define reproducibility checks.` |
 
 `sr-screener` の8モードは `protocol`、`quick`、`pilot`、`ta-screen`、`ft-screen`、`adjudicate`、`audit`、`report` です。スクリーニングは明示的な要求でのみ起動し、`deep-research` の `systematic-review` から自動移行しません。研究チームが適格性ルールを確認し、AI の判断を検証します。全件のタイトル／要旨スクリーニングには、チームのラベルと比較してチームが次段階へ進めたレコードを一件も見逃さない pilot が必要です。ユーザーによる override は記録します。両 reviewer が除外したレコードの再現可能な標本（最低20件、既定100件、それより少なければ全件）を senior reviewer が QC するまで、件数は暫定です。欠落した判断や形式不正の判断は pending のままです。スクリプトは合成テストの対象ですが、スクリーニング精度は未測定です。
 
 ### Claude スタイルのエイリアス
 
-Claude Code v3.7 では `/ars-*` スラッシュコマンドがインストールされます。Codex には同等のプラグインコマンドレジストリがないため、このパッケージは単一の `$academic-research-suite` スキル内でコマンドの目的をエミュレートします。どちらの形式でも使用可能です。
+Claude Code v3.7 では `/ars-*` スラッシュコマンドがインストールされます。Codex には同等のプラグインコマンドレジストリがないため、このパッケージは単一の `$ars-codex:academic-research-suite` スキル内でコマンドの目的をエミュレートします。どちらの形式でも使用可能です。
 
 ```text
-Use $academic-research-suite: ars-plan my paper on AI governance in universities.
+Use $ars-codex:academic-research-suite ars-plan my paper on AI governance in universities.
 ```
 
 または、Codex クライアントがスラッシュ付きテキストを通常のユーザーメッセージとして渡す場合:
@@ -202,7 +212,7 @@ ars-plan my paper on AI governance in universities.
 最良の結果を得るには、ワークフローの目標と現在の資料の状況を伝えてください:
 
 ```text
-Use $academic-research-suite.
+Use $ars-codex:academic-research-suite.
 
 Goal: write a journal article.
 Current materials: I have a literature matrix and rough findings, but no outline.
@@ -213,7 +223,7 @@ Constraints: English, APA 7, higher education policy audience.
 論文のトピックや大まかな研究方向しかなく、明確な研究質問がまだない場合は、Codex ルータが ARS のソクラテス式スコーピングから開始するようにしてください:
 
 ```text
-Use $academic-research-suite.
+Use $ars-codex:academic-research-suite.
 
 I want to write a paper on AI adoption in higher education quality assurance.
 I do not yet have a clear research question.
@@ -225,7 +235,7 @@ Please use SCR / Socratic dialogue to help me narrow the question first; do not 
 レビュータスクの場合、原稿または原稿へのパスと、希望するレビューモードを指定してください:
 
 ```text
-Use $academic-research-suite to review this paper.
+Use $ars-codex:academic-research-suite to review this paper.
 Mode: full review.
 Focus: methodology, contribution, citation integrity, and likely desk-reject risks.
 Output: reviewer reports plus editorial decision letter.
@@ -234,7 +244,7 @@ Output: reviewer reports plus editorial decision letter.
 段階的パイプラインの場合、Codex に全過程をサイレントに実行させるのではなく、チェックポイントを要求してください:
 
 ```text
-Use $academic-research-suite to start an academic-pipeline run.
+Use $ars-codex:academic-research-suite to start an academic-pipeline run.
 Begin with Stage 0 intake and stop after producing the pipeline dashboard.
 ```
 
@@ -251,7 +261,7 @@ Begin with Stage 0 intake and stop after producing the pipeline dashboard.
 続いてソクラテスルーティングをテストします:
 
 ```text
-Use $academic-research-suite.
+Use $ars-codex:academic-research-suite.
 I want to write a paper on AI adoption in higher education quality assurance.
 I do not yet have a clear research question.
 ```
@@ -263,7 +273,7 @@ CLI スモークテスト:
 ```bash
 codex exec --ephemeral --sandbox read-only \
   -C /path/to/academic-research-skills-codex \
-  'Use $academic-research-suite. Router smoke test only. User request to classify: I want to write a paper on AI adoption in higher education quality assurance, but I do not yet have a clear research question. According to the academic-research-suite router, classify the workflow and mode.'
+  'Use $ars-codex:academic-research-suite. Router smoke test only. User request to classify: I want to write a paper on AI adoption in higher education quality assurance, but I do not yet have a clear research question. According to the academic-research-suite router, classify the workflow and mode.'
 ```
 
 ### 非ブロッキング Codex 警告
@@ -286,9 +296,15 @@ ARS は元々 Claude Code 向けに作成されました。この Codex パッ�
 - アップストリームの「fresh Claude Code session」という記述は、このパッケージでは新しい Codex セッションを意味します。Material Passport のリセットセマンティクスは引き続き適用されます。
 - 引用、ソース、統計、またはジャーナルポリシーが検証できない場合、Codex は根拠を捏生するのではなく、未検証としてマークする必要があります。
 
-### ARS v3.24.6 パリティ
+### ARS v3.24.7 パリティ
 
-このパッケージは、Codex に同等の概念が存在する範囲で、アップストリーム ARS `v3.24.6`（`b6452dd7294ca0c34eded07bc8e5fac723528359`）を適合し、モデルと runtime overlay を記録します。
+このパッケージは、Codex に同等の概念が存在する範囲で、アップストリーム ARS `v3.24.7`（`8fe2f06ed7059b66aa07f40e0ecbfdfb4189dfbb`）を適合し、モデルと runtime overlay を記録します。
+
+スクリプトによる引用検証と査読者の提案文献の確認には、それぞれ利用者の明示的な依頼が必要です。
+いずれも実行前に、DOI 全体を `doi.org` に送信する場合があることと、DataCite または JaLC が
+登録した DOI は書誌情報の取得のためにその機関にも送信する場合があることを伝えます。
+索引のキャッシュがあっても、この両方の照会が発生し得ます。引用検証では手動登録の文献を除外し、
+提案文献の確認では検証用キャッシュを使わずに照会します。`ars-full` だけではどちらも起動しません。
 
 | アップストリーム ARS 機能 | Codex パッケージの動作 |
 |---|---|

@@ -17,6 +17,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -69,27 +70,53 @@ def _require_api_url(url: str) -> None:
 
 
 def _extract_title(message_or_item: Mapping[str, Any]) -> str:
-    """Crossref returns `title` as a list of language variants. Take first or empty.
+    """Extract the work title from a Crossref `message` or search item.
 
-    A null first variant is a missing title. A later variant is not used in
-    its place (#1171).
+    Crossref normally returns `title` as a list of language variants; take the
+    first element or empty. A plain string `title` (as in synthetic or CSL-like
+    responses) is retained whole instead of slicing its first character.
+
+    A missing/null `title`, empty list, or null first variant is a missing
+    title. A later variant is not used in its place (#1171). Any other
+    malformed `title` shape raises `CrossrefUnavailable` per the #1184
+    degradation contract.
     """
-    titles = message_or_item.get("title") or []
-    if not titles or titles[0] is None:
+    titles = message_or_item.get("title")
+    if titles is None:
         return ""
-    return titles[0]
+    if isinstance(titles, str):
+        return titles
+    if isinstance(titles, list):
+        if not titles or titles[0] is None:
+            return ""
+        if isinstance(titles[0], str):
+            return titles[0]
+        raise CrossrefUnavailable(
+            f"Crossref work title entry is a JSON {type(titles[0]).__name__}, not a string"
+        )
+    raise CrossrefUnavailable(
+        f"Crossref work title is a JSON {type(titles).__name__}, not a list or string"
+    )
 
 
 def _extract_year(item: Mapping[str, Any]) -> int | None:
     """Crossref year lives in `issued.date-parts[0][0]` (or `published-print` / `published-online`).
-    Prefer `issued` as canonical; fall through to alternatives."""
+    Prefer `issued` as canonical; fall through to alternatives when a field is
+    absent or its `date-parts` structure is malformed."""
     for key in ("issued", "published-print", "published-online"):
         val = item.get(key)
         if not isinstance(val, dict):
             continue
         date_parts = val.get("date-parts")
-        if date_parts and date_parts[0]:
-            return date_parts[0][0]
+        if not isinstance(date_parts, list) or not date_parts:
+            continue
+        first_part = date_parts[0]
+        if not isinstance(first_part, list) or not first_part:
+            continue
+        year = first_part[0]
+        # bool is a subclass of int; JSON true/false must not count as a year.
+        if isinstance(year, int) and not isinstance(year, bool):
+            return year
     return None
 
 
@@ -131,6 +158,9 @@ class CrossrefClient:
         if query:
             url += "?" + urllib.parse.urlencode(query)
         _require_api_url(url)
+        # A setup error, not an outage.
+        if re.search(r"[^\t\x20-\x7e\x80-\xff]", self._user_agent):
+            raise ValueError("the Crossref contact e-mail has a character that an HTTP header cannot carry")
         req = urllib.request.Request(url, headers={"User-Agent": self._user_agent})
 
         self._throttle()
@@ -139,7 +169,14 @@ class CrossrefClient:
         for attempt in range(_MAX_RETRIES + 1):
             try:
                 # URL is fixed-host HTTPS after _require_api_url().
-                with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310
+                try:
+                    response = urllib.request.urlopen(req, timeout=30)  # nosec B310
+                except ValueError as e:
+                    # Such as a redirect target urllib cannot parse.
+                    raise CrossrefUnavailable(
+                        "Crossref request failed: unusable redirect target or proxy setting"
+                    ) from e
+                with response as resp:
                     # Wrap response body read + decode + parse in a narrow
                     # except so transient socket drops mid-stream, garbled
                     # bodies, or HTML error pages slipped through with 200

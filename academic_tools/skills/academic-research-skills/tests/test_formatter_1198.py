@@ -1,4 +1,5 @@
-"""Pin the APA 7 XeTeX font stack so xeCJK loads only for CJK text (#1198)."""
+"""Pin the APA 7 XeTeX font stack so xeCJK loads only for CJK text (#1198), the
+APA text justification fix, and Chinese section numbering (#1184 items 10, 14, 15)."""
 
 from __future__ import annotations
 
@@ -36,6 +37,15 @@ TEMPLATE_CJK_COMMENT = (
     "% then uncomment both lines.\n"
     "% \\usepackage{xeCJK}\n"
     "% \\setCJKmainfont{<installed font>}"
+)
+
+JUSTIFICATION_OVERRIDE = (
+    "\\let\\oldraggedright\\raggedright\n"
+    "\\renewcommand{\\raggedright}{\\justifying}\n"
+)
+TABLE_RAGGED_RIGHT = (
+    "\\AtBeginEnvironment{longtable}{\\let\\raggedright\\oldraggedright}\n"
+    "\\AtBeginEnvironment{tabular}{\\let\\raggedright\\oldraggedright}\n"
 )
 
 SETUP_EN = ROOT / "docs" / "SETUP.md"
@@ -124,6 +134,29 @@ def test_apa_font_stack_loads_xecjk_only_for_cjk_text(
     assert block.count(cjk_comment) == 1
 
 
+@pytest.mark.parametrize("path", [FORMATTER, TEMPLATE], ids=["formatter", "template"])
+def test_apa_justification_fix_leaves_table_columns_ragged_right(path: Path) -> None:
+    """The global override must not justify `\\raggedright` table columns."""
+    text = path.read_text(encoding="utf-8")
+    assert text.count(JUSTIFICATION_OVERRIDE) == 1
+    assert text.count("\n" + JUSTIFICATION_OVERRIDE + TABLE_RAGGED_RIGHT) == 1
+    assert "no code path can re-enable ragged-right" not in text
+
+
+def test_chinese_section_numbering_uses_a_defined_command() -> None:
+    r"""xeCJK defines no `\chinese`; `\zhnum` comes from zhnumber."""
+    section = _between(
+        FORMATTER.read_text(encoding="utf-8"),
+        "### Chinese LaTeX Compilation Settings\n",
+        "\n### ",
+    )
+    lines = [line for line in section.splitlines() if r"\thesection" in line]
+    assert lines == [
+        r"- Section numbering in Chinese -> `\usepackage{zhnumber}` and "
+        r"`\renewcommand{\thesection}{\zhnum{section}}` (optional)"
+    ]
+
+
 @pytest.mark.parametrize(
     ("path", "label", "cjk_only"),
     [
@@ -171,47 +204,26 @@ STAGE5_FONT_LINE = (
     '"Chinese LaTeX Compilation Settings" in '
     "academic-paper/agents/formatter_agent.md."
 )
-README_CJK_SENTENCES = (
+README_FILES = (
+    "README.md",
+    "README.zh-TW.md",
+    "README.zh-CN.md",
+    "README.es-ES.md",
+    "README.pt-BR.md",
+    "README.ja-JP.md",
+    "README.ko-KR.md",
+    "README.id-ID.md",
+)
+SETUP_CJK_SENTENCES = (
     pytest.param(
-        "README.md",
-        "Papers containing CJK text also need a [CJK font](docs/SETUP.md) "
-        "for PDF output.",
+        "docs/SETUP.md",
+        "Only papers containing CJK text need an additional font.",
         id="en",
     ),
     pytest.param(
-        "README.zh-TW.md",
-        "含中日韓文字的論文在輸出 PDF 時還需要 [CJK 字型](docs/SETUP.md)。",
+        "docs/SETUP.zh-TW.md",
+        "只有含中日韓文字（CJK）的論文才需要額外的字型。",
         id="zh-TW",
-    ),
-    pytest.param(
-        "README.es-ES.md",
-        "Los artículos con texto en chino, japonés o coreano también "
-        "necesitan una [fuente CJK](docs/SETUP.md) para generar el PDF.",
-        id="es-ES",
-    ),
-    pytest.param(
-        "README.pt-BR.md",
-        "Artigos com texto em chinês, japonês ou coreano também precisam "
-        "de uma [fonte CJK](docs/SETUP.md) para gerar o PDF.",
-        id="pt-BR",
-    ),
-    pytest.param(
-        "README.ja-JP.md",
-        "中国語・日本語・韓国語の文字を含む論文を PDF に出力する場合は、"
-        "[CJK フォント](docs/SETUP.md)も必要です。",
-        id="ja-JP",
-    ),
-    pytest.param(
-        "README.ko-KR.md",
-        "중국어·일본어·한국어 문자가 포함된 논문을 PDF로 출력하려면 "
-        "[CJK 글꼴](docs/SETUP.md)도 필요합니다.",
-        id="ko-KR",
-    ),
-    pytest.param(
-        "README.id-ID.md",
-        "Artikel yang memuat teks CJK juga memerlukan "
-        "[font CJK](docs/SETUP.md) untuk keluaran PDF.",
-        id="id-ID",
     ),
 )
 
@@ -238,21 +250,20 @@ def test_pipeline_stage_5_points_to_formatter_cjk_fonts() -> None:
     assert line == STAGE5_FONT_LINE
 
 
-@pytest.mark.parametrize(("filename", "cjk_sentence"), README_CJK_SENTENCES)
-def test_readme_install_line_explains_cjk_font(
-    filename: str,
-    cjk_sentence: str,
-) -> None:
-    """The install bullet points CJK papers at the setup guide."""
-    bullets = [
-        line
-        for line in (ROOT / filename).read_text(encoding="utf-8").splitlines()
-        if line.startswith("- ") and "Pandoc" in line and "tectonic" in line
-    ]
-    assert len(bullets) == 1
-    bullet = bullets[0]
-    for token in ("DOCX", "APA 7.0", "PDF", "Markdown"):
-        assert token in bullet
-    assert cjk_sentence in bullet
-    assert "Source Han Serif TC" not in bullet
-    assert "思源宋體 TC" not in bullet
+@pytest.mark.parametrize("filename", README_FILES)
+def test_readme_install_section_points_to_setup_guide(filename: str) -> None:
+    """The README names the PDF tools; the setup guide covers the fonts."""
+    text = (ROOT / filename).read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines() if "Pandoc" in line and "tectonic" in line]
+    assert len(lines) == 1
+    for token in ("Markdown", "Word", "PDF", "Python"):
+        assert token in text
+    assert "](docs/SETUP.md)" in text or "](docs/SETUP.zh-TW.md)" in text
+    assert "Source Han Serif TC" not in text
+    assert "思源宋體 TC" not in text
+
+
+@pytest.mark.parametrize(("filename", "cjk_sentence"), SETUP_CJK_SENTENCES)
+def test_setup_guide_explains_cjk_font(filename: str, cjk_sentence: str) -> None:
+    text = (ROOT / filename).read_text(encoding="utf-8")
+    assert text.count(cjk_sentence) == 1

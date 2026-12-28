@@ -14,6 +14,8 @@
 
 📦 *Those are the skills installed directly. Want it in one command? ARIS also ships as a standalone CLI and as plugins:* [![ARIS-Code CLI downloads](https://img.shields.io/github/downloads/wanshuiyin/Auto-claude-code-research-in-sleep/total?style=flat&logo=rust&logoColor=white&label=ARIS-Code%20standalone%20CLI&color=2E7D32)](docs/ARIS-Code-README_EN.md) · [![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-D97757?style=flat&logo=anthropic&logoColor=white)](#plugins) · [![Codex CLI plugin](https://img.shields.io/badge/Codex_CLI-plugin-000000?style=flat&logo=openai&logoColor=white)](#plugins) · [![DeepSeek Harness plugin](https://img.shields.io/badge/DeepSeek_Harness-dsh--aris-4D6BFE?style=flat)](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/tree/dsh-aris#readme)
 
+🌿 **[EasyARIS](https://github.com/Ferry1231/EasyARIS)** by [@Ferry1231](https://github.com/Ferry1231) brings literature search, experiments, LaTeX writing, and iterative review to Claude Code or Codex in a single `autoresearch` skill.
+
 **🤝 SuperARIS — Your personal research agent with ARIS, powered by a team of agents.**
 
 Put ARIS workflows in the hands of a persistent team: your main agent coordinates, while engineering and writing run in parallel. Every member can read ARIS skills and project context on demand. Work directly with Codex on experiments and Gemini on ideas and writing, or choose an all-Codex team. The main agent follows up on deliverables; project files carry memory across sessions. Your existing MCP workers and independent reviewers stay in the loop.
@@ -27,6 +29,8 @@ Put ARIS workflows in the hands of a persistent team: your main agent coordinate
 ❗ ![IMPORTANT](https://img.shields.io/badge/IMPORTANT-red?style=flat-square) **codex-cli 0.154.0 removed `codex mcp-server` — the entry point every ARIS reviewer call used. No impact on ARIS:** the `codex` MCP server is now ARIS's own bridge over `codex exec` (`mcp-servers/codex-exec/`), same tools, same results, all 82 skills unchanged, `ultra` and per-thread resume intact. One re-registration is all it takes — **[already installed? → Quick Start step 2b](#quick-start)** · **[new install → step 2](#quick-start)** · [what changed](#whats-new).
 
 **🧩 The ARIS family** — same method, other jobs. One line each; the details live in their own repos.
+
+[![AutoResearch-Arena](https://img.shields.io/github/stars/agentos-openlab/autoresearch-arena?style=flat&logo=github&logoColor=white&label=AutoResearch-Arena&color=E53935)](https://github.com/agentos-openlab/autoresearch-arena) [![🏆 Leaderboard](https://img.shields.io/badge/🏆_Leaderboard-8_frameworks_×_5_tasks-FFB300?style=flat)](https://agentos-openlab.github.io/autoresearch-arena/leaderboard/) — 🆕 **AutoResearch Arena: one command runs 8 auto-research frameworks head to head** — ARIS, AI-Scientist-v2, AI-Researcher, AutoResearchClaw, DeepScientist, Dr. Claw, EvoScientist, VeriLoop, each in Docker through its own native workflow: `python3 scripts/arena.py run --topic all --framework all`. 5 mostly from-scratch research tasks; the [leaderboard](https://agentos-openlab.github.io/autoresearch-arena/leaderboard/) scores final results *and* six evidence-linked process dimensions (plan quality, execution robustness, evidence–conclusion closure, …). Plug in your own framework with one adapter. [Paper](https://arxiv.org/abs/2612.10395) · we took part in building it.
 
 [![ARIS-in-AI-Offer](https://img.shields.io/github/stars/wanshuiyin/ARIS-in-AI-Offer?style=flat&logo=github&logoColor=white&label=ARIS-in-AI-Offer&color=1E88E5)](https://github.com/wanshuiyin/ARIS-in-AI-Offer) — **EasyAIOffer**: 34 bilingual ML / LLM interview cheat sheets on [one page](https://wanshuiyin.github.io/ARIS-in-AI-Offer/) — derivations, from-scratch PyTorch, 25 questions each. 希望大家秋招轻松一点 🌱
 
@@ -242,6 +246,8 @@ Two outputs: `PASTE_READY.txt` (exact char count, paste to venue) + `REBUTTAL_DR
 ## 2. 📢 What's New
 
 > ⚠️ For updates to ARIS bundled skills, run `bash tools/smart_update.sh --apply` (Codex: `smart_update_codex.sh`). For external components, follow the setup linked in their entry.
+
+- **2026-12-24** — ![NEW](https://img.shields.io/badge/NEW-red?style=flat-square) 🏟️ **[AutoResearch Arena](https://github.com/agentos-openlab/autoresearch-arena): one command runs 8 auto-research frameworks head to head** — ARIS, AI-Scientist-v2, AI-Researcher, AutoResearchClaw, DeepScientist, Dr. Claw, EvoScientist and VeriLoop, each through its native workflow in Docker (`python3 scripts/arena.py run --topic all --framework all`). The [leaderboard](https://agentos-openlab.github.io/autoresearch-arena/leaderboard/) scores final results and six evidence-linked process dimensions; one adapter plugs in your own framework. We took part in building it. [Paper](https://arxiv.org/abs/2612.10395)
 
 - **2026-12-14** — **When should a research agent change direction?** Claude Code and Codex now compare results with the original goal before automatic review. The pipeline can run a decisive comparison, try another candidate within budget, or stop. [Read the illustrated design note in Chinese](https://wanshuiyin.github.io/Auto-claude-code-research-in-sleep/research-direction.html).
 
@@ -1824,6 +1830,8 @@ If you use ARIS in your research, please cite:
 <a id="acknowledgements"></a>
 
 ## 15. 🙏 Acknowledgements
+
+**Codex native subagents** — Special thanks to [@harrytea](https://github.com/harrytea) for [#539](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/pull/539). The `aris-fanout-leaf` role lets Codex read papers, explore ideas from different angles, and extract proof obligations in parallel while keeping ranking and review independent.
 
 **Inspired by** — 🧪 [AI Scientist](https://github.com/SakanaAI/AI-Scientist) (Sakana) · 📖 [AutoResearch](https://github.com/karpathy/autoresearch) (Karpathy) · 🔭 [FARS](https://analemma.ai/blog/introducing-fars/) (Analemma) · 🎨 [PaperBanana](https://github.com/dwzhu-pku/PaperBanana) (PKU).
 

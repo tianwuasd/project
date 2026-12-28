@@ -14,6 +14,8 @@
 
 📦 *上面是直接安装 skills 的用法。想一条命令装好?ARIS 也提供独立 CLI 和插件:* [![ARIS-Code CLI 下载量](https://img.shields.io/github/downloads/wanshuiyin/Auto-claude-code-research-in-sleep/total?style=flat&logo=rust&logoColor=white&label=ARIS-Code%20%E7%8B%AC%E7%AB%8B%20CLI&color=2E7D32)](docs/ARIS-Code-README_CN.md) · [![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-D97757?style=flat&logo=anthropic&logoColor=white)](#plugins) · [![Codex CLI plugin](https://img.shields.io/badge/Codex_CLI-plugin-000000?style=flat&logo=openai&logoColor=white)](#plugins) · [![DeepSeek Harness plugin](https://img.shields.io/badge/DeepSeek_Harness-dsh--aris-4D6BFE?style=flat)](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/blob/dsh-aris/README_CN.md)
 
+🌿 **[EasyARIS](https://github.com/Ferry1231/EasyARIS)** 是 [@Ferry1231](https://github.com/Ferry1231) 开发的轻量科研工具，只需一个 `autoresearch` 技能，就能在 Claude Code 或 Codex 里查文献、跑实验、写 LaTeX 论文并多轮审改。
+
 **🤝 SuperARIS：你的个人科研 Agent，背后有一支持续协作的团队。**
 
 把 ARIS 工作流交给一支常驻团队：主 Agent 统筹，工程与写作并行，每位成员都能按需读取 ARIS 技能与项目上下文。直接与 Codex 推进实验、与 Gemini 讨论和写作，也可以使用全 Codex 团队。主 Agent 主动跟进交付，项目文件承载跨会话记忆；现有的临时 MCP worker 和独立 reviewer 继续参与协作。
@@ -27,6 +29,8 @@
 ❗ ![IMPORTANT](https://img.shields.io/badge/IMPORTANT-red?style=flat-square) **codex-cli 0.154.0 删掉了 `codex mcp-server`——ARIS 所有审稿调用原来都走这个入口。对 ARIS 没有任何影响：** `codex` MCP 现在是 ARIS 自己用 `codex exec` 复写的桥接（`mcp-servers/codex-exec/`），工具名、返回形状一模一样，82 个 skill 零改动，`ultra` 档和按线程续聊都在。只需重新注册一次——**[已经装了？→ 快速开始 2b 步](#quick-start)** · **[新装 → 第 2 步](#quick-start)** · [更新说明](#whats-new)。
 
 **🧩 ARIS 家族** —— 同一套方法,干别的活。每个一行,细节在各自仓库。
+
+[![AutoResearch-Arena](https://img.shields.io/github/stars/agentos-openlab/autoresearch-arena?style=flat&logo=github&logoColor=white&label=AutoResearch-Arena&color=E53935)](https://github.com/agentos-openlab/autoresearch-arena) [![🏆 Leaderboard](https://img.shields.io/badge/🏆_Leaderboard-8_frameworks_×_5_tasks-FFB300?style=flat)](https://agentos-openlab.github.io/autoresearch-arena/leaderboard/) —— 🆕 **AutoResearch Arena：一条命令同台跑 8 个自动科研框架** —— ARIS、AI-Scientist-v2、AI-Researcher、AutoResearchClaw、DeepScientist、Dr. Claw、EvoScientist、VeriLoop，各自在 Docker 里走原生流程：`python3 scripts/arena.py run --topic all --framework all`。5 个以从零开始为主的科研任务；[排行榜](https://agentos-openlab.github.io/autoresearch-arena/leaderboard/)既看最终结果，也按源证据评六个过程维度（计划质量、执行稳健性、证据与结论闭环……）。写一个 adapter 就能接入你自己的框架。[论文](https://arxiv.org/abs/2612.10395) · 我们参与共建。
 
 [![ARIS-in-AI-Offer](https://img.shields.io/github/stars/wanshuiyin/ARIS-in-AI-Offer?style=flat&logo=github&logoColor=white&label=ARIS-in-AI-Offer&color=1E88E5)](https://github.com/wanshuiyin/ARIS-in-AI-Offer) —— **EasyAIOffer**:34 篇双语 ML / LLM 面试 cheat sheet [一页收齐](https://wanshuiyin.github.io/ARIS-in-AI-Offer/)——公式推导、从零 PyTorch、每篇 25 题。希望大家秋招轻松一点 🌱
 
@@ -214,6 +218,8 @@ ARIS 读论文 → 找弱点 → 克隆代码 → 针对*那些*弱点用*那套
 ## 2. 📢 最近更新
 
 > ⚠️ ARIS 内置 skills 更新：运行 `bash tools/smart_update.sh --apply`（Codex 用 `smart_update_codex.sh`）；外部组件按对应条目的安装说明准备。
+
+- **2026-12-24** — ![NEW](https://img.shields.io/badge/NEW-red?style=flat-square) 🏟️ **[AutoResearch Arena](https://github.com/agentos-openlab/autoresearch-arena)：一条命令同台跑 8 个自动科研框架** —— ARIS、AI-Scientist-v2、AI-Researcher、AutoResearchClaw、DeepScientist、Dr. Claw、EvoScientist、VeriLoop 各自在 Docker 里走原生流程（`python3 scripts/arena.py run --topic all --framework all`）。[排行榜](https://agentos-openlab.github.io/autoresearch-arena/leaderboard/)既看最终结果，也按源证据评六个过程维度；写一个 adapter 即可接入自己的框架。我们参与共建。[论文](https://arxiv.org/abs/2612.10395)
 
 - **2026-12-14** — **实验没赢，继续补实验还是换方向？** Claude Code 和 Codex 两端在自动审稿前，先对照原始目标判断结果。可以补一次关键对照、在预算内换一个候选，或停下。[图解这次改动](https://wanshuiyin.github.io/Auto-claude-code-research-in-sleep/research-direction.html)。
 
@@ -1601,6 +1607,8 @@ continue under AUTO_PROCEED without asking for confirmation.
 <a id="acknowledgements"></a>
 
 ## 15. 🙏 致谢
+
+**Codex 原生子代理** — 特别感谢 [@harrytea](https://github.com/harrytea) 在 [#539](https://github.com/wanshuiyin/Auto-claude-code-research-in-sleep/pull/539) 中贡献的 `aris-fanout-leaf` 角色。Codex 可以把论文分给多个子代理并行阅读，也能让它们从不同角度构思想法、提取待证命题，排序和审阅仍由独立环节完成。
 
 **灵感来自** — 🧪 [AI Scientist](https://github.com/SakanaAI/AI-Scientist)（Sakana）· 📖 [AutoResearch](https://github.com/karpathy/autoresearch)（Karpathy）· 🔭 [FARS](https://analemma.ai/blog/introducing-fars/)（Analemma）· 🎨 [PaperBanana](https://github.com/dwzhu-pku/PaperBanana)（PKU）。
 

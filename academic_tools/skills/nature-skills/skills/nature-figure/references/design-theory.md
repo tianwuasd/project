@@ -166,6 +166,19 @@ colors = [(color[0], color[1], color[2], a) for a in alphas]
 
 ## 4) Layout and Composition
 
+### Title clearance at final size
+
+At 89 or 183 mm, start with 7 pt text, 8 pt panel titles and
+`axes.titlepad = 3` pt. Keep the numbered title in the caption. If a shared
+heading is needed, use `layout="constrained"` and target 8 pt between
+its bottom and the top of the first row, including panel titles and legends.
+The export helper sets 4 pt of vertical padding on each side of this gap.
+This also affects vertical margins and row gutters in that figure. Check
+the rendered clearance, especially around colorbars and fixed-aspect axes.
+A fixed `tight_layout` pad scales with font size and
+can leave a large gap on a short figure or crowd the heading on a tall grid.
+Outer cropping cannot remove an interior gap.
+
 ### Figure sizes
 | Figure type | Typical figsize |
 |-------------|----------------|
@@ -306,18 +319,18 @@ error_kw = {
 
 ## 7) Heatmap Rules
 
+Use a shared scale for the same quantity across methods. Separate scales
+make sense for unlike metrics if the labels explain the units and direction.
+Keep the limits in ascending order. To make smaller values darker, reverse
+the colormap. For signed changes, centre a diverging scale on zero.
+See the [paired example](tutorials.md#tutorial-4-heatmap-of-paired-errors-and-signed-reductions).
+
 ```python
 import matplotlib as mpl
 
-# Diverging (positive/negative): use Red + Blue colormaps per column direction
-cmap_pos = plt.cm.Reds
-cmap_neg = plt.cm.Blues_r
-
-# Masked NaN cells show as white
-cmap.set_bad(color='white')
-
-# Normalize per column
-norm = mpl.colors.Normalize(vmin=col_min, vmax=col_max)
+# Example for percentages where smaller values are better.
+cmap = mpl.colormaps["Blues_r"].with_extremes(bad="#dedfe1")
+norm = mpl.colors.Normalize(vmin=0, vmax=100)
 
 # Remove frame
 ax.set_frame_on(False)
@@ -355,14 +368,18 @@ Illustrator or Inkscape. Always save SVG first.
 
 ```python
 import os
+from audit_panel_alignment import require_matplotlib_panel_alignment
+from figure_safety import apply_journal_suptitle_spacing
 os.makedirs('./figures/', exist_ok=True)
-fig.tight_layout(pad=2)   # default; use pad=1 for compact multi-panel
+# Create the figure with layout="constrained" and check the final layout.
+apply_journal_suptitle_spacing(fig)
+require_matplotlib_panel_alignment(fig, strict=True)
 
 # ── PRIMARY ── editable vector, text as <text> nodes ─────────────────────────
-fig.savefig('./figures/name.svg', bbox_inches='tight')
+fig.savefig('./figures/name.svg')
 
 # ── SECONDARY ── raster for quick preview / submission portals ────────────────
-fig.savefig('./figures/name.png', dpi=300, bbox_inches='tight')
+fig.savefig('./figures/name.png', dpi=300)
 
 plt.close(fig)   # always close to free memory
 ```
@@ -463,5 +480,5 @@ To match Nature publication standards:
 - [ ] Legend in dedicated panel or `frameon=False`
 - [ ] Every comparable stochastic aggregate panel has the intended uncertainty definition
 - [ ] Rotated text uses anchor placement; labels clear data and uncertainty without opaque masks
-- [ ] `tight_layout(pad=2)` before save
+- [ ] Inspect the rendered gaps under panel titles and any shared heading at final size
 - [ ] `plt.close(fig)` after save

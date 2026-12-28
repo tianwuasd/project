@@ -257,3 +257,79 @@ def test_direct_reviewer_role_has_no_full_panel_template_or_workflow_node():
     assert node["agent"] == "field_analyst_agent"
     assert node["prompt_path"] == plan["direct_agent_path"]
     assert "workflow_result" not in node["emits"]
+
+
+@pytest.mark.parametrize("task_request", [
+    "Please revise my paper using the revision roadmap.",
+    "The editor asked for a shorter discussion, so please revise my paper.",
+    "請修改論文，說明研究問題是否已獲解答。",
+    "請修改論文的方法段並說明資料轉換成 z 分數的步驟",
+])
+def test_existing_revision_requests_keep_their_route(task_request):
+    plan = planner().plan_request(task_request, env={})
+    assert (plan["workflow"], plan["mode"]) == ("academic-paper", "revision")
+
+
+@pytest.mark.parametrize("task_request", [
+    "Edit part of my paper\n\nFull draft:\nMethods and results.",
+    "請幫我改寫我的論文方法段落。",
+])
+def test_explicit_revision_alias_preserves_the_partial_edit_request(task_request):
+    plan = planner().plan_request(f"ars-revision {task_request}", env={})
+    assert (plan["workflow"], plan["mode"]) == ("academic-paper", "revision")
+    assert plan["route_reason"] == "alias_router"
+    assert plan["dispatch_request"] == task_request
+
+
+def test_root_router_advertises_the_manuscript_edit_trigger():
+    description = (SUITE_ROOT / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
+    assert "edit part of my paper" in description
+
+
+@pytest.mark.parametrize("task_request", [
+    "I have a paper title: Urban Heat Islands and Sleep",
+    "幫我收斂研究問題",
+    "帮我收敛研究问题",
+    "請幫我收斂研究問題。",
+    "幫我收斂研究問題!\n",
+    "논문을 쓰고 싶은데 연구 질문이 아직 명확하지 않아",
+])
+def test_listed_vague_topic_triggers_route_to_socratic(task_request):
+    plan = planner().plan_request(task_request, env={})
+    assert (plan["workflow"], plan["mode"]) == ("deep-research", "socratic")
+
+
+@pytest.mark.parametrize("task_request", [
+    "我已收斂研究問題，請幫我規劃論文架構。",
+    "我已經收斂研究問題，請幫我規劃論文架構。",
+    "我已經成功收斂研究問題，請幫我規劃論文架構。",
+    "老師已經幫我收斂研究問題，請幫我規劃論文架構。",
+    "我收斂研究問題後，想規劃論文架構。",
+    "收斂研究問題已完成，請幫我規劃論文架構。",
+    "不用幫我收斂研究問題，直接規劃論文架構。",
+    "我們先收斂研究問題了，請幫我規劃論文架構。",
+    "你幫我收斂研究問題後，請幫我規劃論文架構。",
+    "我的研究問題已經定了。請問收斂研究問題後，該怎麼規劃論文架構？",
+    "老師指定的第一步，收斂研究問題，已經完成了。請幫我規劃論文架構。",
+    "老師說沒有問題，已經幫我收斂研究問題，請幫我規劃論文架構。",
+    "幫我收斂研究問題，這件事老師做完了，請規劃論文架構。",
+    "幫我收斂研究問題.md 是上次的紀錄，請依照裡面的結論規劃論文架構。",
+    "幫我收斂研究問題.草稿.md 是上次的紀錄，請依照裡面的結論規劃論文架構。",
+    "我已经收敛研究问题，请帮我规划论文大纲。",
+    "논문을 쓰고 싶은데 연구 질문은 명확하지만 논문 구성이 고민입니다.",
+    "논문을 쓰고 싶은데 연구 질문은 명확하지만 이 연구 질문에 맞는 논문 구성이 고민입니다.",
+])
+def test_a_settled_research_question_stays_in_paper_planning(task_request):
+    plan = planner().plan_request(task_request, env={})
+    assert (plan["workflow"], plan["mode"]) == ("academic-paper", "plan")
+
+
+def test_a_title_the_user_wants_changed_is_not_a_vague_topic():
+    plan = planner().plan_request("Please shorten my paper title: Urban Heat Islands and Sleep in Older Adults", env={})
+    assert plan["mode"] != "socratic"
+
+
+def test_plugin_skill_name_is_accepted_before_an_alias():
+    plan = planner().plan_request("Use $ars-codex:academic-research-suite ars-abstract Summarize my study.", env={})
+    assert plan["command_alias"] == "ars-abstract"
+    assert plan["dispatch_request"] == "Summarize my study."

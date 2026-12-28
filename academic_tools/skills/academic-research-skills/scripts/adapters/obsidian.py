@@ -72,7 +72,7 @@ def declare_venue_type(fm: Any) -> tuple[str, str]:
         return declared, "user_declared"
     return "unknown", "unknown"
 
-RE_FRONTMATTER = re.compile(r"^---\n(.*?)\n---\n(.*)$", re.DOTALL)
+RE_FRONTMATTER = re.compile(r"^---\n(.*?)\n---(?:\n(.*))?$", re.DOTALL)
 RE_H1 = re.compile(r"^#\s+(.+)$", re.MULTILINE)
 RE_AUTHORS_LINE = re.compile(r"^\*\*Authors\*\*:\s*(.+)$", re.MULTILINE)
 RE_YEAR_LINE = re.compile(r"^\*\*Year\*\*:\s*(\d{4})\s*$", re.MULTILINE)
@@ -105,6 +105,8 @@ def split_frontmatter(content: str) -> tuple[Any, str]:
     Returns (fm, body) where:
     - fm is a dict            → valid frontmatter
     - fm is None              → no leading '---' delimiter (fall through to Convention B)
+    A closing delimiter at the end of the file, with no trailing newline, still counts
+    as frontmatter.
     - fm is _SENTINEL_MALFORMED → '---' present but YAML invalid (reject as malformed)
     """
     m = RE_FRONTMATTER.match(content)
@@ -116,10 +118,10 @@ def split_frontmatter(content: str) -> tuple[Any, str]:
         detail = str(exc) if isinstance(exc, yaml.YAMLError) else f"{type(exc).__name__}: {exc}"
         return _SENTINEL_MALFORMED, detail
     if fm is None:
-        return {}, m.group(2)
+        return {}, m.group(2) or ""
     if not isinstance(fm, dict):
         return _SENTINEL_MALFORMED, f"frontmatter parsed as {type(fm).__name__}, expected mapping"
-    return fm, m.group(2)
+    return fm, m.group(2) or ""
 
 
 def build_pointer(vault_name: str, rel_path: Path) -> str:
@@ -350,7 +352,6 @@ def main() -> int:
     vault_name = args.input.name
     entries: list[dict] = []
     rejected: list[dict] = []
-    existing_keys: set[str] = set()
     # (entry, supplied key, source) for each accepted note. The keys are
     # reserved after the loop.
     keyed: list[tuple[dict, str, str]] = []
@@ -376,11 +377,35 @@ def main() -> int:
         elif rejection is not None:
             rejected.append(rejection)
 
-    # Only accepted notes reserve a key. Keys that need no folding go first,
-    # in vault order, then keys folded to ASCII, so a folded key never takes
-    # the key that another note's own key gives it (#1184 item 34).
+    # Choose which accepted record keeps each base: unchanged keys first,
+    # then keys cleaned by dropping spaces and symbols or adding `ref`, then
+    # folded keys, with ties in vault order.
+    base_owners: dict[str, dict] = {}
+    for entry, _, _ in sorted(
+        keyed, key=lambda row: (citekey_needs_folding(row[1]), row[1] != row[0]["citation_key"]),
+    ):
+        base_owners.setdefault(entry["citation_key"], entry)
+    # Reserve only bases that an accepted record supplies as-is. A base that
+    # exists only after cleaning (such as `Aa` from `A a`) is not reserved, so
+    # duplicate suffixes keep the order they had before (#1319).
+    supplied_bases = {
+        entry["citation_key"] for entry, supplied, *_ in keyed
+        if supplied == entry["citation_key"]
+    }
+    existing_keys = set(supplied_bases)
+
+    # Assign suffixes in vault order within each folding group.
     dropped: set[int] = set()
     for entry, supplied_key, source in sorted(keyed, key=lambda row: citekey_needs_folding(row[1])):
+        base = entry["citation_key"]
+        if base_owners[base] is entry:
+            if base in supplied_bases:
+                continue
+            if base not in existing_keys:
+                # A cleaned or folded base that no record supplies as-is is
+                # claimed by its owner when the owner is reached.
+                existing_keys.add(base)
+                continue
         try:
             entry["citation_key"] = ensure_unique_citekey(supplied_key, existing_keys)
         except CitationKeysExhausted as exc:

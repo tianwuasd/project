@@ -252,6 +252,25 @@ tags: [causal-inference, DID, panel-data]
 | [CausalML](https://github.com/uber/causalml) | Uplift modelling + causal inference | A/B test optimisation, CATE |
 | [causal-learn](https://github.com/py-why/causal-learn) | Causal-discovery algorithms | PC, FCI, GES |
 
+### Python Econometrics Packages (DID / IV / RD / Fixed Effects)
+
+| Package | What it does | Use it when |
+|---|------|------|
+| [StatsPAI](https://github.com/brycewang-stanford/StatsPAI) (by our team) | DID, IV, RD, synthetic control, DML and panel models behind one interface, with an MCP server | You need a whole paper's workflow, or an agent runs it |
+| [pyfixest](https://github.com/py-econometrics/pyfixest) | High-dimensional fixed-effects regression, close to R `fixest` | Fixed-effects regression is all you need |
+| [linearmodels](https://github.com/bashtage/linearmodels) | Panel models, 2SLS / LIML / GMM | Panel data and instrumental variables |
+| [diff-diff](https://github.com/igerber/diff-diff) | Many staggered DID estimators | You only need DID, and speed matters |
+| [rdrobust](https://github.com/rdpackages/rdrobust) | Bias-corrected RD inference | You only need RD |
+
+Start with [choosing a Python econometrics library](https://brycewang-stanford.github.io/StatsPAI/tasks/python-econometrics-libraries/). Six pages then run the packages on the same data, check them against R, and say where each one is stronger and what goes wrong:
+
+- [Fixed effects: what is reghdfe in Python?](https://brycewang-stanford.github.io/StatsPAI/tasks/fixed-effects-python-packages/)
+- [Instrumental variables and weak-instrument diagnostics](https://brycewang-stanford.github.io/StatsPAI/tasks/iv-python-packages/)
+- [Regression discontinuity](https://brycewang-stanford.github.io/StatsPAI/tasks/rd-python-packages/)
+- [Staggered DID](https://brycewang-stanford.github.io/StatsPAI/tasks/staggered-did-python-packages/)
+- [Synthetic control](https://brycewang-stanford.github.io/StatsPAI/tasks/synthetic-control-python-packages/)
+- [Double machine learning](https://brycewang-stanford.github.io/StatsPAI/tasks/dml-python-packages/)
+
 ### R Packages
 
 | Package | Function |

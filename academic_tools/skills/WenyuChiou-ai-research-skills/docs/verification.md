@@ -5,7 +5,7 @@
 > Gemini commands below are preserved historical evidence only. Current machine
 > status is catalog v4 plus the optional `agent-collab-harness` extension.
 
-**Current catalog sync:** 2026-12-20 for catalog 1.10.0 docs.
+**Current catalog sync:** 2026-12-23 for catalog 1.11.4 docs.
 Current machine-readable status lives in
 [`catalog/skills.yml`](../catalog/skills.yml): 18 active skills across
 5 plugins plus 2 registered optional companions (`technical-visual-explainer`
@@ -20,12 +20,39 @@ plus the cross-repo contract smoke checker (`scripts/check_cross_repo_smoke.py`)
 Historical audit sections below preserve point-in-time evidence, including
 the 2026-05-09 archived `gemini-delegate` checks.
 
+Static schema checks do not establish live host behavior. Report-only monthly health/drift checks never renew a human verification date, and unresolved findings need human review.
+
 **Last full historical run:** 2026-05-09 (delegate cleanup pass; supersedes 2026-04-25 T1 promotion pass)
 **Tested on:** Windows 11, Python 3.14, `research-hub-pipeline` 0.45.0,
 `codex-cli` 0.121.0, `gemini` 0.38.2.
 **Tester:** Claude (Opus 4.7) against the user's real workspace (1100+
 papers in `knowledge-base`, active Zotero library, live NotebookLM
 session).
+
+## 2026-12-23 — v1.11.4 Child-Repo Badge Polish Sync (T1)
+
+- **Manifest observation & preview pin sync:** Refreshed recorded commit/tree observations and the 5-locale Research Hub preview pin to the badge-polish child-repo heads: `research-hub` `0.5.68` (`cb82a9dc`, PR #371), `zotero-skills` `0.4.0` (`1a0492cb`, PR #15), and `academic-writing-skills` `2.8.2` (`1878310b`, PR #85). Accepted baselines and plugin versions remain unchanged; manifest-only refresh.
+
+## 2026-12-23 — v1.11.3 Academic Writing v2.8.2 Sync (T1)
+
+- **Manifest observation sync:** Updated `academic-writing-skills` to `2.8.2` (`655db5d3`, PRs #81/#82/#83/#84). This covers the manifest only; host installation and update delivery were not checked.
+
+## 2026-12-23 — v1.11.2 Badge Polish, Calibrated Custom Chips & AWS v2.7.3 Sync (T1)
+
+- **Badge & chip polish across all 5 READMEs (`README{,.zh-TW,.zh-CN,.ja,.ko}.md`):** Removed the clashing Shields.io MIT badge above the hero cover (cover first, bolded active language link below), trimmed to 4 authentic platform/tool rows (15 chips, zero duplicate `Gemini`, zero homemade internal-module chips), tightened category-to-chip spacing (`<sub>**Category**</sub><br>`), calibrated custom chip typography to `reply-like-me` (`Segoe UI` semibold `1.74 px` stem, `x_start=32.7`, `baseline_y=19.04`, `cap_h=10.19`), and added crisp inner tile borders to `NotebookLM` (`#0a0a0a`/`#43474b`) and `Obsidian` (`#26143c`/`#4c356b`). Visually verified on GitHub dark (`#0d1117`) and light (`#ffffff`) via Playwright screenshot.
+- **Manifest observation sync:** Updated `academic-writing-skills` to `2.7.3` (`d55b2143`, PRs #79/#80).
+
+## 2026-12-23 — v1.11.1 Cover-First Ecosystem READMEs, Vector Agent Chips & Academic Writing Sync (T1)
+
+- **`academic-writing-skills` (`v2.7.1`, commit `3de3acc`, PRs #76/#75/#77/#78):** Synchronized `v2.6.1` 10-second `paper-review` first screen & `docs/PAPER_REVIEW{,.zh-TW,.zh-CN}.md`, `v2.7.0` structure/flow/figure_kit additions (`audit_revision_coherence.py`, `figure_kit.py`, `ex5_diagram`, `ex6_printsize`), `v2.7.1` claim-level `MEANING_DRIFT` strict proofread fixes & complete flat-host shim bundling, and PR #78 canonical 3-row agent chips (`pytest`, `skill-version-guard`, `Greptile Review` PASS).
+- **`research-hub` (`v1.16.0` / `0.5.68`, commit `df47cbf0`, PR #370) & `zotero-skills` (`0.4.0`, commit `5a4c20b1`, PR #14):** Docs-only canonical badge alignment (`Coding & CLI agents`, `Personal agents`: `Claude Duet · Muse · Grok Bot · dots`, bold custom vector chips); `src/`, `skills/`, and `plugin.json` blobs unchanged (CI + Greptile `5/5` APPROVED + Codex 0 findings).
+- **`ai-research-skills` (`v1.11.1`):** Cover-first redesign across all 5 localized READMEs (`README{,.zh-TW,.zh-CN,.ja,.ko}.md`) with 18 bold `28px` vector chips (`docs/img/chips/`), collapsed roadmap `<details>`, 6-row `Skills by Task` table, de-disclaimed `Verification Scope` row (detailed limits moved here), tightened `docs/optional-connectors.md` title, and updated `test_catalog.py` / `test_closeout_documentation.py`.
+
+## 2026-12-22 — v1.11.0 Layer 1 Contracts, Optional Connectors & Phase 3 Sync (T1)
+
+- **`research-hub` / `research-workspace` (`v1.16.0` / `0.5.68`, commit `d07b9a4f`, PR #368, PyPI `research-hub-pipeline==1.16.0`):** Adds read-only `context revision-impact` (`revision_impact.v1`), `supp_file` + `figure_sha256` (`FIGURES.UNHASHED_SUPP_SENTINEL`), qualitative domain pack, and Progressive Disclosure skill UX updates (`31/31` CI + Greptile Review PASS).
+- **`academic-writing-skills` (`v2.6.0`, commit `2be81289`, PR #74):** Adds `PROSE023`–`PROSE027` structural de-AI diagnostics, CJK sentence splitting, `PROSE017` demotion, `audit_epistemic_diff.py` (`EPIST001`–`EPIST004`), `audience-contract.md`, `paper-review` `READER:` + reporting guidelines, and `ANALYSIS007` (`201` adapter files, `68/68` localization checks, Greptile Review PASS).
+- **`ai-research-skills` (`v1.11.0`):** Adds `scripts/check_layer1_contracts_and_routing.py` (`63/63` trilingual & hard-negative routing), `docs/optional-connectors.md`, `scripts/project_citation_audit_to_viewer.py`, and extended `--installed` cross-repo smoke probes.
 
 ## 2026-12-20 — v1.10.0 Phase 2 Closed-Loop Wiring & Cross-Repo Smoke Gate (T1)
 

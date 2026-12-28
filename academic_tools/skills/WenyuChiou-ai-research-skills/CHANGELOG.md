@@ -15,6 +15,57 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.11.4] - 2026-12-23
+
+### Changed
+
+- Synchronized manifest observations, verification docs, catalog sync notes, and pinned observation tests to the three docs-only child-repo badge-polish PRs: `research-hub` `0.5.68` (`cb82a9dc`, PR #371), `zotero-skills` `0.4.0` (`1a0492cb`, PR #15), and `academic-writing-skills` `2.8.2` (`1878310b`, PR #85).
+- Updated the pinned Research Hub workspace preview commit in all 5 localized READMEs (`README.md`, `README.zh-TW.md`, `README.zh-CN.md`, `README.ja.md`, `README.ko.md`) from `df47cbf0` to `cb82a9dc`.
+- Bumped `marketplace.json` `metadata.version` to `1.11.4`; plugin versions and accepted baselines remain unchanged.
+
+## [1.11.3] - 2026-12-23
+
+### Changed
+
+- Synchronized the marketplace entry, manifest observation, sync notes, verification docs, and pinned observation test to `academic-writing-skills` `2.8.2` (`655db5d3`, PRs #81/#82/#83/#84). The accepted baseline stays `1.3.24`.
+
+## [1.11.2] - 2026-12-23
+
+### Changed
+
+- Polished all 5 localized README headers and badge walls (`README.md`, `README.zh-TW.md`, `README.zh-CN.md`, `README.ja.md`, `README.ko.md`) against the `reply-like-me` benchmark: cover image first with centered language switcher below (active language bolded), removed the clashing green Shields.io MIT badge above the artwork, trimmed from 5 rows / 19 chips to 4 authentic platform/tool rows (15 chips, zero duplicate `Gemini`, zero homemade internal-module chips), and tightened label-to-chip spacing (`<sub>**Category**</sub><br>`).
+- Calibrated custom vector `chip-*.svg` typography (`Segoe UI` semibold `1.74 px` stem, `x_start=32.7`, `baseline_y=19.04`, `cap_h=10.19`) to match `reply-like-me` chips, and added crisp inner borders to dark icon tiles (`chip-notebooklm.svg` `#0a0a0a`/`#43474b`, `chip-obsidian.svg` `#26143c`/`#4c356b`).
+- Synchronized `.claude-plugin/marketplace.json` (`1.11.2`), `test-corpus/integration/manifest-observations.json`, `catalog/skills.yml`, `docs/accepted-source-verification.md`, `docs/glossary{,.zh-TW}.md`, `docs/verification{,.zh-TW}.md`, and `tests/test_academic_manifest_observation.py` to `academic-writing-skills` `2.7.3` (`d55b2143`, PRs #79/#80).
+
+## [1.11.1] - 2026-12-23
+
+### Added
+
+- Added 18 bold `28px` `reply-like-me`-style vector `chip-*.svg` badges and `CREDITS.md` under `docs/img/chips/` (zero `<text>` tags, zero external URLs, LF-normalized), grouped canonically across Coding & CLI agents (`Claude Code · Codex · Gemini · Antigravity · Cursor · OpenClaw`), Personal agents (`Claude Duet · Muse · Grok Bot · dots`), Chat & web apps (`Claude · ChatGPT · Gemini`), Library & notes (`Zotero · Obsidian · NotebookLM`), and Workstation/writing/review (`Research Hub · Academic Writing · Paper Review`).
+
+### Changed
+
+- Redesigned all 5 localized READMEs (`README.md`, `README.zh-TW.md`, `README.zh-CN.md`, `README.ja.md`, `README.ko.md`) cover-first with categorized chips, collapsed roadmap `<details>`, 6-row `Skills by Task` table, and concise de-disclaimed `Verification Scope` row (detailed limits moved to `docs/verification{,.zh-TW}.md`); shortened `docs/optional-connectors.md` heading to `# Optional Connectors`.
+- Updated `tests/test_catalog.py` to require all canonical agents and verify local `<img src="...">` chip paths across all 5 READMEs, and updated `tests/test_closeout_documentation.py` to verify machine health/live-boundary clauses in `docs/verification{,.zh-TW}.md`.
+- Synchronized `.claude-plugin/marketplace.json` (`1.11.1`), `catalog/skills.yml`, `test-corpus/integration/manifest-observations.json`, `docs/accepted-source-verification.md`, `docs/glossary{,.zh-TW}.md`, `docs/verification{,.zh-TW}.md`, and pinned observation tests to:
+  - `academic-writing-skills` `v2.7.1` (`3de3acce`, PRs #76/#75/#77/#78)
+  - `research-hub` / `research-workspace` `v1.16.0` / `0.5.68` (`df47cbf0`, docs PR #370; manifest blob unchanged)
+  - `zotero-skills` `0.4.0` (`5a4c20b1`, docs PR #14; manifest blob unchanged)
+
+## [1.11.0] - 2026-12-22
+
+### Added
+
+- Added Layer 1 catalog contract and trilingual routing gate (`scripts/check_layer1_contracts_and_routing.py`, `tests/test_layer1_contracts_and_routing.py`, `63/63` prompts including `do not merge` hard negatives).
+- Added zero-lock-in optional connectors guide (`docs/optional-connectors.md`) and citation viewer projection script (`scripts/project_citation_audit_to_viewer.py`).
+- Extended `scripts/check_cross_repo_smoke.py --installed` to also probe `audit_epistemic_diff.py` (`EPIST001`) and `research-hub context revision-impact --json` (`revision_impact.v1`).
+
+### Changed
+
+- Synchronized `.claude-plugin/marketplace.json` (`1.11.0`), `catalog/skills.yml` (`research-hub-pipeline>=1.16.0`, updated `paper-memory-builder` and `zotero-library-curator` mutation/gate contracts), `test-corpus/integration/manifest-observations.json`, pinned manifest/install tests, docs, and README preview links to:
+  - `research-hub` / `research-workspace` `v1.16.0` / `0.5.68` (`d07b9a4f`, PR #368, PyPI `research-hub-pipeline==1.16.0`)
+  - `academic-writing-skills` `v2.6.0` (`2be81289`, PR #74)
+
 ## [1.10.0] - 2026-12-20
 
 ### Added
@@ -2658,7 +2709,12 @@ Pinning `marketplace.json` plugin `ref` to `v0.1.0` is deferred — see
   matching, default-branch ↔ marketplace `ref` matching.
 - `LICENSE` — MIT.
 
-[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.11.4...HEAD
+[1.11.4]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.11.3...v1.11.4
+[1.11.3]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.11.2...v1.11.3
+[1.11.2]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.11.1...v1.11.2
+[1.11.1]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.11.0...v1.11.1
+[1.11.0]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.15...v1.10.0
 [1.9.15]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.14...v1.9.15
 [1.9.14]: https://github.com/WenyuChiou/ai-research-skills/compare/v1.9.13...v1.9.14

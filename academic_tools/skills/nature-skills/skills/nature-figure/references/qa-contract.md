@@ -151,12 +151,33 @@ Treat the result as a deterministic source audit, not as evidence that the analy
 
 ## Automatic multi-panel alignment gate
 
-Run the gate for every figure with at least two comparable panels, after the
+Run the gate for every figure with at least two comparable panels and for
+titled Matplotlib single panels, after the
 final layout engine has drawn fonts, legends, colorbars and constrained/tight
 layout, and before exporting submission files. Rerun it after any change that
-can affect panel geometry. A single-panel figure is `not applicable`; a
-multi-panel figure with no declared or inferable comparison groups is `NOT
-AUDITABLE`, not a pass.
+can affect panel geometry. A single panel skips alignment comparisons.
+Multi-panel figures without declared or inferable comparison groups are
+`NOT AUDITABLE`.
+
+For Python figures up to 189 mm wide (183 mm plus the width tolerance),
+the source check warns on literal `axes.titlepad` or `set_title` padding
+above 6 pt and `tight_layout(pad=...)` at 1.5 or more. The latter is in
+font-size units. Inspect the rendered distances even for computed settings.
+
+The Matplotlib manifest records optional `title_gaps_pt` per panel and
+`suptitle_gap_pt` for the figure. The export helpers target 8 pt below
+an automatic shared title with default constrained layout. The baseline of a title can differ from
+the bottom of its text box. The audit flags two cases for review with `WARN`.
+
+- A left, center or right title sits more than 6 pt above the plot area
+  after allowing for an intervening top axis or legend.
+- A shared title sits more than 12 pt above the highest row content, including
+  panel headings and shared legends, or intersects a panel title.
+
+These are review thresholds. Check intentional spacing at print size and use
+a reasoned `title-gap` panel exemption where needed. Use the PDF collision
+audit for text, strokes and cropping. Older manifests and R layouts without
+title measurements retain the existing alignment checks.
 
 The default tolerance is `1.5 pt` (about `0.53 mm`) at final physical size. The
 auditor checks:
@@ -219,7 +240,7 @@ resulting JSON, so it does not redraw or replace the R figure.
 
 | Result | Required action |
 |---|---|
-| `NOT APPLICABLE`, exit `0` | Single rendered plot-area only; preserve the JSON and continue |
+| `NOT APPLICABLE`, exit `0` | Single plot area without title warnings. Preserve the JSON and continue |
 | `PASS`, exit `0` | Preserve the alignment JSON and continue to export/PDF QA |
 | `FIX BEFORE DELIVERY`, exit `1` | Correct the selected-backend layout and rerun; do not export the delivery bundle |
 | `REVIEW REQUIRED` | Resolve WARN or document it; `--strict` makes WARN blocking |
@@ -352,12 +373,15 @@ The size that matters is the size a reader sees on the typeset page, not the
 - Verify hierarchy after rendering: neutral baselines should not appear stronger than the proposed method or primary evidence.
 - Do not repurpose a sequential light-to-dark palette as unrelated categorical colors merely because the hues look attractive.
 - Check grayscale and color-vision robustness, then inspect the actual figure because metrics do not encode which series should dominate attention.
+- At column width, trace the boundary between adjacent fills. If two categories merge, add a direct label, a contrasting outline or a different line style. Keep the same category recognisable across panels.
 
 ## Transformation and paired-effect checks
 
 - `numpy.interp` requires increasing `xp`. Use `scripts/figure_safety.py::interp_monotone`, or explicitly assert monotonicity and reverse/sort `xp` and `fp` together. Plausible-looking output is not evidence of correctness.
 - Do not plan one figure per source table. Group panels by the distinct claims they support.
 - When repeated units are matched, inspect paired differences. Broad between-dataset or between-subject heterogeneity can make four marginal distributions overlap even when the within-unit effect is strong; use a paired-difference view when the scientific claim is paired.
+- Match rows by case identifier before subtracting. Check one gain, one loss, a tie and an incomplete pair against the source wherever available. Use the same units, sign convention and set of pairs in the plot, caption and Results. See [the paired heatmap](tutorials.md#tutorial-4-heatmap-of-paired-errors-and-signed-reductions).
+- Reopen the exported figure at its intended width. Check a measured zero, a rounded small value and a missing entry separately. Increase precision or label a threshold if rounding changes the interpretation. Retain the source values, plotting code and a vector version with editable text for revisions.
 
 ## Export checks
 
@@ -371,9 +395,10 @@ with the other language.
 import matplotlib as mpl
 mpl.rcParams["svg.fonttype"] = "none"
 mpl.rcParams["pdf.fonttype"] = 42
-fig.savefig("figure.svg", bbox_inches="tight")
-fig.savefig("figure.pdf", bbox_inches="tight")
-fig.savefig("figure.tiff", dpi=600, bbox_inches="tight")
+# Keep the specified physical size for journal figures.
+fig.savefig("figure.svg")
+fig.savefig("figure.pdf")
+fig.savefig("figure.tiff", dpi=600)
 ```
 
 ### R

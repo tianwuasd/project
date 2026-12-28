@@ -2,8 +2,8 @@
 name: academic-pipeline
 description: "Orchestrator for the full academic research pipeline: research -> write -> integrity check -> review -> revise -> re-review -> re-revise -> final integrity check -> finalize. Coordinates deep-research, academic-paper, and academic-paper-reviewer into a seamless 10-stage workflow with mandatory, coverage-bounded integrity checks, two-stage peer review, and auditable quality-assurance artifacts. Triggers on: academic pipeline, research to paper, full paper workflow, paper pipeline, end-to-end paper, research-to-publication, complete paper workflow, 연구부터 논문까지, 연구 주제 설정부터 논문 완성까지, 논문 전체 워크플로, flujo de trabajo académico, investigación a artículo, flujo completo de artículo, pipeline de investigación completa, publicación de investigación, flujo de trabajo completo del artículo."
 metadata:
-  version: "3.24.6"
-  last_updated: "2026-12-13"
+  version: "3.24.7"
+  last_updated: "2026-12-22"
   depends_on: "deep-research, academic-paper, academic-paper-reviewer"
   status: active
   data_access_level: raw
@@ -14,7 +14,7 @@ metadata:
     - academic-paper-reviewer
 ---
 
-# Academic Pipeline v3.24.6 — Full Academic Research Workflow Orchestrator
+# Academic Pipeline v3.24.7 — Full Academic Research Workflow Orchestrator
 
 A lightweight orchestrator that manages the complete academic pipeline from research exploration to final manuscript. It does not perform substantive work — it only detects stages, recommends modes, dispatches skills, manages transitions, and tracks state.
 
@@ -66,7 +66,7 @@ I want to write a research paper on the impact of AI on higher education quality
 
 **Mid-entry (existing paper):**
 ```
-I already have a paper, help me review it
+Start the academic pipeline with my existing draft for review, revision, and submission preparation.
 ```
 --> academic-pipeline detects mid-entry, starting from Stage 2.5 (INTEGRITY)
 
@@ -170,12 +170,12 @@ This mirrors PaperOrchestra's parallel execution of Plot Generation (Step 2) and
 
 1. **Stage 1 RESEARCH** -> user confirmation -> Stage 2
 2. **Stage 2 WRITE** -> user confirmation -> Stage 2.5
-3. **Stage 2.5 INTEGRITY** -> PASS -> Stage 3 (FAIL -> fix and re-verify, max 3 rounds; then Integrity Check FAIL Loop -> recorded user decision)
+3. **Stage 2.5 INTEGRITY** -> PASS -> Stage 3 (on FAIL, follow `references/pipeline_state_machine.md` § Integrity Check FAIL Loop)
 4. **Stage 3 REVIEW** -> Accept -> Stage 4.5 / Minor|Major -> Stage 4 / Reject -> Stage 2 or end
 5. **Stage 4 REVISE** -> user confirmation -> Stage 3'
 6. **Stage 3' RE-REVIEW** -> Accept|Minor -> Stage 4.5 / Major -> Stage 4'
 7. **Stage 4' RE-REVISE** -> user confirmation -> Stage 4.5 (no return to review)
-8. **Stage 4.5 FINAL INTEGRITY** -> PASS (zero issues) -> Stage 5 (FAIL -> fix and re-verify; after 3 unresolved rounds -> Integrity Check FAIL Loop -> recorded user decision)
+8. **Stage 4.5 FINAL INTEGRITY** -> PASS (zero issues) -> Stage 5 (on FAIL, follow `references/pipeline_state_machine.md` § Integrity Check FAIL Loop)
 9. **Stage 5 FINALIZE** -> MD -> ask which files (DOCX / PDF / .tex) -> DOCX via Pandoc when available (otherwise instructions) -> confirm -> PDF through LaTeX when wanted -> completion checkpoint (FULL) -> Stage 6 (user may decline Stage 6: marked `skipped`, pipeline goes directly to `completed`)
 10. **Stage 6 PROCESS SUMMARY** -> ask language version and whether to add a PDF -> generate process record MD -> PDF through LaTeX when wanted -> terminal acknowledgement (`finish` / `end` / `done` / `confirm`, or an unambiguous natural-language equivalent) -> pipeline global state `completed`
 
@@ -272,8 +272,7 @@ pipeline_orchestrator_agent analyzes the user's input:
 1. What materials does the user have?
    - No materials           --> Stage 1 (RESEARCH)
    - Has research data      --> Stage 2 (WRITE)
-   - Has paper draft        --> Stage 2.5 (INTEGRITY)
-   - Has verified paper     --> Stage 3 (REVIEW)
+   - Has paper draft for integrity verification or pipeline review, with or without a prior integrity report --> Stage 2.5 (INTEGRITY)
    - Has review comments    --> Stage 4 (REVISE)
    - Has revised draft      --> Stage 3' (RE-REVIEW)
    - Has final draft for formatting --> Stage 5 (FINALIZE)
@@ -411,7 +410,7 @@ checkpoint requirement. Full protocol and crash semantics:
 
 Stage 2.5 (pre-review) and Stage 4.5 (post-revision) verification. 5-phase protocol: references → citation context → statistical data → originality → claims.
 
-⚠️ **IRON RULE**: Stage 4.5 must reach a recorded terminal resolution before Stage 5: PASS, or — after the 3-round integrity FAIL loop is exhausted — an explicit, recorded user decision on the listed unresolved items (rationale requirements escalate on repeated overrides; see `shared/compliance_checkpoint_protocol.md`). Unresolved items are never silently dropped. Stage 4.5 performs a fresh from-scratch pass without relying on Stage 2.5 conclusions; this is not a claim of independent error processes.
+⚠️ **IRON RULE**: Stage 4.5 must reach a recorded terminal resolution before Stage 5: PASS, or a recorded resolution under `references/pipeline_state_machine.md` § Integrity Check FAIL Loop (rationale requirements escalate on repeated overrides; see `shared/compliance_checkpoint_protocol.md`). Unresolved items are never silently dropped. Stage 4.5 performs a fresh from-scratch pass without relying on Stage 2.5 conclusions; this is not a claim of independent error processes.
 
 ⚠️ **IRON RULE (v3.2)**: Both Stage 2.5 and Stage 4.5 must also run the **AI Research Failure Mode Checklist** — a 7-mode taxonomy extending the citation hallucination checks into implementation bugs, hallucinated results, shortcut reliance, bug-as-insight, methodology fabrication, and pipeline-level frame-lock. `integrity_verification_agent` runs it. If any of the 7 modes is `SUSPECTED`, or if Modes 1/3/5/6 are `INSUFFICIENT EVIDENCE`, the pipeline **blocks** (exceptions: Mode 4 at Stage 2.5, and Modes 1/3/5/6 after a no-experiments declaration, per the reference below) and the user must acknowledge (confirm / override with reasoning / revise) before the pipeline proceeds. No configuration flag silences this block; the only path past it is the recorded user acknowledgment above — a trust-based control with an audit trail. Stage 6 PROCESS SUMMARY then reports the full failure-mode audit log as part of the AI Self-Reflection Report.
 
@@ -637,12 +636,12 @@ Explicit prohibitions to prevent common failure modes:
 | Intake | Cannot determine entry point | Ask user what materials they have and their goal |
 | Stage 1 | deep-research not converging | Suggest mode switch (socratic -> full) or narrow scope |
 | Stage 2 | Missing research foundation | Suggest returning to Stage 1 to supplement research |
-| Stage 2.5 | Still FAIL after 3 correction rounds | List unverifiable items; user decides whether to continue |
+| Stage 2.5 | Still FAIL after 3 correction rounds | Follow `references/pipeline_state_machine.md` § Integrity Check FAIL Loop |
 | Stage 3 | Review result is Reject | Provide options: major restructuring (Stage 2) or abandon |
 | Stage 4 | Revision incomplete on all items | List unaddressed items; ask whether to continue |
 | Stage 3' | Verification still has major issues | Enter Stage 4' for final revision |
 | Stage 4' | Issues remain after revision | Mark as Acknowledged Limitations; proceed to Stage 4.5 |
-| Stage 4.5 | Final verification FAIL | Fix and re-verify (max 3 rounds) |
+| Stage 4.5 | Final verification FAIL | Fix and re-verify (max 3 rounds), then follow `references/pipeline_state_machine.md` § Integrity Check FAIL Loop |
 | Any | User leaves midway | Save pipeline state; can resume from breakpoint next time |
 | Any | Skill execution failure | Report error; suggest retry, pause, or mode switch. Do not skip mandatory integrity or failure-mode gates |
 
@@ -765,8 +764,8 @@ When `ARS_MODEL_TIERING` is set, the dispatching session routes this skill's age
 
 | Item | Content |
 |------|---------|
-| Skill Version | 3.24.6 |
-| Last Updated | 2026-12-13 |
+| Skill Version | 3.24.7 |
+| Last Updated | 2026-12-22 |
 | Maintainer | Cheng-I Wu |
 | Dependent Skills | deep-research v2.0+, academic-paper v2.0+, academic-paper-reviewer v1.1+ |
 | Role | Full academic research workflow orchestrator |

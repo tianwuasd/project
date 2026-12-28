@@ -1,6 +1,6 @@
 # ARS-Codex
 
-[![Version](https://img.shields.io/badge/version-v3.24.6-blue)](VERSION)
+[![Version](https://img.shields.io/badge/version-v3.24.7-blue)](VERSION)
 [![License: CC BY-NC 4.0](https://img.shields.io/badge/license-CC%20BY--NC%204.0-lightgrey)](https://creativecommons.org/licenses/by-nc/4.0/)
 [![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.20784820-blue)](https://doi.org/10.5281/zenodo.20784820)
 [![Sponsor](https://img.shields.io/badge/sponsor-Buy%20Me%20a%20Coffee-orange?logo=buy-me-a-coffee)](https://buymeacoffee.com/crucify020v)
@@ -48,23 +48,34 @@ skills/academic-research-suite/
 
 ## 版本管理
 
-本 ARS-Codex 打包版本为 `3.24.6`。repo 根目录的 `VERSION` 文件、`skills/academic-research-suite/SKILL.md` 中的元数据版本，以及 `skills/academic-research-suite/manifest.json` 中的 `adapter_version` 均记录完整包版本号。自 `3.22.0` 起，基础版本号跟随上游，Codex 专属修订版加上 `+codex.N`。原有 `0.1.x` 记录保留原版本号。上游版本、tag 和完整 commit 记录在 `manifest.source_repositories[]` 中。
+本 ARS-Codex 打包版本为 `3.24.7`。repo 根目录的 `VERSION` 文件、`skills/academic-research-suite/SKILL.md` 中的元数据版本，以及 `skills/academic-research-suite/manifest.json` 中的 `adapter_version` 均记录完整包版本号。自 `3.22.0` 起，基础版本号跟随上游，Codex 专属修订版加上 `+codex.N`。原有 `0.1.x` 记录保留原版本号。上游版本、tag 和完整 commit 记录在 `manifest.source_repositories[]` 中。
 
 打包层面的变更汇总在 [`CHANGELOG.md`](CHANGELOG.md) 中。
 
-当前内嵌的 ARS 源码对齐 **v3.24.6**：
-`Imbad0202/academic-research-skills@b6452dd7294ca0c34eded07bc8e5fac723528359`。
-本版更新 GPT-6.3 Astra 与 Gemini 4 Neon 建议，新增由用户提供 DOI 清单的可选撤稿检查，
-并纳入比例表述依据、写作聚焦与衔接检查，以及格式、文献查询、reviewer、ledger 与来源追踪修复。
-撤稿查询须先显示 dry-run 清单，再由用户明确同意执行。先前版本功能包括：新增与决策包并列的用户语言评审信，保留未达共识门槛的
-roadmap 意见，改进中日文 Phase 1 检查与 Zotero／Obsidian 导入验证。
-独立 citation-check 与 revision 仅报告问题；full 模式在修订循环更改引用后，于 Phase 7 前
-重新检查引用。格式转换保留已报告的不一致项目与警示，并应用目标格式。
-文献查询修复空标题、撤稿日期歧义及异常 HTTP 响应；论点前提检查须由用户明确提出，
-并保留上游列明的限制。`gpt-6.3-astra` 是上游暂定的跨模型验证建议，与 Codex 原生模型策略分开。
-本版没有新增 workflow。提示规则在真实 Codex 会话中的效果尚未测量；
-Windows 替代路径的隔离测试不代表 Windows 原生执行验证。Claude hooks 与审计资料仍供参考。
-输出语言配对目前仅支持 `zh-tw-en`。
+当前内嵌的 ARS 源码对齐 **v3.24.7**：
+`Imbad0202/academic-research-skills@8fe2f06ed7059b66aa07f40e0ecbfdfb4189dfbb`。
+
+**使用 Python 脚本的用户请自行升级 PyYAML。** 请在运行 ARS-Codex 的环境中，
+使用 Python 3.10 或更高版本运行 `python3 -m pip install --upgrade "PyYAML>=6.0.5"`。
+更新 ARS-Codex 不会同时更新 PyYAML，程序也不会检查已安装的版本。
+此次升级修复了特制 YAML 输入导致 CPU 占用过高的问题（CVE-2026-142207）。
+
+在 Codex 对话中明确要求修改自己稿件的一部分时，路由规则会指定修订模式。
+可选的 Python 规划器沿用原有规则。用规划器局部改稿时，
+请在 `ars-revision` 后加一个半角空格，再写修改要求。
+
+```text
+ars-revision 请帮我改写我的论文方法段落。
+```
+
+引用核查按引文体例匹配文献，
+分别列出已确认的归属错误和格式错误。Zotero 支持 Better BibTeX JSON，
+Obsidian 将前置数据格式错误的笔记列入退回清单，筛选工具也能读取 Covidence CSV 的年份。
+重新导入后，部分引用键可能改变，请核对已有稿件。
+
+上游 #1250 仅在 Claude Code 上将同一个 IEEE 案例运行了三次。
+本次尚未在实际 Codex 对话中验证改稿路由和引用核查，也未实测书目服务连接或原生 Windows 运行环境。
+本包保留单一入口、六个工作流程和 `zh-tw-en` 语言对。Claude hooks 仍未启用。
 
 ## 模型与执行方式
 
@@ -120,7 +131,7 @@ Plugin 根目录为 `plugins/ars-codex/`。其中的 `skills/` 是
 `academic-research-suite` 的实体副本而不是符号链接，确保 Windows 上的
 Codex Desktop plugin 缓存也能正确注册 bundled skill。
 
-安装后请打开新的 Codex 对话，然后调用 `$academic-research-suite`，或直接描述符合
+安装后请打开新的 Codex 对话，然后调用 `$ars-codex:academic-research-suite`，或直接描述符合
 内置 workflow 的学术研究任务。
 
 ## 直接安装或更新 Skill
@@ -163,10 +174,12 @@ python3 "$HOME/.codex/skills/.system/skill-installer/scripts/install-skill-from-
 
 ## 使用方法
 
-使用 `$academic-research-suite`（单数形式）显式调用此套件，然后描述研究任务并提供任何源文件、笔记、草稿文本、审稿人意见或输出约束。
+plugin 安装请用 `$ars-codex:academic-research-suite`，直接安装 skill 请用
+`$academic-research-suite`（单数形式）显式调用此套件。以下示例使用 plugin 的名称。
+名称后面不要接冒号，否则 Codex 认不出来。调用后描述研究任务并提供任何源文件、笔记、草稿文本、审稿人意见或输出约束。
 
 ```text
-Use $academic-research-suite to help me plan a systematic literature review on
+Use $ars-codex:academic-research-suite to help me plan a systematic literature review on
 AI adoption in higher education quality assurance.
 ```
 
@@ -174,12 +187,12 @@ Codex adapter 会将请求路由到以下六个 ARS workflow 之一：
 
 | Workflow | 适用场景 | 示例提示词 |
 |---|---|---|
-| `deep-research` | 研究问题精炼、文献综述、系统综述、元分析、事实核查 | `Use $academic-research-suite to build a systematic review protocol for AI in higher education QA.` |
-| `academic-paper` | 论文大纲、起草、摘要、修订、引用格式化、AI 使用声明 | `Use $academic-research-suite to turn these notes into an IMRaD paper outline and drafting plan.` |
-| `academic-paper-reviewer` | 稿件审阅、模拟同行评审、编辑决策、复审 | `Use $academic-research-suite to review this manuscript and produce a journal-style decision letter.` |
-| `academic-pipeline` | 端到端的研究到论文 workflow，含完整性检查、审阅、修订和最终检查 | `Use $academic-research-suite to run an end-to-end research-to-paper pipeline from topic to revised manuscript.` |
-| `sr-screener` | 明确要求的 eligibility 规则、标题／摘要或全文筛选、争议裁决、审计与报告 | `Use $academic-research-suite: sr-screener ta-screen these records against my confirmed protocol.` |
-| `experiment-agent` | 代码实验规划、人类研究协议、统计解读、可重复性验证 | `Use $academic-research-suite to plan a code experiment and define reproducibility checks.` |
+| `deep-research` | 研究问题精炼、文献综述、系统综述、元分析、事实核查 | `Use $ars-codex:academic-research-suite to build a systematic review protocol for AI in higher education QA.` |
+| `academic-paper` | 论文大纲、起草、摘要、修订、引用格式化、AI 使用声明 | `Use $ars-codex:academic-research-suite to turn these notes into an IMRaD paper outline and drafting plan.` |
+| `academic-paper-reviewer` | 稿件审阅、模拟同行评审、编辑决策、复审 | `Use $ars-codex:academic-research-suite to review this manuscript and produce a journal-style decision letter.` |
+| `academic-pipeline` | 端到端的研究到论文 workflow，含完整性检查、审阅、修订和最终检查 | `Use $ars-codex:academic-research-suite to run an end-to-end research-to-paper pipeline from topic to revised manuscript.` |
+| `sr-screener` | 明确要求的 eligibility 规则、标题／摘要或全文筛选、争议裁决、审计与报告 | `Use $ars-codex:academic-research-suite sr-screener ta-screen these records against my confirmed protocol.` |
+| `experiment-agent` | 代码实验规划、人类研究协议、统计解读、可重复性验证 | `Use $ars-codex:academic-research-suite to plan a code experiment and define reproducibility checks.` |
 
 `sr-screener` 提供八种模式：`protocol`、`quick`、`pilot`、`ta-screen`、
 `ft-screen`、`adjudicate`、`audit`、`report`。只有明确要求才启动筛选，
@@ -192,10 +205,10 @@ Codex adapter 会将请求路由到以下六个 ARS workflow 之一：
 
 ### Claude 风格别名
 
-Claude Code v3.7 安装了 `/ars-*` 斜杠命令。Codex 没有相同的 plugin 命令注册机制，因此本包在单个 `$academic-research-suite` skill 内部模拟了这些命令的意图。可使用以下任一形式：
+Claude Code v3.7 安装了 `/ars-*` 斜杠命令。Codex 没有相同的 plugin 命令注册机制，因此本包在单个 `$ars-codex:academic-research-suite` skill 内部模拟了这些命令的意图。可使用以下任一形式：
 
 ```text
-Use $academic-research-suite: ars-plan my paper on AI governance in universities.
+Use $ars-codex:academic-research-suite ars-plan my paper on AI governance in universities.
 ```
 
 或者，当你的 Codex 客户端将斜杠前缀文本作为普通用户消息传递时：
@@ -232,7 +245,7 @@ ars-plan my paper on AI governance in universities.
 为获得最佳效果，请在开始时说明 workflow 目标和当前材料的准备状态：
 
 ```text
-Use $academic-research-suite.
+Use $ars-codex:academic-research-suite.
 
 Goal: write a journal article.
 Current materials: I have a literature matrix and rough findings, but no outline.
@@ -243,7 +256,7 @@ Constraints: English, APA 7, higher education policy audience.
 如果你只有一个论文主题或大致研究方向，尚未形成明确的研究问题，Codex router 应首先启动 ARS Socratic 范围界定：
 
 ```text
-Use $academic-research-suite.
+Use $ars-codex:academic-research-suite.
 
 I want to write a paper on AI adoption in higher education quality assurance.
 I do not yet have a clear research question.
@@ -255,7 +268,7 @@ Please use SCR / Socratic dialogue to help me narrow the question first; do not 
 对于审阅任务，请提供稿件或稿件路径，以及你想要的审阅模式：
 
 ```text
-Use $academic-research-suite to review this paper.
+Use $ars-codex:academic-research-suite to review this paper.
 Mode: full review.
 Focus: methodology, contribution, citation integrity, and likely desk-reject risks.
 Output: reviewer reports plus editorial decision letter.
@@ -264,7 +277,7 @@ Output: reviewer reports plus editorial decision letter.
 对于分阶段 pipeline，请要求设置检查点，而不是让 Codex 静默运行整个过程：
 
 ```text
-Use $academic-research-suite to start an academic-pipeline run.
+Use $ars-codex:academic-research-suite to start an academic-pipeline run.
 Begin with Stage 0 intake and stop after producing the pipeline dashboard.
 ```
 
@@ -281,7 +294,7 @@ Begin with Stage 0 intake and stop after producing the pipeline dashboard.
 然后测试 Socratic 路由：
 
 ```text
-Use $academic-research-suite.
+Use $ars-codex:academic-research-suite.
 I want to write a paper on AI adoption in higher education quality assurance.
 I do not yet have a clear research question.
 ```
@@ -293,7 +306,7 @@ CLI 冒烟测试：
 ```bash
 codex exec --ephemeral --sandbox read-only \
   -C /path/to/academic-research-skills-codex \
-  'Use $academic-research-suite. Router smoke test only. User request to classify: I want to write a paper on AI adoption in higher education quality assurance, but I do not yet have a clear research question. According to the academic-research-suite router, classify the workflow and mode.'
+  'Use $ars-codex:academic-research-suite. Router smoke test only. User request to classify: I want to write a paper on AI adoption in higher education quality assurance, but I do not yet have a clear research question. According to the academic-research-suite router, classify the workflow and mode.'
 ```
 
 维护者质量闸门：
@@ -334,9 +347,14 @@ ARS 最初是为 Claude Code 编写的。在本 Codex 打包版本中：
 - 上游对"新 Claude Code 会话"的引用在本包中等同于新的 Codex 对话；Material Passport 重置语义仍然适用。
 - 如果引用、来源、统计数据或期刊政策无法验证，Codex 应将其标记为未验证，而非编造支撑依据。
 
-### ARS v3.24.6 功能对等
+### ARS v3.24.7 功能对等
 
-本包在 Codex 具有等效概念之处，适配上游 ARS `v3.24.6`（`b6452dd7294ca0c34eded07bc8e5fac723528359`），并记录模型与 runtime overlay。
+本包在 Codex 具有等效概念之处，适配上游 ARS `v3.24.7`（`8fe2f06ed7059b66aa07f40e0ecbfdfb4189dfbb`），并记录模型与 runtime overlay。
+
+用脚本验证引用和核查审稿人建议的文献，都需要用户分别明确要求。两种核查在执行前都须告知，
+完整 DOI 可能发送到 `doi.org`。如果由 DataCite 或 JaLC 注册，还可能发送到该机构查询书目信息。
+即使索引缓存命中，这两项连接仍可能发生。验证引用时会跳过手动录入的条目。
+核查建议文献时会实时查询，不使用验证缓存。单独运行 `ars-full` 不会启动这些核查。
 
 | 上游 ARS 功能 | Codex 打包版本行为 |
 |---|---|
